@@ -29,6 +29,10 @@ import { erpStore } from "@/shared/services/erpStore";
 import {
   getCurrentUserIdentitySync,
   canCurrentUserCloseShift,
+  getActiveUserPermissionsSync,
+  hasAnyRequestedPermission,
+  hydratePagePermissions,
+  PERMISSIONS_UPDATED_EVENT,
 } from "@/shared/services/userAuthorization";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -94,6 +98,19 @@ function ParkManagementPage() {
 
   const [activeTab, setActiveTab] = useState<ParkSectionTab>(() => resolveParkTab(tabParam));
   const [viewMode, setViewMode] = useViewMode("park", "grid");
+  const [activePerms, setActivePerms] = useState<Record<string, boolean>>(() =>
+    getActiveUserPermissionsSync(),
+  );
+
+  useEffect(() => {
+    const refreshPerms = () => setActivePerms(getActiveUserPermissionsSync());
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+    const unsub = erpStore.subscribe(refreshPerms);
+    return () => {
+      window.removeEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+      unsub();
+    };
+  }, []);
 
   useEffect(() => {
     if (tabParam === "vouchers" || tabParam === "expenses") {
@@ -281,6 +298,7 @@ function ParkManagementPage() {
     icon: any;
     color: string;
     badge: string;
+    permissionKeys: string[];
     onClick: () => void;
   };
 
@@ -290,6 +308,7 @@ function ParkManagementPage() {
       icon: Settings,
       color: "from-purple-500/20 to-indigo-500/20 text-purple-600 dark:text-purple-400",
       badge: "التذاكر",
+      permissionKeys: ["page_park_prices"],
       onClick: () => setIsParkPricesModalOpen(true),
     },
     {
@@ -297,6 +316,7 @@ function ParkManagementPage() {
       icon: Users,
       color: "from-teal-500/20 to-emerald-500/20 text-teal-600 dark:text-teal-400",
       badge: "العملاء",
+      permissionKeys: ["page_park_customers"],
       onClick: () => setIsParkCustomersModalOpen(true),
     },
     {
@@ -304,9 +324,10 @@ function ParkManagementPage() {
       icon: Landmark,
       color: "from-blue-500/20 to-cyan-500/20 text-blue-600 dark:text-blue-400",
       badge: `${operationalTreasuries.length} خزينة`,
+      permissionKeys: ["page_park_treasury"],
       onClick: () => setIsParkTreasuriesModalOpen(true),
     },
-  ];
+  ].filter((item) => hasAnyRequestedPermission(activePerms, item.permissionKeys));
 
   const operationCards: ActionCardItem[] = [
     {
@@ -314,6 +335,7 @@ function ParkManagementPage() {
       icon: Plus,
       color: "from-teal-500/20 to-emerald-500/20 text-teal-600 dark:text-teal-400",
       badge: `${openShifts.length} نشطة`,
+      permissionKeys: ["park_open_shift"],
       onClick: () => setIsParkShiftLauncherOpen(true),
     },
     {
@@ -321,6 +343,7 @@ function ParkManagementPage() {
       icon: Eye,
       color: "from-blue-500/20 to-indigo-500/20 text-blue-600 dark:text-blue-400",
       badge: "POS",
+      permissionKeys: ["page_park_pos"],
       onClick: () => setIsParkPosOpen(true),
     },
     ...(!isCashier || canCloseShifts
@@ -330,11 +353,12 @@ function ParkManagementPage() {
             icon: Wallet,
             color: "from-emerald-500/25 to-teal-500/25 text-emerald-600 dark:text-emerald-400",
             badge: "الخزينة",
+            permissionKeys: ["page_park_cashier_treasury"],
             onClick: () => navigate({ to: "/admin/park", search: { tab: "cashier_treasury" } as any }),
           },
         ]
       : []),
-  ];
+  ].filter((item) => hasAnyRequestedPermission(activePerms, item.permissionKeys));
 
   const reportCards: ActionCardItem[] = [
     {
@@ -342,6 +366,7 @@ function ParkManagementPage() {
       icon: FileSpreadsheet,
       color: "from-emerald-500/20 to-teal-500/20 text-emerald-600 dark:text-emerald-400",
       badge: `${shifts.length} وردية`,
+      permissionKeys: ["park_reports"],
       onClick: () => navigate({ to: "/admin/park", search: { tab: "rep_shifts" } as any }),
     },
     {
@@ -349,9 +374,10 @@ function ParkManagementPage() {
       icon: ShoppingBag,
       color: "from-blue-500/20 to-indigo-500/20 text-blue-600 dark:text-blue-400",
       badge: `${filteredTransactions.length} تذكرة`,
+      permissionKeys: ["page_park_tickets_log"],
       onClick: () => navigate({ to: "/admin/park", search: { tab: "rep_sales" } as any }),
     },
-  ];
+  ].filter((item) => hasAnyRequestedPermission(activePerms, item.permissionKeys));
 
   const renderCards = (items: ActionCardItem[]) => {
     if (viewMode === "list") {
@@ -362,6 +388,7 @@ function ParkManagementPage() {
             return (
               <Card
                 key={module.title}
+                data-perm-key={module.permissionKeys[0]}
                 onClick={module.onClick}
                 className="group flex items-center justify-between gap-4 rounded-2xl border border-border/80 bg-card p-4 shadow-xs transition hover:border-primary/50 hover:shadow-md cursor-pointer"
               >
@@ -393,6 +420,7 @@ function ParkManagementPage() {
           return (
             <Card
               key={module.title}
+              data-perm-key={module.permissionKeys[0]}
               onClick={module.onClick}
               className="group flex items-center justify-between gap-4 rounded-2xl border border-border/80 bg-card p-5 shadow-xs transition-all duration-200 hover:border-primary/50 hover:shadow-md cursor-pointer"
             >
@@ -470,8 +498,15 @@ function ParkManagementPage() {
         ) : (
         <div className="space-y-6 animate-in fade-in duration-200">
           {/* Active Open Shifts */}
-          {openShifts.length > 0 && (
-            <div className="space-y-3">
+          {hasAnyRequestedPermission(hydratePagePermissions(activePerms), [
+            "park_open_shifts_box",
+          ]) &&
+            openShifts.length > 0 && (
+            <div
+              className="space-y-3"
+              data-perm-key="park_open_shifts_box"
+              data-perm-label="مربع الورديات المفتوحة ودخول الوردية (الحديقة)"
+            >
               {openShifts.map((shift: any) => {
                 const isSessionActive = activeParkShift?.id === shift.id;
                 const shiftTxs = (transactions || []).filter(
@@ -482,6 +517,7 @@ function ParkManagementPage() {
                 return (
                   <div
                     key={shift.id}
+                    data-perm-key="park_open_shifts_box"
                     className="p-4 sm:p-5 rounded-2xl border border-border/80 bg-card shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 transition hover:border-teal-500/40"
                   >
                     <div className="space-y-1.5 text-right flex-1 min-w-0">
@@ -523,11 +559,18 @@ function ParkManagementPage() {
                       <Button
                         size="sm"
                         onClick={() => {
+                          if (
+                            !hasAnyRequestedPermission(hydratePagePermissions(activePerms), [
+                              "park_open_shifts_box",
+                            ])
+                          ) {
+                            return;
+                          }
                           erpStore.setActiveParkShift(shift.id);
                           toast.success(`تم الدخول إلى ${shift.shift_number}`);
                           setIsParkPosOpen(true);
                         }}
-                        className="bg-[#00897b] hover:bg-[#00796b] text-white rounded-full font-black text-xs px-5 py-2 shadow-xs flex items-center gap-1.5 cursor-pointer h-9"
+                        className="bg-primary hover:bg-primary/90 text-primary-foreground rounded-full font-black text-xs px-5 py-2 shadow-xs flex items-center gap-1.5 cursor-pointer h-9"
                       >
                         <Play size={13} className="fill-white" />
                         <span>دخول الوردية</span>

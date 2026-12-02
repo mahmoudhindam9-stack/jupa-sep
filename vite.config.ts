@@ -1,12 +1,48 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import { fileURLToPath } from "url";
+import { transformCssForLegacyBrowsers } from "./src/shared/utils/legacyCssCompat";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+function legacyBrowserCssCompatPlugin(): Plugin {
+  return {
+    name: "restocash-legacy-browser-css-compat",
+    enforce: "post",
+    transform(code, id) {
+      const cleanId = id.split("?")[0];
+      if (!cleanId.endsWith(".css")) return null;
+      if (
+        !code.includes("oklch(") &&
+        !code.includes("oklab(") &&
+        !code.includes("color-mix(") &&
+        !code.includes("in oklab") &&
+        !code.includes("in oklch")
+      ) {
+        return null;
+      }
+      return {
+        code: transformCssForLegacyBrowsers(code),
+        map: null,
+      };
+    },
+    generateBundle(_options, bundle) {
+      for (const item of Object.values(bundle)) {
+        if (item.type === "asset" && item.fileName.endsWith(".css")) {
+          const source =
+            typeof item.source === "string"
+              ? item.source
+              : Buffer.from(item.source).toString("utf8");
+          item.source = transformCssForLegacyBrowsers(source);
+        }
+      }
+    },
+  };
+}
 
 const REAL_SUPABASE_URL = "https://myqtvbfibvgxkqwxvuru.supabase.co";
 const REAL_SUPABASE_ANON_KEY =
@@ -71,6 +107,7 @@ export default defineConfig(({ command }) => ({
     }),
     react(),
     tailwindcss(),
+    legacyBrowserCssCompatPlugin(),
   ],
   // Keep TanStack Start/Router packages under the Start plugin's dependency
   // resolution. Forcing them into Vite's pre-bundle can create a second router
@@ -161,6 +198,8 @@ export default defineConfig(({ command }) => ({
     },
   },
   build: {
+    target: ["chrome87", "edge88", "firefox78", "safari14"],
+    cssTarget: ["chrome87", "edge88", "firefox78", "safari14"],
     chunkSizeWarningLimit: 2500,
     rollupOptions: {
       output: {

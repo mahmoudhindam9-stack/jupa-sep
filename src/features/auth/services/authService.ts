@@ -4,6 +4,7 @@ import { Profile } from "@/shared/types";
 import {
   DEFAULT_NEW_USER_PASSWORD,
   inspectPasswordResetConditions,
+  isDefaultPlaceholderEmail,
   isDefaultTemporaryPassword,
   normalizeManagedDigits,
   normalizeManagedEmail,
@@ -167,7 +168,7 @@ export const authService = {
     if (!data || typeof data !== "object" || !data.id) {
       throw new Error("لم يؤكد Supabase حفظ ملف المستخدم. لم يتم اعتماد التغيير.");
     }
-    if (profile.email) {
+    if (profile.email && !isDefaultPlaceholderEmail(profile.email)) {
       try {
         await supabase
           .from("profiles")
@@ -179,7 +180,9 @@ export const authService = {
     }
     return {
       ...(data as Profile),
-      ...(profile.email ? { email: normalizeEmail(profile.email) } : {}),
+      ...(profile.email && !isDefaultPlaceholderEmail(profile.email)
+        ? { email: normalizeEmail(profile.email) }
+        : {}),
       permissions: {
         ...((data as any).permissions || {}),
         ...(profile.permissions || {}),

@@ -1,4 +1,4 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -21,6 +21,7 @@ import { useSettings } from "@/hooks/use-settings";
 import {
   getActiveUserPermissionsSync,
   isDepartmentPermitted,
+  PERMISSIONS_UPDATED_EVENT,
 } from "@/shared/services/userAuthorization";
 import {
   getResolvedNavigationDepartments,
@@ -75,7 +76,15 @@ export function AppBreadcrumbBar({
       searchStr.includes("tab=overview") ||
       searchStr.includes("tab=grid"));
 
-  const activePerms = useMemo(() => getActiveUserPermissionsSync(), [pathname]);
+  const [permTick, setPermTick] = useState(0);
+
+  useEffect(() => {
+    const onPermUpdate = () => setPermTick((t) => t + 1);
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, onPermUpdate);
+    return () => window.removeEventListener(PERMISSIONS_UPDATED_EVENT, onPermUpdate);
+  }, []);
+
+  const activePerms = useMemo(() => getActiveUserPermissionsSync(), [pathname, permTick]);
 
   const visibleDepartments = useMemo(() => {
     return getResolvedNavigationDepartments().filter((dept) =>
@@ -83,7 +92,7 @@ export function AppBreadcrumbBar({
         ? hasDepartmentPermission(dept)
         : isDepartmentPermitted(activePerms, dept),
     );
-  }, [hasDepartmentPermission, activePerms, pathname]);
+  }, [hasDepartmentPermission, activePerms, pathname, permTick]);
 
   const activeDepartment = useMemo(
     () => getActiveDepartment(pathname, searchStr),
@@ -147,10 +156,10 @@ export function AppBreadcrumbBar({
     <nav
       dir={dir}
       aria-label="Breadcrumb"
-      className="min-h-10 py-1.5 bg-muted/40 border-b border-border/80 px-3 sm:px-5 flex items-center justify-between gap-2 text-xs shrink-0 print:hidden"
+      className="min-h-10 py-1.5 bg-muted/40 border-b border-border/80 px-3 sm:px-5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 text-xs shrink-0 print:hidden w-full max-w-full"
     >
       {/* Breadcrumb Trail + Quick Switchers */}
-      <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap min-w-0">
+      <div className="flex items-center gap-1 sm:gap-1.5 flex-wrap min-w-0 max-w-full">
         {/* 1. Root Hub Link */}
         <Link
           to="/admin"
@@ -235,7 +244,7 @@ export function AppBreadcrumbBar({
             <SeparatorChevron className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
             <div
               data-testid="breadcrumb-subsections-capsule"
-              className="inline-flex items-center gap-0.5 rounded-lg bg-background border border-border/80 p-0.5 shadow-2xs"
+              className="inline-flex items-center gap-0.5 rounded-lg bg-background border border-border/80 p-0.5 shadow-2xs max-w-full overflow-x-auto"
             >
               {activeDepartment.children.map((sub) => {
                 const SubIcon = sub.icon;
@@ -245,9 +254,9 @@ export function AppBreadcrumbBar({
                     key={sub.id}
                     type="button"
                     onClick={() => handleSubNavigate(sub)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold transition-all cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                       isSubCurrent
-                        ? "bg-emerald-700 text-white shadow-xs"
+                        ? "bg-primary text-primary-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground hover:bg-muted/50"
                     }`}
                     title={isAr ? sub.labelAr : sub.labelEn}
@@ -265,7 +274,7 @@ export function AppBreadcrumbBar({
         {resolvedSubsectionBadge && (
           <>
             <SeparatorChevron className="w-3.5 h-3.5 text-muted-foreground/60 shrink-0" />
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-700/10 border border-emerald-600/30 text-emerald-800 dark:text-emerald-300 font-bold">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary/10 border border-primary/30 text-primary font-bold">
               {isAr ? resolvedSubsectionBadge.labelAr : resolvedSubsectionBadge.labelEn}
             </span>
           </>

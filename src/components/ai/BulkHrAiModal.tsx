@@ -260,7 +260,7 @@ export function BulkHrAiModal({ open, onOpenChange, onSaved, toast }: BulkHrAiMo
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-6xl max-h-[90vh] flex flex-col font-['Tajawal']" dir="rtl">
+      <DialogContent className="max-w-6xl max-h-[90vh] flex flex-col" dir="rtl">
         <DialogHeader className="border-b border-border pb-3">
           <DialogTitle className="flex items-center gap-2 text-lg font-black">
             <Sparkles className="text-primary" size={20} />

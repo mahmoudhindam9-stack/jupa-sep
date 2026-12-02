@@ -49,6 +49,7 @@ import {
   getActiveUserPermissionsSync,
   getCurrentUserIdentitySync,
   hasAnyRequestedPermission,
+  hydratePagePermissions,
   PERMISSIONS_UPDATED_EVENT,
 } from "@/shared/services/userAuthorization";
 import { toast } from "sonner";
@@ -166,6 +167,10 @@ function RestaurantHubPage() {
   const [viewMode, setViewMode] = useViewMode("restaurant", "grid");
   const [activePerms, setActivePerms] = useState<Record<string, boolean>>(() =>
     getActiveUserPermissionsSync(),
+  );
+  const canViewOpenShiftsBox = hasAnyRequestedPermission(
+    hydratePagePermissions(activePerms),
+    ["restaurant_open_shifts_box"],
   );
   const activeReportSubpage =
     tabParam === "rep_shifts"
@@ -352,7 +357,7 @@ function RestaurantHubPage() {
       color: "from-rose-500/20 to-red-500/20 text-rose-600 dark:text-rose-400",
       badge: `${counts.menu} صنف`,
       onClick: () => navigate({ to: "/admin/menu" }),
-      permissionKeys: ["pos", "pos_access", "inventory", "orders", "page_restaurant_menu"],
+      permissionKeys: ["page_restaurant_menu", "pos", "pos_access", "inventory", "orders"],
     },
     {
       title: "إدارة الطاولات والباركود QR",
@@ -391,7 +396,7 @@ function RestaurantHubPage() {
       color: "from-teal-500/20 to-emerald-500/20 text-teal-600 dark:text-teal-400",
       badge: `${openShifts.length} نشطة`,
       onClick: () => setIsLauncherOpen(true),
-      permissionKeys: ["pos", "pos_access", "orders", "orders_create_custom"],
+      permissionKeys: ["restaurant_open_shift", "pos", "pos_access", "orders", "orders_create_custom"],
     },
     {
       title: "معاينة صفحة الكاشير",
@@ -433,7 +438,12 @@ function RestaurantHubPage() {
             color: "from-emerald-500/25 to-teal-500/25 text-emerald-600 dark:text-emerald-400",
             badge: "الخزينة",
             onClick: () => navigate({ to: "/cashier-treasury" }),
-            permissionKeys: ["treasury", "treasury_view", "treasury_open_close", "shift_close"],
+            permissionKeys: [
+              "page_restaurant_cashier_treasury",
+              "treasury",
+              "treasury_view",
+              "treasury_open_close",
+            ],
           },
         ]
       : []),
@@ -446,7 +456,7 @@ function RestaurantHubPage() {
       color: "from-emerald-500/20 to-teal-500/20 text-emerald-600 dark:text-emerald-400",
       badge: `${restaurantShifts.length} وردية`,
       onClick: () => navigate({ to: "/admin/restaurant", search: { tab: "rep_shifts" } as any }),
-      permissionKeys: ["page_restaurant", "pos", "pos_access", "orders", "reports"],
+      permissionKeys: ["page_restaurant_rep_shifts", "pos", "pos_access", "orders", "reports"],
     },
     {
       title: "تقارير الرقابة والجودة",
@@ -455,7 +465,6 @@ function RestaurantHubPage() {
       badge: "الجودة",
       onClick: () => navigate({ to: "/admin/restaurant", search: { tab: "rep_quality" } as any }),
       permissionKeys: [
-        "page_restaurant",
         "page_restaurant_quality",
         "pos",
         "pos_access",
@@ -474,11 +483,11 @@ function RestaurantHubPage() {
               setSelectedShiftForAudit(null);
               setIsShiftAuditLogOpen(true);
             },
-            permissionKeys: ["page_restaurant", "pos", "pos_access", "orders", "reports"],
+            permissionKeys: ["page_restaurant_shift_audit", "pos", "pos_access", "orders", "reports"],
           },
         ]
       : []),
-  ];
+  ].filter((m) => hasAnyRequestedPermission(activePerms, m.permissionKeys));
 
   const totalRestaurantSales = restaurantShifts.reduce(
     (sum, s) => sum + Number(s.total_sales || 0),
@@ -498,6 +507,7 @@ function RestaurantHubPage() {
             return (
               <Card
                 key={module.title}
+                data-perm-key={module.permissionKeys[0]}
                 onClick={module.onClick}
                 className="group flex items-center justify-between gap-4 rounded-2xl border border-border/80 bg-card p-4 shadow-xs transition hover:border-primary/50 hover:shadow-md cursor-pointer"
               >
@@ -529,6 +539,7 @@ function RestaurantHubPage() {
           return (
             <Card
               key={module.title}
+              data-perm-key={module.permissionKeys[0]}
               onClick={module.onClick}
               className="group flex items-center justify-between gap-4 rounded-2xl border border-border/80 bg-card p-5 shadow-xs transition-all duration-200 hover:border-primary/50 hover:shadow-md cursor-pointer"
             >
@@ -577,13 +588,18 @@ function RestaurantHubPage() {
       {activeTab === "operations" && (
         <div className="space-y-6 animate-in fade-in duration-200">
           {/* Active Open Shifts */}
-          {openShifts.length > 0 && (
-            <div className="space-y-3">
+          {canViewOpenShiftsBox && openShifts.length > 0 && (
+            <div
+              className="space-y-3"
+              data-perm-key="restaurant_open_shifts_box"
+              data-perm-label="مربع الورديات المفتوحة ودخول الوردية (المطعم)"
+            >
               {openShifts.map((shift) => {
                 const isSessionActive = activeRestaurantShift?.id === shift.id;
                 return (
                   <div
                     key={shift.id}
+                    data-perm-key="restaurant_open_shifts_box"
                     className="p-4 sm:p-5 rounded-2xl border border-border/80 bg-card shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 transition hover:border-teal-500/40"
                   >
                     <div className="space-y-1.5 text-right flex-1 min-w-0">
@@ -623,11 +639,12 @@ function RestaurantHubPage() {
                       <Button
                         size="sm"
                         onClick={() => {
+                          if (!canViewOpenShiftsBox) return;
                           erpStore.resumeRestaurantShift(shift.id);
                           toast.success(`تم الدخول إلى ${shift.shift_number}`);
                           navigate({ to: "/pos" });
                         }}
-                        className="bg-[#00897b] hover:bg-[#00796b] text-white rounded-full font-black text-xs px-5 py-2 shadow-xs flex items-center gap-1.5 cursor-pointer h-9"
+                        className="bg-primary hover:bg-primary/90 text-primary-foreground rounded-full font-black text-xs px-5 py-2 shadow-xs flex items-center gap-1.5 cursor-pointer h-9"
                       >
                         <Play size={13} className="fill-white" />
                         <span>دخول الوردية</span>

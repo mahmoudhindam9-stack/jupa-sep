@@ -75,6 +75,23 @@ export interface ShiftVisibilityAnalysis {
 
 const LOCAL_STORAGE_AUDIT_KEY = "restocash_shift_audit_logs_v1";
 
+export function isInternalSyncShiftRecord(item: {
+  id?: string | null;
+  shift_id?: string | null;
+  shift_number?: string | null;
+  cashier_name?: string | null;
+}): boolean {
+  const sid = String(item.shift_id || item.id || "").trim();
+  const snum = String(item.shift_number || "").trim().toUpperCase();
+  const cname = String(item.cashier_name || "").trim();
+  return (
+    sid === "GLOBAL_USERS_DIRECTORY_SYNC_V1" ||
+    sid === "all-park-reset" ||
+    snum === "USERS_DIRECTORY_SYNC" ||
+    cname === "UsersDirectorySync"
+  );
+}
+
 class ShiftAuditService {
   private localLogs: ShiftAuditLogEntry[] = [];
   private isInitialized = false;
@@ -257,6 +274,11 @@ class ShiftAuditService {
     });
 
     let result = Array.from(mergedMap.values());
+
+    // Never expose internal user-directory sync snapshots as shift audit records unless explicitly requested
+    if (options?.shiftId !== "GLOBAL_USERS_DIRECTORY_SYNC_V1") {
+      result = result.filter((l) => !isInternalSyncShiftRecord(l));
+    }
 
     // Apply client filters if requested
     if (options?.shiftId) {
@@ -598,6 +620,36 @@ class ShiftAuditService {
       const { logs } = await this.getShiftAuditLogs({ limit: 300 });
       if (!logs || logs.length === 0) return false;
 
+      let changed = false;
+
+      // Purge any previously reconstructed internal user-directory sync rows from live shift lists
+      const prevRestShifts = erpStoreInstance.state.restaurantShifts || [];
+      const cleanedRestShifts = prevRestShifts.filter((s: any) => !isInternalSyncShiftRecord(s));
+      if (cleanedRestShifts.length !== prevRestShifts.length) {
+        erpStoreInstance.state.restaurantShifts = cleanedRestShifts;
+        changed = true;
+      }
+      if (
+        erpStoreInstance.state.restaurantActiveShift &&
+        isInternalSyncShiftRecord(erpStoreInstance.state.restaurantActiveShift)
+      ) {
+        erpStoreInstance.state.restaurantActiveShift = null;
+        changed = true;
+      }
+      const prevParkShifts = erpStoreInstance.state.parkShifts || [];
+      const cleanedParkShifts = prevParkShifts.filter((s: any) => !isInternalSyncShiftRecord(s));
+      if (cleanedParkShifts.length !== prevParkShifts.length) {
+        erpStoreInstance.state.parkShifts = cleanedParkShifts;
+        changed = true;
+      }
+      if (
+        erpStoreInstance.state.parkActiveShift &&
+        isInternalSyncShiftRecord(erpStoreInstance.state.parkActiveShift)
+      ) {
+        erpStoreInstance.state.parkActiveShift = null;
+        changed = true;
+      }
+
       // Group logs by shift_id in chronological order (oldest to newest)
       const byShiftId = new Map<string, ShiftAuditLogEntry[]>();
       const chronological = [...logs].sort(
@@ -607,13 +659,11 @@ class ShiftAuditService {
       );
 
       for (const entry of chronological) {
-        if (!entry.shift_id || entry.shift_id === "all-park-reset") continue;
+        if (!entry.shift_id || isInternalSyncShiftRecord(entry)) continue;
         const arr = byShiftId.get(entry.shift_id) || [];
         arr.push(entry);
         byShiftId.set(entry.shift_id, arr);
       }
-
-      let changed = false;
 
       for (const [shiftId, history] of byShiftId.entries()) {
         const latest = history[history.length - 1];

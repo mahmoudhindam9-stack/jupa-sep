@@ -24,6 +24,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { authService } from "@/features/auth/services/authService";
 import {
   DEFAULT_NEW_USER_PASSWORD,
+  FORCE_PASSWORD_RESET_SESSION_KEY,
   inspectPasswordResetConditions,
   isDefaultPlaceholderEmail,
   normalizeManagedDigits,
@@ -34,7 +35,6 @@ import {
   queueUserChange,
 } from "@/features/auth/services/userDirectorySync";
 import { erpStore, type SystemUser } from "@/shared/services/erpStore";
-import { FORCE_PASSWORD_RESET_SESSION_KEY } from "./login";
 
 export const Route = createFileRoute("/reset-password")({
   head: () => ({
@@ -737,7 +737,7 @@ function ResetPasswordPage() {
                   data-perm-studio-ignore="true"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setShowPassword((value) => !value)}
-                  className="absolute inset-y-0 left-0 z-10 flex items-center px-3 text-muted-foreground hover:text-foreground transition-colors cursor-pointer select-none [&_svg]:pointer-events-none"
+                  className="absolute inset-y-0 left-0 z-20 flex items-center px-3 text-muted-foreground hover:text-foreground transition-colors cursor-pointer select-none pointer-events-auto [&_svg]:pointer-events-none"
                   aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
                   aria-pressed={showPassword}
                   title={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
@@ -775,7 +775,7 @@ function ResetPasswordPage() {
                   data-perm-studio-ignore="true"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setShowConfirm((value) => !value)}
-                  className="absolute inset-y-0 left-0 z-10 flex items-center px-3 text-muted-foreground hover:text-foreground transition-colors cursor-pointer select-none [&_svg]:pointer-events-none"
+                  className="absolute inset-y-0 left-0 z-20 flex items-center px-3 text-muted-foreground hover:text-foreground transition-colors cursor-pointer select-none pointer-events-auto [&_svg]:pointer-events-none"
                   aria-label={showConfirm ? "إخفاء التأكيد" : "إظهار التأكيد"}
                   aria-pressed={showConfirm}
                   title={showConfirm ? "إخفاء التأكيد" : "إظهار التأكيد"}

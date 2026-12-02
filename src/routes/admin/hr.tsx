@@ -150,9 +150,28 @@ function HRPage() {
     "hr_manage_payroll_loans",
   ]);
   const canViewUsers = hasAnyRequestedPermission(activePerms, [
-    "page_hr_users",
     "users_roles",
     "system_manage_users",
+  ]);
+  const canViewPermissions = hasAnyRequestedPermission(activePerms, [
+    "page_hr_permissions",
+    "users_roles",
+    "system_manage_users",
+  ]);
+  const canViewRepPayroll = hasAnyRequestedPermission(activePerms, [
+    "page_hr_rep_payroll",
+    "hr_manage_payroll_loans",
+    "hr",
+  ]);
+  const canViewRepAttendance = hasAnyRequestedPermission(activePerms, [
+    "page_hr_rep_attendance",
+    "hr_view_attendance",
+    "hr",
+  ]);
+  const canViewRepLoans = hasAnyRequestedPermission(activePerms, [
+    "page_hr_rep_loans",
+    "hr_manage_payroll_loans",
+    "hr",
   ]);
 
   // Active Tab & 3-Section state (definitions | operations | reports)
@@ -170,7 +189,12 @@ function HRPage() {
   const resolveHrSection = (
     raw?: string | null,
   ): "definitions" | "operations" | "reports" => {
-    if (raw === "definitions" || raw === "employees" || raw === "users") {
+    if (
+      raw === "definitions" ||
+      raw === "employees" ||
+      raw === "users" ||
+      raw === "permissions"
+    ) {
       return "definitions";
     }
     if (raw === "reports" || (raw && raw.startsWith("rep_"))) {
@@ -185,9 +209,13 @@ function HRPage() {
     }
     if (raw === "definitions") return "definitions_hub";
     if (raw === "reports") return "reports_hub";
-    if (raw.startsWith("rep_")) return "reports";
+    if (raw === "rep_payroll" && canViewRepPayroll) return "reports";
+    if (raw === "rep_attendance" && canViewRepAttendance) return "reports";
+    if (raw === "rep_loans" && canViewRepLoans) return "reports";
+    if (raw.startsWith("rep_")) return "reports_hub";
     if (raw === "employees" && canViewEmployees) return "employees";
     if (raw === "users" && canViewUsers) return "users";
+    if (raw === "permissions" && canViewPermissions) return "permissions";
     if (raw === "payroll" && canViewPayroll) return "payroll";
     if (raw === "loans" && canViewLoans) return "loans";
     if (raw === "attendance" && canViewAttendance) return "attendance";
@@ -208,7 +236,18 @@ function HRPage() {
     if (tabParam === "rep_payroll") setActiveHrReportView("payroll_report");
     else if (tabParam === "rep_attendance") setActiveHrReportView("attendance_report");
     else if (tabParam === "rep_loans") setActiveHrReportView("loans_report");
-  }, [tabParam, canViewEmployees, canViewAttendance, canViewPayroll, canViewLoans, canViewUsers]);
+  }, [
+    tabParam,
+    canViewEmployees,
+    canViewAttendance,
+    canViewPayroll,
+    canViewLoans,
+    canViewUsers,
+    canViewPermissions,
+    canViewRepPayroll,
+    canViewRepAttendance,
+    canViewRepLoans,
+  ]);
 
   useSyncedSubTab("/admin/hr", hrSection, setHrSection as any, "operations");
 
@@ -1812,6 +1851,7 @@ function HRPage() {
       badge?: string;
       toneClass: string;
       active?: boolean;
+      permKey?: string;
       onClick: () => void;
     }>,
   ) => {
@@ -1823,6 +1863,7 @@ function HRPage() {
             return (
               <div
                 key={card.id}
+                data-perm-key={card.permKey}
                 onClick={card.onClick}
                 className={`group flex items-center justify-between gap-4 rounded-2xl border bg-card p-4 shadow-xs transition hover:border-primary/50 hover:shadow-md cursor-pointer ${
                   card.active
@@ -1864,6 +1905,7 @@ function HRPage() {
           return (
             <div
               key={card.id}
+              data-perm-key={card.permKey}
               onClick={card.onClick}
               className={`group flex items-center justify-between gap-4 rounded-2xl border bg-card p-5 shadow-xs transition-all duration-200 hover:border-primary/50 hover:shadow-md cursor-pointer ${
                 card.active
@@ -1897,7 +1939,7 @@ function HRPage() {
   };
 
   return (
-    <div className="space-y-4 font-['Tajawal']" dir="rtl">
+    <div className="space-y-4" dir="rtl">
       {/* Header */}
       <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs print:hidden">
         <div className="flex items-center gap-2.5">
@@ -1934,7 +1976,7 @@ function HRPage() {
       </div>
 
       {/* =================================================================== */}
-      {/* SECTION 1: DEFINITIONS (التعريفات) — الموظفين والمستخدمين             */}
+      {/* SECTION 1: DEFINITIONS (التعريفات) — الموظفين والمستخدمين والصلاحيات  */}
       {/* =================================================================== */}
       {activeTab === "definitions_hub" &&
         renderCards([
@@ -1945,6 +1987,7 @@ function HRPage() {
                   title: "دليل الكادر الوظيفي والموظفين",
                   icon: Users,
                   badge: `${employees.length} موظف`,
+                  permKey: "page_hr_employees",
                   toneClass:
                     "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
                   active: false,
@@ -1956,12 +1999,28 @@ function HRPage() {
             ? [
                 {
                   id: "hr-def-users",
-                  title: "المستخدمين والصلاحيات",
+                  title: "حسابات المستخدمين",
                   icon: UserCheck,
+                  permKey: "users_roles",
                   toneClass:
                     "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
                   active: false,
                   onClick: () => openHrSubpage("users"),
+                },
+              ]
+            : []),
+          ...(canViewPermissions
+            ? [
+                {
+                  id: "hr-def-permissions",
+                  title: "الصلاحيات",
+                  icon: ShieldCheck,
+                  badge: "تخصيص كامل",
+                  permKey: "page_hr_permissions",
+                  toneClass:
+                    "bg-primary/10 text-primary border-primary/25",
+                  active: false,
+                  onClick: () => openHrSubpage("permissions"),
                 },
               ]
             : []),
@@ -1979,6 +2038,7 @@ function HRPage() {
                   title: "تسجيل الحضور والانصراف اليومي",
                   icon: CalendarDays,
                   badge: `${attendanceStatsForDate.present}/${attendanceStatsForDate.total}`,
+                  permKey: "page_hr_attendance",
                   toneClass:
                     "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
                   active: false,
@@ -1992,6 +2052,7 @@ function HRPage() {
                   id: "hr-op-payroll",
                   title: "مسيرات الأجور والرواتب الشهرية",
                   icon: FileSpreadsheet,
+                  permKey: "page_hr_payroll",
                   toneClass:
                     "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
                   active: false,
@@ -2006,6 +2067,7 @@ function HRPage() {
                   title: "القروض والسلف المالية",
                   icon: Coins,
                   badge: `${activeLoansCount} سلفة`,
+                  permKey: "page_hr_loans",
                   toneClass:
                     "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
                   active: false,
@@ -2020,42 +2082,57 @@ function HRPage() {
       {/* =================================================================== */}
       {activeTab === "reports_hub" &&
         renderCards([
-          {
-            id: "hr-rep-payroll",
-            title: "تقرير وكشف مسيرات الرواتب الشهرية",
-            icon: FileSpreadsheet,
-            toneClass:
-              "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
-            active: false,
-            onClick: () => {
-              setActiveHrReportView("payroll_report");
-              openHrSubpage("rep_payroll");
-            },
-          },
-          {
-            id: "hr-rep-attendance",
-            title: "تقرير انضباط الحضور والدوام",
-            icon: CalendarDays,
-            toneClass:
-              "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-            active: false,
-            onClick: () => {
-              setActiveHrReportView("attendance_report");
-              openHrSubpage("rep_attendance");
-            },
-          },
-          {
-            id: "hr-rep-loans",
-            title: "كشف أرصدة القروض والسلف الجارية",
-            icon: Coins,
-            toneClass:
-              "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
-            active: false,
-            onClick: () => {
-              setActiveHrReportView("loans_report");
-              openHrSubpage("rep_loans");
-            },
-          },
+          ...(canViewRepPayroll
+            ? [
+                {
+                  id: "hr-rep-payroll",
+                  title: "تقرير وكشف مسيرات الرواتب الشهرية",
+                  icon: FileSpreadsheet,
+                  permKey: "page_hr_rep_payroll",
+                  toneClass:
+                    "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
+                  active: false,
+                  onClick: () => {
+                    setActiveHrReportView("payroll_report");
+                    openHrSubpage("rep_payroll");
+                  },
+                },
+              ]
+            : []),
+          ...(canViewRepAttendance
+            ? [
+                {
+                  id: "hr-rep-attendance",
+                  title: "تقرير انضباط الحضور والدوام",
+                  icon: CalendarDays,
+                  permKey: "page_hr_rep_attendance",
+                  toneClass:
+                    "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+                  active: false,
+                  onClick: () => {
+                    setActiveHrReportView("attendance_report");
+                    openHrSubpage("rep_attendance");
+                  },
+                },
+              ]
+            : []),
+          ...(canViewRepLoans
+            ? [
+                {
+                  id: "hr-rep-loans",
+                  title: "كشف أرصدة القروض والسلف الجارية",
+                  icon: Coins,
+                  permKey: "page_hr_rep_loans",
+                  toneClass:
+                    "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+                  active: false,
+                  onClick: () => {
+                    setActiveHrReportView("loans_report");
+                    openHrSubpage("rep_loans");
+                  },
+                },
+              ]
+            : []),
         ])}
 
       {/* Tabs Content Container */}
@@ -2708,11 +2785,30 @@ function HRPage() {
             </Card>
           </TabsContent>
 
-          {/* TAB 5: USERS & PERMISSIONS EMBEDDED */}
+          {/* TAB 5: USERS EMBEDDED */}
           <TabsContent value="users" className="mt-2 space-y-4">
-            <div className="bg-card border border-border rounded-2xl p-2 sm:p-4 shadow-xs">
-              <UsersPage />
-            </div>
+            {canViewUsers ? (
+              <div className="bg-card border border-border rounded-2xl p-2 sm:p-4 shadow-xs">
+                <UsersPage mode="users" />
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-border bg-card p-8 text-center text-sm font-bold text-muted-foreground">
+                ليس لديك صلاحية للوصول إلى حسابات المستخدمين.
+              </div>
+            )}
+          </TabsContent>
+
+          {/* TAB 5B: DEDICATED PERMISSIONS STUDIO (الصلاحيات) */}
+          <TabsContent value="permissions" className="mt-2 space-y-4">
+            {canViewPermissions ? (
+              <div className="bg-card border border-border rounded-2xl p-2 sm:p-4 shadow-xs">
+                <UsersPage mode="permissions" />
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-border bg-card p-8 text-center text-sm font-bold text-muted-foreground">
+                ليس لديك صلاحية لإدارة الصلاحيات.
+              </div>
+            )}
           </TabsContent>
 
           {/* TAB 6: SECTION 3 — HR REPORTS SUITE (التقارير) */}

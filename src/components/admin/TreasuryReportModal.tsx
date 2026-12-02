@@ -165,15 +165,28 @@ export function TreasuryReportModal({
     }
   }, [isOpen, initialTreasuryId, initialReportType, initialType]);
 
+  const treasuryIdsKey = useMemo(
+    () => treasuries.map((t) => t.id).join("\u001f"),
+    [treasuries],
+  );
+
   // Keep includedTreasuryIds synced with available treasuries
   useEffect(() => {
+    const validIds = treasuryIdsKey ? treasuryIdsKey.split("\u001f") : [];
     setIncludedTreasuryIds((prev) => {
-      const validIds = treasuries.map((t) => t.id);
-      if (prev.length === 0) return validIds;
-      const kept = prev.filter((id) => validIds.includes(id));
-      return kept.length > 0 ? kept : validIds;
+      const next =
+        prev.length === 0
+          ? validIds
+          : (() => {
+              const kept = prev.filter((id) => validIds.includes(id));
+              return kept.length > 0 ? kept : validIds;
+            })();
+      if (next.length === prev.length && next.every((id, idx) => id === prev[idx])) {
+        return prev;
+      }
+      return next;
     });
-  }, [treasuries]);
+  }, [treasuryIdsKey]);
 
   const toggleIncludedTreasury = (id: string) => {
     setIncludedTreasuryIds((prev) => {

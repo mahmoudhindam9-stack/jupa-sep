@@ -1,3 +1,5 @@
+import { ALL_CATALOG_PERMISSION_KEYS } from "@/shared/services/permissionsCatalog";
+
 const MANAGED_USER_ROLES = new Set([
   "admin",
   "super_admin",
@@ -86,6 +88,7 @@ export const LEGACY_SUPABASE_RPC_PERMISSION_KEYS = new Set([
 ]);
 
 export const EXTENDED_APP_PERMISSION_KEYS = new Set([
+  ...ALL_CATALOG_PERMISSION_KEYS,
   "messenger_broadcast",
   // Main section page entry permissions
   "page_restaurant",
@@ -103,14 +106,25 @@ export const EXTENDED_APP_PERMISSION_KEYS = new Set([
   "page_restaurant_inventory",
   "page_restaurant_vouchers",
   "page_restaurant_cashier_treasury",
+  "page_restaurant_rep_shifts",
+  "page_restaurant_quality",
+  "page_restaurant_shift_audit",
+  "restaurant_open_shifts_box",
   "page_mall_shops",
+  "page_mall_edit_shops",
+  "page_mall_contracts",
+  "page_mall_new_contract",
+  "page_mall_terminate_contract",
+  "page_mall_archive",
   "page_mall_payments",
   "page_mall_expenses",
   "page_mall_vouchers",
   "page_mall_reports",
   "page_park_pos",
   "page_park_shifts",
+  "park_open_shifts_box",
   "page_park_treasury",
+  "page_park_cashier_treasury",
   "page_park_tickets_log",
   "page_park_customers",
   "page_park_prices",
@@ -120,15 +134,28 @@ export const EXTENDED_APP_PERMISSION_KEYS = new Set([
   "page_finance_journal",
   "page_finance_vouchers",
   "page_finance_accounts",
+  "page_finance_suppliers",
+  "page_finance_customers",
   "page_finance_treasury",
   "page_finance_reports",
   "page_finance_trial",
   "page_finance_statements",
   "page_finance_receipts",
+  "page_finance_rep_voucher_register",
+  "page_finance_rep_journal_register",
+  "page_finance_rep_account_statements",
+  "page_finance_rep_treasury_movements",
+  "page_finance_rep_party_statements",
+  "page_finance_rep_analytical",
+  "page_finance_rep_multi_account",
   "page_hr_employees",
+  "page_hr_permissions",
   "page_hr_attendance",
   "page_hr_payroll",
   "page_hr_loans",
+  "page_hr_rep_payroll",
+  "page_hr_rep_attendance",
+  "page_hr_rep_loans",
   "page_inventory_warehouses",
   "page_inventory_items",
   "page_inventory_transfers",
@@ -139,11 +166,22 @@ export const EXTENDED_APP_PERMISSION_KEYS = new Set([
   "page_inventory_waste",
   "page_inventory_reports",
   "page_inventory_settings",
+  "page_inventory_rep_stock",
+  "page_inventory_rep_valuation",
+  "page_inventory_rep_movement",
+  "page_inventory_rep_low_stock",
+  "page_inventory_rep_waste",
+  "page_inventory_rep_food_cost",
+  "page_shift_audit_rules",
+  "page_audit_log_rules",
   "page_shift_audit_matching",
   "page_shift_audit_variance",
   "page_system_github",
+  "page_system_github_config",
   "page_system_access_db",
+  "page_system_tables_report",
   "page_system_status",
+  "page_system_sql_preview",
   // Granular action permissions
   "acc_create_account",
   "acc_edit_account",
@@ -224,6 +262,7 @@ export interface ManagedUserFormInput {
 }
 
 export const DEFAULT_NEW_USER_PASSWORD = "Admin@123456";
+export const FORCE_PASSWORD_RESET_SESSION_KEY = "restocash_force_password_reset_user";
 
 export function isDefaultTemporaryPassword(password: string | null | undefined): boolean {
   const normalized = normalizeManagedDigits(String(password ?? "")).trim();

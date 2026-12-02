@@ -23,6 +23,11 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ViewModeToggle, useViewMode } from "@/components/ui/view-mode-toggle";
 import { erpStore, type Account } from "@/shared/services/erpStore";
+import {
+  getActiveUserPermissionsSync,
+  hasAnyRequestedPermission,
+  PERMISSIONS_UPDATED_EVENT,
+} from "@/shared/services/userAuthorization";
 import { inventoryService } from "@/features/inventory/services/inventoryService";
 import { AuditOperationsModal, AuditOperationsView } from "@/components/admin/AuditOperationsModal";
 import { ShiftAuditLogViewerModal } from "@/components/admin/ShiftAuditLogViewerModal";
@@ -107,6 +112,18 @@ function AdminDashboard() {
   const { toast } = useToast();
   const { formatPrice } = useSettings();
   const [auditViewMode, setAuditViewMode] = useViewMode("shift-audit", "grid");
+  const [activePerms, setActivePerms] = useState<Record<string, boolean>>(() =>
+    getActiveUserPermissionsSync(),
+  );
+  useEffect(() => {
+    const refreshPerms = () => setActivePerms(getActiveUserPermissionsSync());
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+    const unsub = erpStore.subscribe(refreshPerms);
+    return () => {
+      window.removeEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+      unsub();
+    };
+  }, []);
   const location = useLocation();
   const navigate = useNavigate();
   const tabParam = extractTabParam(location.search, (location as any).searchStr);
@@ -870,14 +887,14 @@ function AdminDashboard() {
           <div data-tab-panel="dashboard" className="space-y-6 mt-4">
           <ComprehensiveFinancialPositionCard />
           <div data-dashboard-accounting-sync="true" className="space-y-4">
-            <div className="rounded-3xl border border-border/70 bg-white p-5 shadow-sm">
+            <div className="rounded-3xl border border-border/70 bg-card p-5 shadow-sm">
               <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
                 <div className="flex items-center gap-2">
                   <div className="h-9 w-9 rounded-2xl bg-primary/10 flex items-center justify-center">
                     <BookOpen size={18} className="text-primary" />
                   </div>
                   <div>
-                    <h2 className="text-base font-black text-slate-900">المركز المالي الموحد</h2>
+                    <h2 className="text-base font-black text-foreground">المركز المالي الموحد</h2>
                     <p className="text-xs text-muted-foreground mt-0.5">
                       نفس مصدر البيانات المستخدم في دليل الحسابات وحساب الأستاذ والخزائن.
                     </p>
@@ -1967,6 +1984,7 @@ function AdminDashboard() {
                 cards: Array<{
                   id: string;
                   title: string;
+                  permKey?: string;
                   icon: any;
                   badge?: string;
                   toneClass: string;
@@ -1982,6 +2000,7 @@ function AdminDashboard() {
                         return (
                           <div
                             key={card.id}
+                            data-perm-key={card.permKey}
                             onClick={card.onClick}
                             className={`group flex items-center justify-between gap-4 rounded-2xl border bg-card p-4 shadow-xs transition hover:border-primary/50 hover:shadow-md cursor-pointer ${
                               card.active
@@ -2023,6 +2042,7 @@ function AdminDashboard() {
                       return (
                         <div
                           key={card.id}
+                          data-perm-key={card.permKey}
                           onClick={card.onClick}
                           className={`group flex items-center justify-between gap-4 rounded-2xl border bg-card p-5 shadow-xs transition-all duration-200 hover:border-primary/50 hover:shadow-md cursor-pointer ${
                             card.active
@@ -2063,28 +2083,32 @@ function AdminDashboard() {
                   {auditSection === "definitions" && (
                     <div className="space-y-4 animate-in fade-in duration-200">
                       {!activeAuditDefTool &&
-                        renderAuditCards([
-                          {
-                            id: "audit-def-shift-rules",
-                            title: "قنوات وضوابط تدقيق الورديات",
-                            icon: ClipboardList,
-                            badge: "المطعم والحديقة",
-                            toneClass:
-                              "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
-                            active: false,
-                            onClick: () => openShiftAuditSubpage("definitions", "shift_rules"),
-                          },
-                          {
-                            id: "audit-def-audit-rules",
-                            title: "إعدادات وقواعد سجل العمليات",
-                            icon: History,
-                            badge: "الرقابة",
-                            toneClass:
-                              "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-                            active: false,
-                            onClick: () => openShiftAuditSubpage("definitions", "audit_rules"),
-                          },
-                        ])}
+                        renderAuditCards(
+                          [
+                            {
+                              id: "audit-def-shift-rules",
+                              title: "قنوات وضوابط تدقيق الورديات",
+                              permKey: "page_shift_audit_rules",
+                              icon: ClipboardList,
+                              badge: "المطعم والحديقة",
+                              toneClass:
+                                "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
+                              active: false,
+                              onClick: () => openShiftAuditSubpage("definitions", "shift_rules"),
+                            },
+                            {
+                              id: "audit-def-audit-rules",
+                              title: "إعدادات وقواعد سجل العمليات",
+                              permKey: "page_audit_log_rules",
+                              icon: History,
+                              badge: "الرقابة",
+                              toneClass:
+                                "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+                              active: false,
+                              onClick: () => openShiftAuditSubpage("definitions", "audit_rules"),
+                            },
+                          ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+                        )}
 
                       {activeAuditDefTool === "shift_rules" && (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2214,28 +2238,32 @@ function AdminDashboard() {
                   {auditSection === "operations" && (
                     <div className="space-y-4 animate-in fade-in duration-200">
                       {!activeAuditOpTool &&
-                        renderAuditCards([
-                          {
-                            id: "audit-op-shifts",
-                            title: "تدقيق ومطابقة الورديات",
-                            icon: ClipboardList,
-                            badge: `${(erpStore.getRestaurantShifts() || []).length + (erpStore.getParkShifts() || []).length} وردية`,
-                            toneClass:
-                              "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
-                            active: false,
-                            onClick: () => openShiftAuditSubpage("operations", "shifts"),
-                          },
-                          {
-                            id: "audit-op-logs",
-                            title: "سجل العمليات والرقابة المباشر",
-                            icon: History,
-                            badge: `${(erpState.auditLogs || []).length} عملية`,
-                            toneClass:
-                              "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
-                            active: false,
-                            onClick: () => openShiftAuditSubpage("operations", "operations_log"),
-                          },
-                        ])}
+                        renderAuditCards(
+                          [
+                            {
+                              id: "audit-op-shifts",
+                              title: "تدقيق ومطابقة الورديات",
+                              permKey: "page_shift_audit_matching",
+                              icon: ClipboardList,
+                              badge: `${(erpStore.getRestaurantShifts() || []).length + (erpStore.getParkShifts() || []).length} وردية`,
+                              toneClass:
+                                "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
+                              active: false,
+                              onClick: () => openShiftAuditSubpage("operations", "shifts"),
+                            },
+                            {
+                              id: "audit-op-logs",
+                              title: "سجل العمليات والرقابة المباشر",
+                              permKey: "page_audit_logs",
+                              icon: History,
+                              badge: `${(erpState.auditLogs || []).length} عملية`,
+                              toneClass:
+                                "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+                              active: false,
+                              onClick: () => openShiftAuditSubpage("operations", "operations_log"),
+                            },
+                          ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+                        )}
 
                       {activeAuditOpTool === "shifts" && (
                         <ShiftAuditLogViewer showHeaderTitle={false} />
@@ -2253,28 +2281,32 @@ function AdminDashboard() {
                   {auditSection === "reports" && (
                     <div className="space-y-4 animate-in fade-in duration-200">
                       {!activeAuditReportTool &&
-                        renderAuditCards([
-                          {
-                            id: "audit-rep-shifts",
-                            title: "تقرير وسجل تدقيق الورديات الشامل",
-                            icon: FileBarChart,
-                            badge: "الورديات",
-                            toneClass:
-                              "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-                            active: false,
-                            onClick: () => openShiftAuditSubpage("reports", "shift_summary"),
-                          },
-                          {
-                            id: "audit-rep-logs",
-                            title: "تقرير وطباعة سجل العمليات الرقابي",
-                            icon: Printer,
-                            badge: `${(erpState.auditLogs || []).length} سجل`,
-                            toneClass:
-                              "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20",
-                            active: false,
-                            onClick: () => openShiftAuditSubpage("reports", "audit_summary"),
-                          },
-                        ])}
+                        renderAuditCards(
+                          [
+                            {
+                              id: "audit-rep-shifts",
+                              title: "تقرير وسجل تدقيق الورديات الشامل",
+                              permKey: "page_shift_audit_variance",
+                              icon: FileBarChart,
+                              badge: "الورديات",
+                              toneClass:
+                                "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+                              active: false,
+                              onClick: () => openShiftAuditSubpage("reports", "shift_summary"),
+                            },
+                            {
+                              id: "audit-rep-logs",
+                              title: "تقرير وطباعة سجل العمليات الرقابي",
+                              permKey: "system_audit_logs",
+                              icon: Printer,
+                              badge: `${(erpState.auditLogs || []).length} سجل`,
+                              toneClass:
+                                "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20",
+                              active: false,
+                              onClick: () => openShiftAuditSubpage("reports", "audit_summary"),
+                            },
+                          ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+                        )}
 
                       {activeAuditReportTool === "shift_summary" && (
                         <ShiftAuditLogViewer showHeaderTitle={false} compact={true} />

@@ -1435,7 +1435,6 @@ function Index() {
     <div
       className="h-screen overflow-hidden flex flex-col bg-background text-foreground animate-fade-in"
       dir={lang === "ar" ? "rtl" : "ltr"}
-      style={{ fontFamily: '"Tajawal", "Cairo", system-ui, sans-serif' }}
     >
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
         {/* 1. Permanent Fixed Main Top Bar */}
@@ -1447,10 +1446,10 @@ function Index() {
         {/* 3. Secondary Blue Operational Navigation & Cart Toolbar */}
         <div
           data-testid="restaurant-pos-secondary-toolbar"
-          className="px-4 sm:px-6 lg:px-8 py-2.5 bg-slate-900 border-b border-slate-800 shadow-md flex flex-wrap items-center justify-between gap-3 text-white shrink-0 z-20"
+          className="px-3 sm:px-6 lg:px-8 py-2.5 bg-slate-900 border-b border-slate-800 shadow-md flex flex-wrap items-center justify-between gap-2.5 sm:gap-3 text-white shrink-0 z-20 w-full max-w-full"
         >
-          <div className="flex items-center gap-3 min-w-0 flex-1 max-w-2xl flex-wrap">
-            <div className="relative flex-1 min-w-[180px]">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 w-full sm:w-auto max-w-2xl flex-wrap">
+            <div className="relative w-full sm:w-auto sm:flex-1 sm:min-w-[180px]">
               <Search
                 className={`absolute ${lang === "ar" ? "right-3.5" : "left-3.5"} top-1/2 -translate-y-1/2 text-emerald-400 pointer-events-none`}
                 size={16}
@@ -1475,13 +1474,13 @@ function Index() {
 
             {/* Active Shift / Preview Mode Indicator Badge */}
             {activeRestaurantShift ? (
-              <div className="flex items-center gap-2 bg-emerald-950/90 border border-emerald-700/80 text-emerald-200 px-3 py-1.5 rounded-xl text-xs font-bold">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>{activeRestaurantShift.shift_number}</span>
+              <div className="flex items-center gap-2 bg-emerald-950/90 border border-emerald-700/80 text-emerald-200 px-3 py-1.5 rounded-xl text-xs font-bold max-w-full">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="truncate">{activeRestaurantShift.shift_number}</span>
                 <span className="text-slate-400">•</span>
-                <span className="flex items-center gap-1">
-                  <UserCheck size={13} className="text-emerald-400" />
-                  {activeRestaurantShift.cashier_name}
+                <span className="flex items-center gap-1 truncate">
+                  <UserCheck size={13} className="text-emerald-400 shrink-0" />
+                  <span className="truncate">{activeRestaurantShift.cashier_name}</span>
                 </span>
               </div>
             ) : (
@@ -1496,7 +1495,7 @@ function Index() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap w-full lg:w-auto justify-start lg:justify-end">
             {activeRestaurantShift ? (
               <>
                 <button

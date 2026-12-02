@@ -296,11 +296,11 @@ function OrdersPage() {
   })();
 
   return (
-    <div className="p-4 space-y-3 font-cairo bg-slate-50 min-h-screen">
+    <div className="p-4 space-y-3 bg-background text-foreground min-h-screen">
       {/* Compact Single-Row Header, Filter & Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 rounded-2xl shadow-xs border border-border/60">
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-card px-4 py-3 rounded-2xl shadow-xs border border-border">
         <div className="flex items-center gap-3 flex-wrap">
-          <h1 className="text-base sm:text-lg font-black text-slate-900 tracking-tight">
+          <h1 className="text-base sm:text-lg font-black text-foreground tracking-tight">
             إدارة ومتابعة الطلبات
           </h1>
           <Badge variant="outline" className="font-mono text-xs font-bold">
@@ -338,7 +338,7 @@ function OrdersPage() {
                 حذف الكل
               </Button>
             </AlertDialogTrigger>
-            <AlertDialogContent className="text-right rounded-3xl font-cairo">
+            <AlertDialogContent className="text-right rounded-3xl">
               <AlertDialogHeader>
                 <AlertDialogTitle className="font-black text-right">
                   هل أنت متأكد من حذف جميع الطلبات؟
@@ -581,7 +581,7 @@ function OrdersPage() {
       {/* Details Modal */}
       {selectedOrder && (
         <Dialog open={!!selectedOrder} onOpenChange={(open) => !open && setSelectedOrder(null)}>
-          <DialogContent className="max-w-md text-right rounded-3xl font-cairo">
+          <DialogContent className="max-w-md text-right rounded-3xl">
             <DialogHeader>
               <DialogTitle className="text-right text-lg font-black block border-b pb-2">
                 تفاصيل الطلب #{String(selectedOrder.order_number || selectedOrder.id).slice(-6)}
@@ -645,7 +645,7 @@ function OrdersPage() {
       {/* Edit Modal */}
       {editingOrder && (
         <Dialog open={!!editingOrder} onOpenChange={(open) => !open && setEditingOrder(null)}>
-          <DialogContent className="max-w-md text-right rounded-3xl font-cairo">
+          <DialogContent className="max-w-md text-right rounded-3xl">
             <DialogHeader>
               <DialogTitle className="text-right text-lg font-black block border-b pb-2">
                 تعديل الطلب #{String(editingOrder.order_number || editingOrder.id).slice(-6)}

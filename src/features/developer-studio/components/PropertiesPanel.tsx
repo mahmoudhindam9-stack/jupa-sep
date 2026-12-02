@@ -112,7 +112,7 @@ export function PropertiesPanel({
   return (
     <div
       className={cn(
-        "w-80 shrink-0 border-r border-border bg-card flex flex-col h-full overflow-hidden text-right font-cairo",
+        "w-80 shrink-0 border-r border-border bg-card flex flex-col h-full overflow-hidden text-right",
         className,
       )}
     >

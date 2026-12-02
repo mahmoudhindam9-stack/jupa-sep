@@ -12,6 +12,11 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ViewModeToggle, useViewMode } from "@/components/ui/view-mode-toggle";
 import { erpStore } from "@/shared/services/erpStore";
+import {
+  getActiveUserPermissionsSync,
+  hasAnyRequestedPermission,
+  PERMISSIONS_UPDATED_EVENT,
+} from "@/shared/services/userAuthorization";
 import { useSettings } from "@/hooks/use-settings";
 import { convertToInventoryUnit } from "@/shared/utils/inventoryUtils";
 import { inventoryService } from "@/features/inventory/services/inventoryService";
@@ -113,6 +118,19 @@ function InventoryPage() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [hubViewMode, setHubViewMode] = useViewMode("inventory-hub", "grid");
+  const [activePerms, setActivePerms] = useState<Record<string, boolean>>(() =>
+    getActiveUserPermissionsSync(),
+  );
+
+  useEffect(() => {
+    const refreshPerms = () => setActivePerms(getActiveUserPermissionsSync());
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+    const unsub = erpStore.subscribe(refreshPerms);
+    return () => {
+      window.removeEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+      unsub();
+    };
+  }, []);
 
   // Load the authenticated Supabase identity and its real managed profile.
   // Never synthesize an admin profile or promote the current user from this feature.
@@ -1329,6 +1347,7 @@ function InventoryPage() {
     cards: Array<{
       id: string;
       title: string;
+      permKey?: string;
       icon: any;
       badge?: string;
       toneClass: string;
@@ -1344,6 +1363,7 @@ function InventoryPage() {
             return (
               <div
                 key={card.id}
+                data-perm-key={card.permKey}
                 onClick={card.onClick}
                 className={`group flex items-center justify-between gap-4 rounded-2xl border bg-card p-4 shadow-xs transition hover:border-primary/50 hover:shadow-md cursor-pointer ${
                   card.active
@@ -1385,6 +1405,7 @@ function InventoryPage() {
           return (
             <div
               key={card.id}
+              data-perm-key={card.permKey}
               onClick={card.onClick}
               className={`group flex items-center justify-between gap-4 rounded-2xl border bg-card p-5 shadow-xs transition-all duration-200 hover:border-primary/50 hover:shadow-md cursor-pointer ${
                 card.active
@@ -1477,174 +1498,195 @@ function InventoryPage() {
 
       {/* Section Sub-Tools Cards */}
       {activeTab === "definitions_hub" &&
-        renderCards([
-          {
-            id: "inv-def-stock",
-            title: "الأصناف المخزنية والباركود",
-            icon: Layers3,
-            badge: `${stats.totalItems} صنف`,
-            toneClass:
-              "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
-            active: false,
-            onClick: () => openInvSubpage("stock"),
-          },
-          {
-            id: "inv-def-warehouses",
-            title: "إدارة المخازن والفروع",
-            icon: Building2,
-            toneClass:
-              "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
-            active: false,
-            onClick: () => openInvSubpage("warehouses"),
-          },
-          {
-            id: "inv-def-suppliers",
-            title: "سجل الشركات والموردين",
-            icon: Users2,
-            toneClass:
-              "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-            active: false,
-            onClick: () => openInvSubpage("suppliers"),
-          },
-          {
-            id: "inv-def-settings",
-            title: "إعدادات المخزن والربط",
-            icon: Settings,
-            toneClass:
-              "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20",
-            active: false,
-            onClick: () => openInvSubpage("settings"),
-          },
-        ])}
-
-      {activeTab === "operations_hub" &&
-        renderCards([
-          {
-            id: "inv-op-purchases",
-            title: "أوامر التوريد والمشتريات",
-            icon: Truck,
-            toneClass:
-              "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
-            active: false,
-            onClick: () => openInvSubpage("purchases"),
-          },
-          {
-            id: "inv-op-transfers",
-            title: "التحويلات بين المخازن",
-            icon: ArrowUpRight,
-            toneClass:
-              "bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/20",
-            active: false,
-            onClick: () => openInvSubpage("transfers"),
-          },
-          {
-            id: "inv-op-transactions",
-            title: "تسجيل الحركات والتسويات",
-            icon: RefreshCw,
-            toneClass:
-              "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
-            active: false,
-            onClick: () => openInvSubpage("transactions"),
-          },
-          {
-            id: "inv-op-waste",
-            title: "التوالف والهالك",
-            icon: AlertTriangle,
-            toneClass:
-              "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
-            active: false,
-            onClick: () => openInvSubpage("waste"),
-          },
-          {
-            id: "inv-op-expiry",
-            title: "صلاحية وتتبع الدفعات",
-            icon: Calendar,
-            toneClass:
-              "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20",
-            active: false,
-            onClick: () => openInvSubpage("expiry"),
-          },
-        ])}
-
-      {activeTab === "reports_hub" && (
-        <div className="space-y-4">
-          {renderCards([
+        renderCards(
+          [
             {
-              id: "inv-rep-current-stock",
-              title: "جرد المخزون الحالي",
-              icon: Layers,
+              id: "inv-def-stock",
+              title: "الأصناف المخزنية والباركود",
+              permKey: "page_inventory_items",
+              icon: Layers3,
               badge: `${stats.totalItems} صنف`,
-              toneClass:
-                "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
-              active: false,
-              onClick: () => {
-                setSelectedReportType("current_stock");
-                openInvSubpage("rep_current_stock");
-              },
-            },
-            {
-              id: "inv-rep-valuation",
-              title: "تقييم المخزون المالي",
-              icon: DollarSign,
-              badge: formatPrice(stats.totalValue),
-              toneClass:
-                "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-              active: false,
-              onClick: () => {
-                setSelectedReportType("valuation");
-                openInvSubpage("rep_valuation");
-              },
-            },
-            {
-              id: "inv-rep-movement",
-              title: "كشف حركة المخزن",
-              icon: FileText,
               toneClass:
                 "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
               active: false,
-              onClick: () => {
-                setSelectedReportType("movement");
-                openInvSubpage("rep_movement");
-              },
+              onClick: () => openInvSubpage("stock"),
             },
             {
-              id: "inv-rep-low-stock",
-              title: "تنبيهات النقص والحد الأدنى",
-              icon: TrendingDown,
-              badge: `${stats.lowStockItems} تنبيه`,
+              id: "inv-def-warehouses",
+              title: "إدارة المخازن والفروع",
+              permKey: "page_inventory_warehouses",
+              icon: Building2,
               toneClass:
-                "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
+                "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
               active: false,
-              onClick: () => {
-                setSelectedReportType("low_stock");
-                openInvSubpage("rep_low_stock");
-              },
+              onClick: () => openInvSubpage("warehouses"),
             },
             {
-              id: "inv-rep-waste",
-              title: "تقرير الهدر والتسويات",
-              icon: AlertTriangle,
+              id: "inv-def-suppliers",
+              title: "سجل الشركات والموردين",
+              permKey: "page_inventory_suppliers",
+              icon: Users2,
+              toneClass:
+                "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+              active: false,
+              onClick: () => openInvSubpage("suppliers"),
+            },
+            {
+              id: "inv-def-settings",
+              title: "إعدادات المخزن والربط",
+              permKey: "page_inventory_settings",
+              icon: Settings,
               toneClass:
                 "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20",
               active: false,
-              onClick: () => {
-                setSelectedReportType("waste_adjustments");
-                openInvSubpage("rep_waste");
-              },
+              onClick: () => openInvSubpage("settings"),
+            },
+          ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+        )}
+
+      {activeTab === "operations_hub" &&
+        renderCards(
+          [
+            {
+              id: "inv-op-purchases",
+              title: "أوامر التوريد والمشتريات",
+              permKey: "page_inventory_purchases",
+              icon: Truck,
+              toneClass:
+                "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
+              active: false,
+              onClick: () => openInvSubpage("purchases"),
             },
             {
-              id: "inv-rep-food-cost",
-              title: "تحليل تكلفة الوجبات",
-              icon: CheckCircle,
+              id: "inv-op-transfers",
+              title: "التحويلات بين المخازن",
+              permKey: "page_inventory_transfers",
+              icon: ArrowUpRight,
               toneClass:
                 "bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/20",
               active: false,
-              onClick: () => {
-                setSelectedReportType("food_cost");
-                openInvSubpage("rep_food_cost");
-              },
+              onClick: () => openInvSubpage("transfers"),
             },
-          ])}
+            {
+              id: "inv-op-transactions",
+              title: "تسجيل الحركات والتسويات",
+              permKey: "page_inventory_transactions",
+              icon: RefreshCw,
+              toneClass:
+                "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+              active: false,
+              onClick: () => openInvSubpage("transactions"),
+            },
+            {
+              id: "inv-op-waste",
+              title: "التوالف والهالك",
+              permKey: "page_inventory_waste",
+              icon: AlertTriangle,
+              toneClass:
+                "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
+              active: false,
+              onClick: () => openInvSubpage("waste"),
+            },
+            {
+              id: "inv-op-expiry",
+              title: "صلاحية وتتبع الدفعات",
+              permKey: "page_inventory_expiry",
+              icon: Calendar,
+              toneClass:
+                "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20",
+              active: false,
+              onClick: () => openInvSubpage("expiry"),
+            },
+          ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+        )}
+
+      {activeTab === "reports_hub" && (
+        <div className="space-y-4">
+          {renderCards(
+            [
+              {
+                id: "inv-rep-current-stock",
+                title: "جرد المخزون الحالي",
+                permKey: "page_inventory_rep_stock",
+                icon: Layers,
+                badge: `${stats.totalItems} صنف`,
+                toneClass:
+                  "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
+                active: false,
+                onClick: () => {
+                  setSelectedReportType("current_stock");
+                  openInvSubpage("rep_current_stock");
+                },
+              },
+              {
+                id: "inv-rep-valuation",
+                title: "تقييم المخزون المالي",
+                permKey: "page_inventory_rep_valuation",
+                icon: DollarSign,
+                badge: formatPrice(stats.totalValue),
+                toneClass:
+                  "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+                active: false,
+                onClick: () => {
+                  setSelectedReportType("valuation");
+                  openInvSubpage("rep_valuation");
+                },
+              },
+              {
+                id: "inv-rep-movement",
+                title: "كشف حركة المخزن",
+                permKey: "page_inventory_rep_movement",
+                icon: FileText,
+                toneClass:
+                  "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+                active: false,
+                onClick: () => {
+                  setSelectedReportType("movement");
+                  openInvSubpage("rep_movement");
+                },
+              },
+              {
+                id: "inv-rep-low-stock",
+                title: "تنبيهات النقص والحد الأدنى",
+                permKey: "page_inventory_rep_low_stock",
+                icon: TrendingDown,
+                badge: `${stats.lowStockItems} تنبيه`,
+                toneClass:
+                  "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
+                active: false,
+                onClick: () => {
+                  setSelectedReportType("low_stock");
+                  openInvSubpage("rep_low_stock");
+                },
+              },
+              {
+                id: "inv-rep-waste",
+                title: "تقرير الهدر والتسويات",
+                permKey: "page_inventory_rep_waste",
+                icon: AlertTriangle,
+                toneClass:
+                  "bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20",
+                active: false,
+                onClick: () => {
+                  setSelectedReportType("waste_adjustments");
+                  openInvSubpage("rep_waste");
+                },
+              },
+              {
+                id: "inv-rep-food-cost",
+                title: "تحليل تكلفة الوجبات",
+                permKey: "page_inventory_rep_food_cost",
+                icon: CheckCircle,
+                toneClass:
+                  "bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/20",
+                active: false,
+                onClick: () => {
+                  setSelectedReportType("food_cost");
+                  openInvSubpage("rep_food_cost");
+                },
+              },
+            ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+          )}
         </div>
       )}
 

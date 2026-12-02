@@ -61,13 +61,17 @@ const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
         <button
           type="button"
           disabled={disabled}
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={handleToggle}
+          data-perm-studio-ignore="true"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            handleToggle();
+          }}
           aria-pressed={isVisible}
           aria-label={isVisible ? hideLabel : showLabel}
           title={isVisible ? hideLabel : showLabel}
           className={cn(
-            "absolute inset-y-0 z-20 flex items-center justify-center px-3 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:text-foreground transition-colors cursor-pointer select-none pointer-events-auto [&_svg]:pointer-events-none",
+            "absolute inset-y-0 z-30 flex items-center justify-center w-10 text-foreground/70 hover:text-foreground focus-visible:outline-none focus-visible:text-foreground transition-colors cursor-pointer select-none pointer-events-auto [&_svg]:pointer-events-none",
             isRtlInput ? "left-0" : "right-0",
             toggleButtonClassName,
           )}

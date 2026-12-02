@@ -1,4 +1,5 @@
 import { getActiveUserPermissionsSync } from "./userAuthorization";
+import { CATALOG_LABEL_TO_PERMISSION_KEY } from "./permissionsCatalog";
 
 /**
  * Maps known Arabic UI titles, card headings, and route paths to canonical UserPermission keys.
@@ -7,6 +8,8 @@ import { getActiveUserPermissionsSync } from "./userAuthorization";
  * and link in the application can be individually toggled in the Visual Permissions Studio.
  */
 const LABEL_TO_PERMISSION_KEY: Record<string, string> = {
+  ...CATALOG_LABEL_TO_PERMISSION_KEY,
+
   // Main 8 Departments
   "إدارة المطعم": "page_restaurant",
   "إدارة المول": "page_mall",
@@ -22,107 +25,178 @@ const LABEL_TO_PERMISSION_KEY: Record<string, string> = {
   "نقطة البيع (POS) الكاشير": "pos",
   "شاشة الكاشير (POS)": "pos",
   "نقطة البيع": "pos",
+  "معاينة صفحة الكاشير": "pos",
   "الكابتن أوردر": "captain",
   "شاشة الكابتن أوردر للطاولات": "captain",
+  "شاشة طلبات العملاء (Captain)": "captain",
   "شاشة المطبخ والفرن الذكية": "kitchen",
+  "شاشة المطبخ والفرن": "kitchen",
   "شاشة المطبخ (KDS)": "kitchen",
   "متابعة الطلبات والفواتير": "orders",
   "سجل الطلبات والفواتير": "orders",
+  "إدارة الطلبات والفواتير": "orders",
   "طلبات التوصيل (الديليفري)": "delivery",
   "إدارة الطاولات والصالات": "page_restaurant_tables",
   "إدارة الصالة والطاولات": "page_restaurant_tables",
+  "إدارة الطاولات والباركود QR": "page_restaurant_tables",
   "قائمة الطعام والأصناف": "page_restaurant_menu",
   "قائمة الطعام والمنيو": "page_restaurant_menu",
+  "إدارة المنيو والأصناف": "page_restaurant_menu",
   "الريسبي ومكونات الأصناف": "page_restaurant_inventory",
+  "مستودع وخامات المطعم": "page_restaurant_inventory",
   "سندات إيراد ومصروف المطعم": "page_restaurant_vouchers",
   "الكاشير والخزينة": "page_restaurant_cashier_treasury",
   "تسليم وإغلاق وردية الكاشير": "page_restaurant_cashier_treasury",
   "فتح وردية جديدة": "restaurant_open_shift",
   "ورديات المطعم والكاشير": "restaurant_open_shift",
-  "سجل وتقارير ورديات المطعم": "restaurant_open_shift",
+  "مربع الورديات المفتوحة ودخول الوردية (المطعم)": "restaurant_open_shifts_box",
+  "الورديات المفتوحة (المطعم)": "restaurant_open_shifts_box",
+  "سجل وتقارير ورديات المطعم": "page_restaurant_rep_shifts",
+  "تقارير الرقابة والجودة": "page_restaurant_quality",
+  "سجل تدقيق الورديات": "page_restaurant_shift_audit",
   "تقرير مبيعات المطعم التفصيلي": "reports_view_sales",
   "تقرير الأصناف الأكثر مبيعاً": "reports_view_sales",
   "ملخص المبيعات اليومي": "reports_view_sales",
 
   // Mall Sub-pages & Action Boxes
   "دليل المحلات والوحدات": "page_mall_shops",
+  "دليل المحلات والوحدات التجارية": "page_mall_shops",
+  "تعديل بيانات المحلات والحقول المخصصة": "page_mall_edit_shops",
   "سجل المستأجرين": "page_mall_shops",
-  "عقود الإيجار النشطة": "page_mall_shops",
+  "عقود الإيجار النشطة": "page_mall_contracts",
+  "عقود الإيجار السارية والوحدات المشغولة": "page_mall_contracts",
+  "عمل عقد إيجار جديد أو تجديد عقد": "page_mall_new_contract",
+  "فسخ تعاقد وإخلاء وحدة": "page_mall_terminate_contract",
+  "أرشيف العقود المفسوخة": "page_mall_archive",
   "قراءات العدادات والمرافق": "page_mall_payments",
   "تحصيل الإيجارات والمرافق": "page_mall_payments",
   "متابعة المتأخرات والمديونيات": "page_mall_payments",
+  "تقرير حالة المول ونسب الإشغال والعقود": "page_mall_reports",
   "تقرير إيرادات وتحصيلات المول": "page_mall_reports",
   "تقرير المتأخرات والمديونيات": "page_mall_reports",
   "تقرير نسب الإشغال والوحدات": "page_mall_reports",
 
   // Park Sub-pages & Action Boxes
+  "مربع الورديات المفتوحة ودخول الوردية (الحديقة)": "park_open_shifts_box",
+  "الورديات المفتوحة (الحديقة)": "park_open_shifts_box",
   "نقطة بيع التذاكر والورديات": "page_park_pos",
-  "شاشة الكاشير والخزينة": "page_park_treasury",
   "ربط خزينة وحسابات الحديقة": "page_park_treasury",
+  "إعدادات الخزائن التشغيلية": "page_park_treasury",
   "سجل تذاكر الدخول والمبيعات": "page_park_tickets_log",
   "سجل عملاء الحديقة": "page_park_customers",
+  "دليل عملاء الحديقة": "page_park_customers",
   "تعريف الألعاب والأنشطة": "page_park_prices",
   "فئات وأسعار التذاكر": "page_park_prices",
+  "أسعار وتصنيفات التذاكر": "page_park_prices",
+  "تقارير الورديات": "park_reports",
   "تقارير ورديات الحديقة": "park_reports",
   "تقرير أداء الألعاب": "park_reports",
 
-  // Finance Sub-pages & Action Boxes
+  // Finance Sub-pages & Action Boxes (Updated 3-Section ERP)
   "شجرة ودليل الحسابات": "page_finance_accounts",
   "دليل وشجرة الحسابات": "page_finance_accounts",
+  "الموردون": "page_finance_suppliers",
+  "العملاء": "page_finance_customers",
+  "الخزائن والبنوك": "page_finance_treasury",
   "تعريف الخزائن والبنوك": "page_finance_treasury",
   "إدارة الخزائن والحسابات": "page_finance_treasury",
+  "إصدار سند مالي (قبض / صرف)": "page_finance_vouchers",
   "إصدار سند مالي جديد": "page_finance_vouchers",
   "تفقد وسجل سندات القبض والصرف": "page_finance_vouchers",
-  "التحويل بين الخزائن": "treasury_transfer_reconcile",
+  "إنشاء قيد يومية": "page_finance_journal",
   "قيود اليومية المحاسبية": "page_finance_journal",
   "إضافة قيد يومية جديد": "accounting_post_journal",
+  "التحويل بين الخزائن": "treasury_transfer_reconcile",
+  "سجل السندات (القبض والصرف)": "page_finance_rep_voucher_register",
+  "سجل قيود اليومية": "page_finance_rep_journal_register",
   "دفتر الأستاذ العام": "page_finance_ledger",
+  "كشوف الحسابات": "page_finance_rep_account_statements",
+  "ميزان المراجعة": "page_finance_trial",
+  "قائمة الدخل (الأرباح والخسائر)": "page_finance_statements",
+  "الميزانية العمومية": "page_finance_position",
+  "حركة الخزائن والبنوك": "page_finance_rep_treasury_movements",
+  "تقرير أرصدة وحركة الخزائن": "page_finance_rep_treasury_movements",
+  "كشوف حسابات الموردين والعملاء": "page_finance_rep_party_statements",
+  "التقارير التحليلية": "page_finance_rep_analytical",
+  "مقارنة الحسابات (حسابين أو أكثر)": "page_finance_rep_multi_account",
   "النظام المحاسبي والتقارير المالية الشاملة": "page_finance_reports",
-  "تقرير أرصدة وحركة الخزائن": "treasury_view",
 
   // HR Sub-pages & Action Boxes
   "سجل وبيانات الموظفين": "page_hr_employees",
+  "دليل الكادر الوظيفي والموظفين": "page_hr_employees",
+  "حسابات المستخدمين": "users_roles",
   "حسابات المستخدمين والصلاحيات": "users_roles",
+  "الصلاحيات": "page_hr_permissions",
   "إضافة مستخدم جديد": "system_manage_users",
   "تسجيل الحضور والانصراف": "page_hr_attendance",
-  "تقرير الحضور والغياب": "page_hr_attendance",
+  "تسجيل الحضور والانصراف اليومي": "page_hr_attendance",
   "مسير الرواتب والأجور": "page_hr_payroll",
-  "تقرير مسير الرواتب": "page_hr_payroll",
+  "مسيرات الأجور والرواتب الشهرية": "page_hr_payroll",
   "السلف والخصومات": "page_hr_loans",
-  "تقرير السلف والخصومات": "page_hr_loans",
+  "القروض والسلف المالية": "page_hr_loans",
+  "تقرير وكشف مسيرات الرواتب الشهرية": "page_hr_rep_payroll",
+  "تقرير مسير الرواتب": "page_hr_rep_payroll",
+  "تقرير انضباط الحضور والدوام": "page_hr_rep_attendance",
+  "تقرير الحضور والغياب": "page_hr_rep_attendance",
+  "كشف أرصدة القروض والسلف الجارية": "page_hr_rep_loans",
+  "تقرير السلف والخصومات": "page_hr_rep_loans",
 
   // Inventory Sub-pages & Action Boxes
   "تعريف المستودعات والمخازن": "page_inventory_warehouses",
+  "إدارة المخازن والفروع": "page_inventory_warehouses",
   "دليل الأصناف والمواد الخام": "page_inventory_items",
+  "الأصناف المخزنية والباركود": "page_inventory_items",
   "التحويلات المخزنية والصرف": "page_inventory_transfers",
+  "التحويلات بين المخازن": "page_inventory_transfers",
   "فواتير المشتريات والتوريد": "page_inventory_purchases",
+  "أوامر التوريد والمشتريات": "page_inventory_purchases",
   "دليل الموردين والشركات": "page_inventory_suppliers",
+  "سجل الشركات والموردين": "page_inventory_suppliers",
   "سجل الحركات والأذون المخزنية": "page_inventory_transactions",
+  "تسجيل الحركات والتسويات": "page_inventory_transactions",
   "متابعة تواريخ الصلاحية": "page_inventory_expiry",
+  "صلاحية وتتبع الدفعات": "page_inventory_expiry",
   "تسجيل الهالك والتسويات الجردية": "page_inventory_waste",
+  "التوالف والهالك": "page_inventory_waste",
   "ربط الحسابات وسياسات المخزون": "page_inventory_settings",
-  "تقرير أرصدة المخزون الحالية": "page_inventory_reports",
-  "تقييم المخزون المالي": "page_inventory_reports",
-  "تقرير حركة الأصناف والتوريد": "page_inventory_reports",
-  "تقرير النواقص وحد الطلب": "page_inventory_reports",
-  "تقرير الهالك والتالف": "page_inventory_reports",
-  "تقرير تكلفة الأغذية (Food Cost)": "page_inventory_reports",
+  "إعدادات المخزن والربط": "page_inventory_settings",
+  "جرد المخزون الحالي": "page_inventory_rep_stock",
+  "تقرير أرصدة المخزون الحالية": "page_inventory_rep_stock",
+  "تقييم المخزون المالي": "page_inventory_rep_valuation",
+  "كشف حركة المخزن": "page_inventory_rep_movement",
+  "تقرير حركة الأصناف والتوريد": "page_inventory_rep_movement",
+  "تنبيهات النقص والحد الأدنى": "page_inventory_rep_low_stock",
+  "تقرير النواقص وحد الطلب": "page_inventory_rep_low_stock",
+  "تقرير الهدر والتسويات": "page_inventory_rep_waste",
+  "تقرير الهالك والتالف": "page_inventory_rep_waste",
+  "تحليل تكلفة الوجبات": "page_inventory_rep_food_cost",
+  "تقرير تكلفة الأغذية (Food Cost)": "page_inventory_rep_food_cost",
 
   // Shift Audit & Operations Log
+  "قنوات وضوابط تدقيق الورديات": "page_shift_audit_rules",
+  "إعدادات وقواعد سجل العمليات": "page_audit_log_rules",
+  "تدقيق ومطابقة الورديات": "page_shift_audit_matching",
   "لوحة تدقيق ومزامنة الورديات (الحديقة والمطعم)": "page_shift_audit_matching",
+  "سجل العمليات والرقابة المباشر": "page_audit_logs",
   "سجل العمليات والرقابة الشاملة": "page_audit_logs",
+  "تقرير وسجل تدقيق الورديات الشامل": "page_shift_audit_variance",
+  "تقرير وطباعة سجل العمليات الرقابي": "system_audit_logs",
 
   // Developer & System
   "استوديو المطور Pro": "developer_options",
   "إعدادات الفروع وقواعد البيانات": "branch_mgmt",
   "حزمة وجداول قاعدة بيانات أكسس": "page_system_access_db",
-  "إعدادات مستودع GitHub والربط السحابي": "page_system_github",
+  "حزمة وجداول قاعدة بيانات أكسس (MS Access & SQL Schema)": "page_system_access_db",
+  "إعدادات مستودع GitHub والربط السحابي": "page_system_github_config",
+  "إعدادات مستودع GitHub والربط السحابي (Vercel)": "page_system_github_config",
   "تحديث ومزامنة النظام و GitHub": "page_system_github",
   "النسخ الاحتياطي والتحديثات": "system_backup_update",
   "النسخ الاحتياطي واستعادة البيانات": "system_backup_update",
-  "حالة النظام والفحص الذاتي": "page_system_status",
-  "تقرير إحصائيات جداول النظام والسجلات": "page_system_status",
+  "النسخ الاحتياطي واستعادة وتصفير البيانات": "system_backup_update",
+  "تقرير إحصائيات جداول النظام والسجلات": "page_system_tables_report",
   "تقرير حالة الإصدارات والربط السحابي": "page_system_status",
+  "حالة النظام والفحص الذاتي": "page_system_status",
+  "معاينة مخطط SQL": "page_system_sql_preview",
 };
 
 function extractPrimaryLabel(el: HTMLElement): string {
@@ -385,7 +459,15 @@ export function setupVisualPermissionsRuntime(): () => void {
   const enforceRuntimeUserPermissions = () => {
     if (isPermStudioIframe()) return;
     const path = window.location.pathname;
-    if (path.startsWith("/admin/studio") || path.startsWith("/login")) return;
+    if (
+      path.startsWith("/admin/studio") ||
+      path.startsWith("/login") ||
+      path.startsWith("/reset-password") ||
+      path.startsWith("/menu") ||
+      path.startsWith("/setup")
+    ) {
+      return;
+    }
 
     const perms = getActiveUserPermissionsSync();
     if (!perms || Object.keys(perms).length === 0) return;
@@ -444,24 +526,36 @@ export function setupVisualPermissionsRuntime(): () => void {
     }
   }
 
+  let isApplyingMutations = false;
   let debounceTimer: number | null = null;
-  const scheduleSync = () => {
-    if (debounceTimer) window.clearTimeout(debounceTimer);
-    debounceTimer = window.setTimeout(() => {
+  const runSync = () => {
+    isApplyingMutations = true;
+    try {
       if (isPermStudioIframe()) {
         syncPermStudioOverlays();
       } else {
         enforceRuntimeUserPermissions();
       }
-    }, 60);
+    } finally {
+      window.setTimeout(() => {
+        isApplyingMutations = false;
+      }, 0);
+    }
+  };
+  const scheduleSync = () => {
+    if (isApplyingMutations) return;
+    if (debounceTimer) window.clearTimeout(debounceTimer);
+    debounceTimer = window.setTimeout(runSync, 60);
   };
 
   window.addEventListener("message", onMessage);
   document.addEventListener("click", clickInterceptor, true);
   window.addEventListener("popstate", scheduleSync);
   window.addEventListener("permissions_updated", scheduleSync);
+  window.addEventListener("restocash:permissions-updated", scheduleSync);
 
   const observer = new MutationObserver(() => {
+    if (isApplyingMutations) return;
     scheduleSync();
   });
   if (document.body) {
@@ -477,5 +571,6 @@ export function setupVisualPermissionsRuntime(): () => void {
     document.removeEventListener("click", clickInterceptor, true);
     window.removeEventListener("popstate", scheduleSync);
     window.removeEventListener("permissions_updated", scheduleSync);
+    window.removeEventListener("restocash:permissions-updated", scheduleSync);
   };
 }

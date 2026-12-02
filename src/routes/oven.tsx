@@ -309,7 +309,7 @@ function OvenPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background text-foreground font-cairo flex flex-col">
+    <div className="min-h-screen bg-background text-foreground flex flex-col">
       {/* 1. Permanent Fixed Main Top Bar */}
       <AppMainNavbar />
 
@@ -349,7 +349,7 @@ function OvenPage() {
                   حذف جميع الطلبات
                 </Button>
               </AlertDialogTrigger>
-              <AlertDialogContent className="rounded-3xl font-cairo text-right">
+              <AlertDialogContent className="rounded-3xl text-right">
                 <AlertDialogHeader>
                   <AlertDialogTitle className="font-black text-right">
                     هل أنت متأكد من حذف جميع الطلبات؟
@@ -576,7 +576,7 @@ function OvenPage() {
       {/* Edit Order Modal */}
       {editingOrder && (
         <Dialog open={!!editingOrder} onOpenChange={(open) => !open && setEditingOrder(null)}>
-          <DialogContent className="max-w-md text-right rounded-3xl font-cairo">
+          <DialogContent className="max-w-md text-right rounded-3xl">
             <DialogHeader>
               <DialogTitle className="text-right text-lg font-black block border-b border-border/40 pb-2">
                 تعديل الطلب #{String(editingOrder.order_number || editingOrder.id).slice(-6)}
@@ -611,7 +611,7 @@ function OvenPage() {
       {/* Ingredients & Recipe Modal */}
       {recipeModalData && (
         <Dialog open={!!recipeModalData} onOpenChange={(open) => !open && setRecipeModalData(null)}>
-          <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto text-right rounded-3xl font-cairo">
+          <DialogContent className="max-w-xl max-h-[85vh] overflow-y-auto text-right rounded-3xl">
             <DialogHeader className="border-b border-border/50 pb-3">
               <DialogTitle className="text-right text-lg font-black flex items-center gap-2 text-orange-700">
                 <ChefHat size={20} />

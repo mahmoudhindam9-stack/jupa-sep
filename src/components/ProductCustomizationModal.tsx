@@ -32,6 +32,9 @@ interface ProductCustomizationModalProps {
   onConfirm: (selection: ConfiguredCartSelection) => void;
 }
 
+const EMPTY_QUICK_OPTIONS: QuickOption[] = [];
+const EMPTY_MENU_ADDITIONS: MenuItemAddition[] = [];
+
 export function ProductCustomizationModal({
   item,
   categoryNameAr,
@@ -39,8 +42,8 @@ export function ProductCustomizationModal({
   lang = "ar",
   formatPrice,
   initialQuantity = 1,
-  initialOptions = [],
-  initialAdditions = [],
+  initialOptions = EMPTY_QUICK_OPTIONS,
+  initialAdditions = EMPTY_MENU_ADDITIONS,
   initialNotes = "",
   confirmLabel,
   onClose,
@@ -56,21 +59,23 @@ export function ProductCustomizationModal({
     [item, categoryNameAr],
   );
 
+  const itemId = item?.id ?? "";
+  const initialOptionIdsKey = (initialOptions || [])
+    .map((o) => (typeof o === "string" ? o : o.id || o.label_ar))
+    .filter(Boolean)
+    .join("\u001f");
+  const initialAdditionIdsKey = (initialAdditions || [])
+    .map((a) => (typeof a === "string" ? a : a.id || a.name_ar))
+    .filter(Boolean)
+    .join("\u001f");
+
   useEffect(() => {
-    if (!isOpen || !item) return;
+    if (!isOpen || !itemId) return;
     setQuantity(Math.max(1, initialQuantity));
-    setSelectedOptionIds(
-      (initialOptions || [])
-        .map((o) => (typeof o === "string" ? o : o.id || o.label_ar))
-        .filter(Boolean),
-    );
-    setSelectedAdditionIds(
-      (initialAdditions || [])
-        .map((a) => (typeof a === "string" ? a : a.id || a.name_ar))
-        .filter(Boolean),
-    );
+    setSelectedOptionIds(initialOptionIdsKey ? initialOptionIdsKey.split("\u001f") : []);
+    setSelectedAdditionIds(initialAdditionIdsKey ? initialAdditionIdsKey.split("\u001f") : []);
     setNotes(initialNotes || "");
-  }, [isOpen, item, initialQuantity, initialOptions, initialAdditions, initialNotes]);
+  }, [isOpen, itemId, initialQuantity, initialOptionIdsKey, initialAdditionIdsKey, initialNotes]);
 
   if (!isOpen || !item) return null;
 

@@ -32,6 +32,7 @@ import {
   getActiveUserPermissionsSync,
   getCurrentUserIdentitySync,
   isDepartmentPermitted,
+  PERMISSIONS_UPDATED_EVENT,
   signOutCurrentUser,
 } from "@/shared/services/userAuthorization";
 import {
@@ -39,6 +40,9 @@ import {
   getActiveDepartment,
   type NavDepartment,
 } from "./navigationRegistry";
+// TEMP_ROLE_PREVIEW: Remove these imports when disabling the temporary demo role switcher
+import { TempRolePreviewSwitcher } from "@/features/auth/components/TempRolePreviewSwitcher";
+import { getTempRolePreviewPreset } from "@/features/auth/services/tempRolePreview";
 
 interface AppMainNavbarProps {
   user?: {
@@ -121,27 +125,38 @@ export function AppMainNavbar({
   const pathname = location.pathname;
   const searchStr = typeof window !== "undefined" ? window.location.search : "";
 
-  const activePerms = useMemo(() => getActiveUserPermissionsSync(), [pathname, user]);
-  const identity = useMemo(() => getCurrentUserIdentitySync(), [pathname, user]);
+  const [permTick, setPermTick] = useState(0);
 
-  const resolvedUserName =
-    userName ||
-    user?.full_name ||
-    user?.username ||
-    user?.email ||
-    identity.fullName ||
-    identity.username;
+  useEffect(() => {
+    const onPermUpdate = () => setPermTick((t) => t + 1);
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, onPermUpdate);
+    return () => window.removeEventListener(PERMISSIONS_UPDATED_EVENT, onPermUpdate);
+  }, []);
 
-  const resolvedRoleLabel =
-    userRoleLabel || user?.role || identity.role || "";
+  const tempPreview = useMemo(() => getTempRolePreviewPreset(), [pathname, permTick]);
+  const activePerms = useMemo(() => getActiveUserPermissionsSync(), [pathname, user, permTick]);
+  const identity = useMemo(() => getCurrentUserIdentitySync(), [pathname, user, permTick]);
+
+  const resolvedUserName = tempPreview
+    ? identity.fullName
+    : userName ||
+      user?.full_name ||
+      user?.username ||
+      user?.email ||
+      identity.fullName ||
+      identity.username;
+
+  const resolvedRoleLabel = tempPreview
+    ? identity.role
+    : userRoleLabel || user?.role || identity.role || "";
 
   const visibleDepartments = useMemo(() => {
     return getResolvedNavigationDepartments().filter((dept) =>
-      hasDepartmentPermission
+      !tempPreview && hasDepartmentPermission
         ? hasDepartmentPermission(dept)
         : isDepartmentPermitted(activePerms, dept),
     );
-  }, [hasDepartmentPermission, activePerms, pathname]);
+  }, [hasDepartmentPermission, activePerms, pathname, tempPreview]);
 
   const activeDepartment = useMemo(
     () => getActiveDepartment(pathname, searchStr),
@@ -167,10 +182,10 @@ export function AppMainNavbar({
   return (
     <header
       dir={dir}
-      className="h-14 border-b border-border bg-card/95 backdrop-blur-md flex items-center justify-between gap-2 px-3 sm:px-5 shrink-0 sticky top-0 z-40 shadow-xs print:hidden"
+      className="min-h-14 lg:h-14 py-1.5 lg:py-0 border-b border-border bg-card/95 backdrop-blur-md flex flex-wrap lg:flex-nowrap items-center justify-between gap-x-2 gap-y-1.5 px-3 sm:px-5 shrink-0 sticky top-0 z-40 shadow-xs print:hidden w-full max-w-full"
     >
       {/* Start: Brand + Quick Departments Switcher */}
-      <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2.5 flex-wrap lg:flex-nowrap min-w-0">
         <Link
           to="/admin"
           className="flex items-center gap-2 group focus:outline-none shrink-0"
@@ -245,10 +260,13 @@ export function AppMainNavbar({
             })}
           </DropdownMenuContent>
         </DropdownMenu>
+
+        {/* TEMP_ROLE_PREVIEW: Temporary top-bar role perspective switcher for live demos/training */}
+        <TempRolePreviewSwitcher />
       </div>
 
       {/* End: Utilities, Notifications, Version, Profile, Logout */}
-      <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap lg:flex-nowrap justify-end min-w-0">
         {extraActions}
 
         {pendingQrCount > 0 && (

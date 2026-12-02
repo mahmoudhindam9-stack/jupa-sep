@@ -13,6 +13,7 @@ import { erpStore, SystemUser, ROOT_DEFAULT_ADMIN, type UserPermission } from "@
 import { authService } from "@/features/auth/services/authService";
 import {
   DEFAULT_NEW_USER_PASSWORD,
+  FORCE_PASSWORD_RESET_SESSION_KEY,
   isDefaultTemporaryPassword,
   isUrlPasswordRecoveryCallback,
   normalizeManagedDigits,
@@ -51,8 +52,6 @@ function localLoginUsers(): SystemUser[] {
 function safeInternalRedirect(value: string | null): string {
   return value && value.startsWith("/") && !value.startsWith("//") ? value : "/admin";
 }
-
-export const FORCE_PASSWORD_RESET_SESSION_KEY = "restocash_force_password_reset_user";
 
 function hasCompletedPersonalPasswordChange(username: string): boolean {
   if (typeof window === "undefined" || !username) return false;
@@ -132,8 +131,43 @@ async function signInHostedUser(username: string, password: string) {
         console.warn("Could not load hosted user profile.", err);
       }
       if (!profile?.id || !profile?.username) {
-        await supabase.auth.signOut().catch(() => undefined);
-        return null;
+        const meta = (data.session.user.user_metadata || {}) as Record<string, any>;
+        const fallbackUsername = String(
+          profile?.username ||
+            meta.username ||
+            matchedLocalUser?.username ||
+            email.split("@")[0] ||
+            normalized.split("@")[0] ||
+            "user",
+        )
+          .trim()
+          .toLowerCase();
+        const fallbackRole = String(
+          profile?.role ||
+            meta.role ||
+            matchedLocalUser?.role ||
+            (fallbackUsername === "admin" ? "super_admin" : "cashier"),
+        )
+          .trim()
+          .toLowerCase();
+        profile = {
+          id: data.session.user.id,
+          username: fallbackUsername,
+          email: data.session.user.email || email,
+          full_name:
+            profile?.full_name ||
+            meta.full_name ||
+            matchedLocalUser?.full_name ||
+            fallbackUsername,
+          phone: profile?.phone || meta.phone || matchedLocalUser?.phone || "",
+          role: fallbackRole,
+          permissions:
+            profile?.permissions && Object.keys(profile.permissions).length > 0
+              ? profile.permissions
+              : matchedLocalUser?.permissions || getDefaultPermissionsForRole(fallbackRole),
+          created_at:
+            profile?.created_at || data.session.user.created_at || new Date().toISOString(),
+        };
       }
       return { session: data.session, email, profile };
     } catch {
@@ -201,9 +235,19 @@ function LoginPage() {
       return;
     }
 
+    let bootstrapSettled = false;
+    const bootstrapTimeout = window.setTimeout(() => {
+      if (!bootstrapSettled) {
+        bootstrapSettled = true;
+        setBootstrapAvailable(false);
+        setIsBootstrapChecked(true);
+      }
+    }, 6000);
+
     void authService
       .isInitialAdminSetupAvailable()
       .then(async (available) => {
+        if (bootstrapSettled) return;
         setBootstrapAvailable(available);
 
         if (available) {
@@ -223,13 +267,18 @@ function LoginPage() {
         );
       })
       .catch((cause) => {
+        if (bootstrapSettled) return;
         console.error("Could not verify the hosted Supabase user directory.", cause);
         setError(
           "تعذر التحقق من حسابات Supabase. تحقق من الاتصال ثم أعد تحميل الصفحة؛ لن نستخدم حسابات محلية قديمة لتجاوز تسجيل الدخول.",
         );
         setBootstrapCheckFailed(true);
       })
-      .finally(() => setIsBootstrapChecked(true));
+      .finally(() => {
+        bootstrapSettled = true;
+        window.clearTimeout(bootstrapTimeout);
+        setIsBootstrapChecked(true);
+      });
   }, []);
 
   useEffect(() => {
@@ -917,15 +966,16 @@ function LoginPage() {
   ) {
     return (
       <div
-        className="min-h-screen flex items-center justify-center bg-background p-4 relative"
+        className="min-h-screen flex flex-col bg-background p-4 sm:p-6"
         dir={lang === "ar" ? "rtl" : "ltr"}
       >
-        <div className="absolute top-4 left-4">
+        <div className="flex justify-end mb-4">
           <LanguageSwitcher />
         </div>
+        <div className="flex-1 flex items-center justify-center">
         <form
           onSubmit={isHostedDeployment(isMounted) ? createFirstHostedAdmin : createFirstLocalAdmin}
-          className="w-full max-w-md space-y-5 bg-card border border-border p-7 rounded-2xl shadow-elegant"
+          className="w-full max-w-md space-y-5 bg-card border border-border p-5 sm:p-7 rounded-2xl shadow-elegant"
         >
           <div className="text-center space-y-2">
             <RestocashLogo size={52} />
@@ -989,9 +1039,12 @@ function LoginPage() {
               <button
                 type="button"
                 data-perm-studio-ignore="true"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setShowBootstrapPassword((prev) => !prev)}
-                className="absolute inset-y-0 left-0 z-10 flex items-center px-3 text-muted-foreground hover:text-foreground transition-colors cursor-pointer select-none [&_svg]:pointer-events-none"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShowBootstrapPassword((prev) => !prev);
+                }}
+                className="absolute inset-y-0 left-0 z-30 flex items-center justify-center w-10 text-foreground/70 hover:text-foreground transition-colors cursor-pointer select-none pointer-events-auto [&_svg]:pointer-events-none"
                 aria-label={showBootstrapPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
                 aria-pressed={showBootstrapPassword}
                 title={showBootstrapPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
@@ -1020,9 +1073,12 @@ function LoginPage() {
               <button
                 type="button"
                 data-perm-studio-ignore="true"
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setShowBootstrapPassword((prev) => !prev)}
-                className="absolute inset-y-0 left-0 z-10 flex items-center px-3 text-muted-foreground hover:text-foreground transition-colors cursor-pointer select-none [&_svg]:pointer-events-none"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShowBootstrapPassword((prev) => !prev);
+                }}
+                className="absolute inset-y-0 left-0 z-30 flex items-center justify-center w-10 text-foreground/70 hover:text-foreground transition-colors cursor-pointer select-none pointer-events-auto [&_svg]:pointer-events-none"
                 aria-label={showBootstrapPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
                 aria-pressed={showBootstrapPassword}
                 title={showBootstrapPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
@@ -1051,6 +1107,7 @@ function LoginPage() {
                 : "إنشاء حساب المدير والمتابعة إلى إدارة المستخدمين"}
           </Button>
         </form>
+        </div>
       </div>
     );
   }
@@ -1059,27 +1116,28 @@ function LoginPage() {
 
   return (
     <div
-      className="min-h-screen flex items-center justify-center bg-background p-4 sm:p-6 relative overflow-hidden"
+      className="min-h-screen flex flex-col bg-background relative overflow-x-hidden"
       dir={isEn ? "ltr" : "rtl"}
     >
       {/* Subtle architectural ambient glow */}
-      <div className="pointer-events-none absolute -top-32 -right-32 h-96 w-96 rounded-full bg-primary/10 blur-3xl" />
-      <div className="pointer-events-none absolute -bottom-32 -left-32 h-96 w-96 rounded-full bg-emerald-500/10 blur-3xl" />
+      <div className="pointer-events-none fixed -top-32 -right-32 h-80 w-80 sm:h-96 sm:w-96 rounded-full bg-primary/10 blur-3xl" />
+      <div className="pointer-events-none fixed -bottom-32 -left-32 h-80 w-80 sm:h-96 sm:w-96 rounded-full bg-emerald-500/10 blur-3xl" />
 
-      <div className="absolute top-4 left-4 right-4 flex items-center justify-between max-w-5xl mx-auto z-10">
+      <header className="w-full max-w-5xl mx-auto px-4 pt-4 pb-2 flex items-center justify-between gap-2 flex-wrap relative z-10">
         <RestocashLogo size={26} showDeveloper={false} />
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <ThemeToggle />
           <LanguageSwitcher />
         </div>
-      </div>
+      </header>
 
-      <div className="w-full max-w-md relative z-10 bg-card border border-border p-7 sm:p-8 rounded-2xl shadow-xl space-y-6">
+      <main className="flex-1 flex items-center justify-center px-4 py-6 sm:p-6 relative z-10">
+      <div className="w-full max-w-md bg-card border border-border p-5 sm:p-8 rounded-2xl shadow-xl space-y-6">
         <div className="space-y-2 text-center">
           <div className="flex justify-center mb-3">
             <RestocashLogo size={36} showDeveloper={true} />
           </div>
-          <h1 className="text-2xl font-extrabold text-foreground">
+          <h1 className="text-xl sm:text-2xl font-extrabold text-foreground">
             {isEn ? "Executive Portal Sign In" : "تسجيل الدخول للإدارة"}
           </h1>
           <p className="text-sm text-muted-foreground leading-relaxed">
@@ -1091,10 +1149,11 @@ function LoginPage() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <Label className="text-sm font-bold">
+            <Label htmlFor="login-username" className="text-sm font-bold">
               {isEn ? "Username or Email Address" : "اسم المستخدم أو البريد الإلكتروني"}
             </Label>
             <Input
+              id="login-username"
               type="text"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -1103,15 +1162,15 @@ function LoginPage() {
               autoComplete="username"
               dir="ltr"
               className="h-11 rounded-xl bg-muted/40 focus:bg-background font-mono text-sm"
-              autoFocus
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-sm font-bold">
+            <Label htmlFor="login-password" className="text-sm font-bold">
               {isEn ? "Password" : "كلمة المرور"}
             </Label>
-            <div className="relative">
+            <div className="relative flex items-center">
               <Input
+                id="login-password"
                 type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -1119,22 +1178,22 @@ function LoginPage() {
                 placeholder="••••••••"
                 autoComplete="current-password"
                 dir="ltr"
-                className="h-11 rounded-xl bg-muted/40 focus:bg-background font-mono text-sm pl-10 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
+                className="h-11 rounded-xl bg-muted/40 focus:bg-background font-mono text-sm pl-12 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden"
               />
               <button
                 type="button"
+                data-testid="login-password-toggle"
                 data-perm-studio-ignore="true"
-                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setShowPassword((prev) => !prev)}
-                className="absolute inset-y-0 left-0 z-10 flex items-center px-3 text-muted-foreground hover:text-foreground transition-colors cursor-pointer select-none [&_svg]:pointer-events-none"
+                className="absolute inset-y-0 left-0 z-30 flex items-center justify-center w-11 text-foreground/75 hover:text-primary focus-visible:outline-none focus-visible:text-primary transition-colors cursor-pointer select-none pointer-events-auto"
                 aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
                 aria-pressed={showPassword}
                 title={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
               >
                 {showPassword ? (
-                  <EyeOff className="w-4 h-4 pointer-events-none" />
+                  <EyeOff className="w-4 h-4 pointer-events-none" aria-hidden="true" />
                 ) : (
-                  <Eye className="w-4 h-4 pointer-events-none" />
+                  <Eye className="w-4 h-4 pointer-events-none" aria-hidden="true" />
                 )}
               </button>
             </div>
@@ -1265,6 +1324,7 @@ function LoginPage() {
           </form>
         )}
       </div>
+      </main>
     </div>
   );
 }

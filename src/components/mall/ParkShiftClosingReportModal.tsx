@@ -67,32 +67,40 @@ export function ParkShiftClosingReportModal({
   } | null>(null);
   const canCloseShift = canCurrentUserCloseShift();
 
+  const closedResultKey = closedResult ? `${closedResult.id}:${closedResult.status}` : "";
   const allShifts = useMemo(() => {
     return erpStore.getParkShifts() || [];
-  }, [isOpen, closedResult]);
+  }, [isOpen, closedResultKey]);
 
   const [selectedShiftId, setSelectedShiftId] = useState<string | null>(null);
 
   useEffect(() => {
+    let nextId: string | null = null;
+    let nextClosed: ParkShift | null = null;
     if (viewOnlyShift) {
-      setSelectedShiftId(viewOnlyShift.id);
-      setClosedResult(viewOnlyShift);
+      nextId = viewOnlyShift.id;
+      nextClosed = viewOnlyShift;
     } else if (shiftToClose) {
-      setSelectedShiftId(shiftToClose.id);
-      setClosedResult(shiftToClose.status === "closed" ? shiftToClose : null);
+      nextId = shiftToClose.id;
+      nextClosed = shiftToClose.status === "closed" ? shiftToClose : null;
     } else {
       const active = erpStore.getActiveParkShift();
       if (active) {
-        setSelectedShiftId(active.id);
-        setClosedResult(null);
+        nextId = active.id;
+        nextClosed = null;
       } else if (allShifts.length > 0) {
-        setSelectedShiftId(allShifts[0].id);
-        setClosedResult(allShifts[0].status === "closed" ? allShifts[0] : null);
-      } else {
-        setSelectedShiftId(null);
-        setClosedResult(null);
+        nextId = allShifts[0].id;
+        nextClosed = allShifts[0].status === "closed" ? allShifts[0] : null;
       }
     }
+    setSelectedShiftId((prev) => (prev === nextId ? prev : nextId));
+    setClosedResult((prev) => {
+      if (prev === nextClosed) return prev;
+      if (prev && nextClosed && prev.id === nextClosed.id && prev.status === nextClosed.status) {
+        return prev;
+      }
+      return nextClosed;
+    });
   }, [viewOnlyShift, shiftToClose, isOpen, allShifts]);
 
   const currentShift = useMemo(() => {

@@ -469,7 +469,6 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
     <div
       dir="rtl"
       className="fixed inset-0 z-50 bg-background flex flex-col overflow-hidden text-right font-sans antialiased"
-      style={{ fontFamily: '"Tajawal", "Cairo", system-ui, sans-serif' }}
     >
       {/* 1. FIXED / STICKY APPLICATION HEADER (HIGH CONTRAST) */}
       <header

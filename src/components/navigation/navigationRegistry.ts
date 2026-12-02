@@ -67,10 +67,13 @@ export function useSyncedSubTab(
   setTab: (tab: string) => void,
   defaultTab = "operations",
 ): void {
+  const matchesBasePath = (pathname: string) =>
+    pathname === basePath || pathname === `${basePath}/`;
+
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handlePopState = () => {
-      if (!window.location.pathname.startsWith(basePath)) return;
+      if (!matchesBasePath(window.location.pathname)) return;
       const t = extractTabParam(undefined, window.location.search);
       setTab(t || defaultTab);
     };
@@ -80,21 +83,28 @@ export function useSyncedSubTab(
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (!window.location.pathname.startsWith(basePath)) return;
+    if (!matchesBasePath(window.location.pathname)) return;
     const url = new URL(window.location.href);
     const existingTab = url.searchParams.get("tab");
     if (currentTab === defaultTab && !existingTab) return;
     // If existingTab is a subpage belonging to currentTab, keep existingTab in the URL
     if (existingTab) {
       const subInfo = getActiveSubpageInfo(url.pathname, url.search);
-      if (subInfo && subInfo.parentTab === currentTab) {
+      const matchesParent =
+        subInfo &&
+        (subInfo.parentTab === currentTab ||
+          (basePath === "/admin/system-update" &&
+            ((subInfo.parentTab === "definitions" && currentTab === "access") ||
+              (subInfo.parentTab === "operations" && currentTab === "system"))));
+      if (matchesParent) {
         return;
       }
     }
     if (existingTab !== currentTab) {
       const timerId = window.setTimeout(() => {
-        if (!window.location.pathname.startsWith(basePath)) return;
+        if (!matchesBasePath(window.location.pathname)) return;
         const latestUrl = new URL(window.location.href);
+        if (latestUrl.searchParams.get("tab") === currentTab) return;
         latestUrl.searchParams.set("tab", currentTab);
         window.history.replaceState(
           window.history.state,
@@ -360,6 +370,8 @@ export const NAVIGATION_DEPARTMENTS: NavDepartment[] = [
           (p.startsWith("/admin/ledger") &&
             (s.includes("tab=definitions") ||
               s.includes("tab=accounts") ||
+              s.includes("tab=suppliers") ||
+              s.includes("tab=customers") ||
               s.includes("tab=treasury"))),
       },
       {
@@ -381,8 +393,6 @@ export const NAVIGATION_DEPARTMENTS: NavDepartment[] = [
               s.includes("tab=vouchers") ||
               s.includes("tab=transfers") ||
               s.includes("tab=journal") ||
-              s.includes("tab=general_ledger") ||
-              s.includes("tab=ledger") ||
               s.includes("tab=mall_finance"))),
       },
       {
@@ -395,11 +405,23 @@ export const NAVIGATION_DEPARTMENTS: NavDepartment[] = [
         matchPath: (p, s) =>
           p.startsWith("/admin/ledger") &&
           (s.includes("tab=reports") ||
+            s.includes("tab=voucher_register") ||
             s.includes("tab=vouchers_register") ||
-            s.includes("tab=unified_reports") ||
-            s.includes("tab=treasury_report") ||
-            s.includes("tab=financial_position") ||
+            s.includes("tab=journal_register") ||
+            s.includes("tab=general_ledger") ||
+            s.includes("tab=ledger") ||
+            s.includes("tab=account_statements") ||
+            s.includes("tab=trial_balance") ||
             s.includes("tab=trial") ||
+            s.includes("tab=income_statement") ||
+            s.includes("tab=balance_sheet") ||
+            s.includes("tab=treasury_movements") ||
+            s.includes("tab=treasury_report") ||
+            s.includes("tab=party_statements") ||
+            s.includes("tab=analytical_reports") ||
+            s.includes("tab=multi_account_comparison") ||
+            s.includes("tab=unified_reports") ||
+            s.includes("tab=financial_position") ||
             s.includes("tab=statements")),
       },
     ],
@@ -479,6 +501,7 @@ export const NAVIGATION_DEPARTMENTS: NavDepartment[] = [
       "hr_manage_payroll_loans",
       "users_roles",
       "system_manage_users",
+      "page_hr_permissions",
     ],
     matchDepartment: (pathname) =>
       pathname.startsWith("/admin/hr") || pathname.startsWith("/admin/users"),
@@ -495,7 +518,8 @@ export const NAVIGATION_DEPARTMENTS: NavDepartment[] = [
           (p.startsWith("/admin/hr") &&
             (s.includes("tab=definitions") ||
               s.includes("tab=employees") ||
-              s.includes("tab=users"))),
+              s.includes("tab=users") ||
+              s.includes("tab=permissions"))),
       },
       {
         id: "hr-operations",
@@ -714,18 +738,30 @@ const SUBPAGE_REGISTRY: Record<
 > = {
   "/admin/ledger": {
     accounts: { labelAr: "شجرة ودليل الحسابات", labelEn: "Chart of Accounts", parentTab: "definitions" },
-    treasury: { labelAr: "تعريف الخزائن والبنوك", labelEn: "Treasuries & Banks", parentTab: "definitions" },
-    vouchers: { labelAr: "إصدار سند مالي جديد", labelEn: "Issue Financial Voucher", parentTab: "operations" },
+    suppliers: { labelAr: "دليل الموردين", labelEn: "Suppliers", parentTab: "definitions" },
+    customers: { labelAr: "دليل العملاء", labelEn: "Customers", parentTab: "definitions" },
+    treasury: { labelAr: "الخزائن والبنوك", labelEn: "Treasuries & Banks", parentTab: "definitions" },
+    vouchers: { labelAr: "إصدار سند مالي", labelEn: "Create Financial Voucher", parentTab: "operations" },
+    journal: { labelAr: "إنشاء قيد يومية", labelEn: "Create Journal Entry", parentTab: "operations" },
     transfers: { labelAr: "التحويل بين الخزائن", labelEn: "Treasury Transfers", parentTab: "operations" },
-    journal: { labelAr: "قيود اليومية المحاسبية", labelEn: "Journal Entries", parentTab: "operations" },
-    general_ledger: { labelAr: "دفتر الأستاذ العام", labelEn: "General Ledger", parentTab: "operations" },
-    ledger: { labelAr: "دفتر الأستاذ العام", labelEn: "General Ledger", parentTab: "operations" },
-    vouchers_register: { labelAr: "تفقد وسجل سندات القبض والصرف", labelEn: "Vouchers Register", parentTab: "reports" },
-    unified_reports: { labelAr: "النظام المحاسبي والتقارير المالية الشاملة", labelEn: "Comprehensive Financial Reports", parentTab: "reports" },
-    financial_position: { labelAr: "النظام المحاسبي والتقارير المالية الشاملة", labelEn: "Comprehensive Financial Reports", parentTab: "reports" },
-    trial: { labelAr: "النظام المحاسبي والتقارير المالية الشاملة", labelEn: "Comprehensive Financial Reports", parentTab: "reports" },
-    statements: { labelAr: "النظام المحاسبي والتقارير المالية الشاملة", labelEn: "Comprehensive Financial Reports", parentTab: "reports" },
-    treasury_report: { labelAr: "تقرير أرصدة وحركة الخزائن", labelEn: "Treasury Movement Report", parentTab: "reports" },
+    voucher_register: { labelAr: "سجل السندات (القبض والصرف)", labelEn: "Voucher Register", parentTab: "reports" },
+    vouchers_register: { labelAr: "سجل السندات (القبض والصرف)", labelEn: "Voucher Register", parentTab: "reports" },
+    journal_register: { labelAr: "سجل قيود اليومية", labelEn: "Journal Register", parentTab: "reports" },
+    general_ledger: { labelAr: "دفتر الأستاذ العام", labelEn: "General Ledger", parentTab: "reports" },
+    ledger: { labelAr: "دفتر الأستاذ العام", labelEn: "General Ledger", parentTab: "reports" },
+    account_statements: { labelAr: "كشوف الحسابات", labelEn: "Account Statements", parentTab: "reports" },
+    trial_balance: { labelAr: "ميزان المراجعة", labelEn: "Trial Balance", parentTab: "reports" },
+    trial: { labelAr: "ميزان المراجعة", labelEn: "Trial Balance", parentTab: "reports" },
+    income_statement: { labelAr: "قائمة الدخل (الأرباح والخسائر)", labelEn: "Income Statement", parentTab: "reports" },
+    balance_sheet: { labelAr: "الميزانية العمومية", labelEn: "Balance Sheet", parentTab: "reports" },
+    treasury_movements: { labelAr: "حركة الخزائن والبنوك", labelEn: "Treasury Movements", parentTab: "reports" },
+    treasury_report: { labelAr: "حركة الخزائن والبنوك", labelEn: "Treasury Movements", parentTab: "reports" },
+    party_statements: { labelAr: "كشوف حسابات الموردين والعملاء", labelEn: "Supplier & Customer Statements", parentTab: "reports" },
+    analytical_reports: { labelAr: "التقارير التحليلية", labelEn: "Analytical Reports", parentTab: "reports" },
+    multi_account_comparison: { labelAr: "مقارنة الحسابات", labelEn: "Multi-Account Comparison", parentTab: "reports" },
+    unified_reports: { labelAr: "كشوف الحسابات", labelEn: "Account Statements", parentTab: "reports" },
+    financial_position: { labelAr: "الميزانية العمومية", labelEn: "Balance Sheet", parentTab: "reports" },
+    statements: { labelAr: "قائمة الدخل (الأرباح والخسائر)", labelEn: "Income Statement", parentTab: "reports" },
   },
   "/admin/inventory": {
     stock: { labelAr: "دليل الأصناف والمواد الخام", labelEn: "Items & Raw Materials", parentTab: "definitions" },
@@ -746,7 +782,8 @@ const SUBPAGE_REGISTRY: Record<
   },
   "/admin/hr": {
     employees: { labelAr: "سجل وبيانات الموظفين", labelEn: "Employees Directory", parentTab: "definitions" },
-    users: { labelAr: "حسابات المستخدمين والصلاحيات", labelEn: "Users & Permissions", parentTab: "definitions" },
+    users: { labelAr: "حسابات المستخدمين", labelEn: "User Accounts", parentTab: "definitions" },
+    permissions: { labelAr: "الصلاحيات", labelEn: "Permissions", parentTab: "definitions" },
     attendance: { labelAr: "تسجيل الحضور والانصراف", labelEn: "Attendance Tracking", parentTab: "operations" },
     payroll: { labelAr: "مسير الرواتب والأجور", labelEn: "Payroll Management", parentTab: "operations" },
     loans: { labelAr: "السلف والخصومات", labelEn: "Loans & Deductions", parentTab: "operations" },

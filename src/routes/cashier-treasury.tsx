@@ -836,7 +836,7 @@ function CashierTreasuryPage() {
   // Restrict full manager treasury & shift audit page to managers with permissions
   if (isCashier && !canCloseShifts) {
     return (
-      <div className="min-h-screen bg-background text-foreground font-cairo" dir="rtl">
+      <div className="min-h-screen bg-background text-foreground" dir="rtl">
         <AppMainNavbar />
         <AppBreadcrumbBar />
         <main className="max-w-xl mx-auto p-8 mt-12 text-center bg-card border border-border rounded-3xl shadow-sm space-y-4">
@@ -862,7 +862,7 @@ function CashierTreasuryPage() {
 
   return (
     <div
-      className="min-h-screen bg-slate-50/70 dark:bg-background text-foreground font-cairo"
+      className="min-h-screen bg-background text-foreground"
       dir={lang === "ar" ? "rtl" : "ltr"}
     >
       <AppMainNavbar />

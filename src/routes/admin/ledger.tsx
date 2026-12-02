@@ -17,6 +17,11 @@ import {
   type JournalLine,
 } from "@/shared/services/erpStore";
 import {
+  getActiveUserPermissionsSync,
+  hasAnyRequestedPermission,
+  PERMISSIONS_UPDATED_EVENT,
+} from "@/shared/services/userAuthorization";
+import {
   parseOracleSheetRows,
   parseOracleTextToRows,
   groupOracleRowsIntoJournalEntries,
@@ -33,11 +38,23 @@ const getLineBaseValue = (
 };
 import { AccountSearchSelect } from "@/components/AccountSearchSelect";
 import { VouchersLedgerSection } from "@/components/admin/VouchersLedgerSection";
-import { ComprehensiveFinancialPositionCard } from "@/components/admin/ComprehensiveFinancialPositionCard";
 import { AccountsPage } from "@/components/admin/AccountsPageView";
 import { TreasuryManagementView } from "@/components/admin/TreasuryManagementView";
 import { TreasuryReportModal } from "@/components/admin/TreasuryReportModal";
 import { AdvancedFinancialReportsSuite } from "@/components/admin/AdvancedFinancialReportsSuite";
+import { FinancialSuppliersView } from "@/components/admin/FinancialSuppliersView";
+import { FinancialCustomersView } from "@/components/admin/FinancialCustomersView";
+import { ReportDateRangeDialog } from "@/components/admin/ReportDateRangeDialog";
+import {
+  GeneralLedgerFilteredReportView,
+  PartyStatementsReportView,
+  TreasuryMovementsReportView,
+} from "@/components/admin/FinancialReportsWorkspace";
+import {
+  exportSheetsToXlsx,
+  resolveFinancialDatePreset,
+  type FinancialDateRange,
+} from "@/shared/utils/financialReportDates";
 import { ViewModeToggle, useViewMode } from "@/components/ui/view-mode-toggle";
 import {
   printAccountingDocument,
@@ -50,7 +67,6 @@ import {
   BookOpen,
   Plus,
   Search,
-  ArrowRight,
   FileSpreadsheet,
   FileText,
   CheckCircle2,
@@ -95,6 +111,12 @@ import {
   Vault,
   ArrowUpLeft,
   X,
+  Truck,
+  Users,
+  GitCompareArrows,
+  PieChart,
+  BookMarked,
+  CalendarRange,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -155,11 +177,21 @@ function LedgerPage() {
 
   // ERP Store subscription
   const [erpState, setErpState] = useState(() => erpStore.getState());
+  const [activePerms, setActivePerms] = useState<Record<string, boolean>>(() =>
+    getActiveUserPermissionsSync(),
+  );
   useEffect(() => {
-    return erpStore.subscribe(() => {
+    const refreshPerms = () => setActivePerms(getActiveUserPermissionsSync());
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+    const unsub = erpStore.subscribe(() => {
       const state = erpStore.getState();
       if (state) setErpState({ ...state });
+      refreshPerms();
     });
+    return () => {
+      window.removeEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+      unsub();
+    };
   }, []);
 
   // Track saved snapshot IDs to detect unsaved entries
@@ -292,15 +324,33 @@ function LedgerPage() {
   };
 
   // UI state — Unified 3-Section Architecture (definitions | operations | reports)
+  type FinancialReportId =
+    | "voucher_register"
+    | "journal_register"
+    | "general_ledger"
+    | "account_statements"
+    | "trial_balance"
+    | "income_statement"
+    | "balance_sheet"
+    | "treasury_movements"
+    | "party_statements"
+    | "analytical_reports"
+    | "multi_account_comparison";
+
   const location = useLocation();
   const [viewMode, setViewMode] = useViewMode("ledger", "grid");
-  const [activeDefTool, setActiveDefTool] = useState<null | "accounts" | "treasury">(null);
+  const [activeDefTool, setActiveDefTool] = useState<
+    null | "accounts" | "suppliers" | "customers" | "treasury"
+  >(null);
   const [activeOperationTool, setActiveOperationTool] = useState<
-    null | "vouchers" | "transfers" | "journal" | "general_ledger"
+    null | "vouchers" | "transfers"
   >(null);
-  const [activeReportTool, setActiveReportTool] = useState<
-    null | "vouchers_register" | "unified_reports" | "treasury_report"
-  >(null);
+  const [activeReportTool, setActiveReportTool] = useState<null | FinancialReportId>(null);
+  const [pendingReportId, setPendingReportId] = useState<null | FinancialReportId>(null);
+  const [isReportDateDialogOpen, setIsReportDateDialogOpen] = useState(false);
+  const [activeReportRange, setActiveReportRange] = useState<FinancialDateRange>(() =>
+    resolveFinancialDatePreset("this_month"),
+  );
   const [isTreasuryReportModalOpen, setIsTreasuryReportModalOpen] = useState(false);
 
   const navigateToLedgerSubpage = (tabKey: string) => {
@@ -310,7 +360,7 @@ function LedgerPage() {
     });
   };
 
-  // Treasury Transfer State (عمليات التحويل بين الخزائن)
+  // Treasury Transfer State (preserved for direct deep-link & Treasury Management)
   const [transferSourceId, setTransferSourceId] = useState("");
   const [transferTargetId, setTransferTargetId] = useState("");
   const [transferAmount, setTransferAmount] = useState("");
@@ -361,38 +411,76 @@ function LedgerPage() {
     }
   };
 
+  const resolveReportAlias = (tabParam?: string | null): FinancialReportId | null => {
+    switch (tabParam) {
+      case "voucher_register":
+      case "vouchers_register":
+        return "voucher_register";
+      case "journal_register":
+        return "journal_register";
+      case "general_ledger":
+      case "ledger":
+        return "general_ledger";
+      case "account_statements":
+      case "unified_reports":
+        return "account_statements";
+      case "trial_balance":
+      case "trial":
+        return "trial_balance";
+      case "income_statement":
+      case "statements":
+        return "income_statement";
+      case "balance_sheet":
+      case "financial_position":
+        return "balance_sheet";
+      case "treasury_movements":
+      case "treasury_report":
+        return "treasury_movements";
+      case "party_statements":
+        return "party_statements";
+      case "analytical_reports":
+        return "analytical_reports";
+      case "multi_account_comparison":
+        return "multi_account_comparison";
+      default:
+        return null;
+    }
+  };
+
   const normalizeLedgerTab = (
     tabParam?: string | null,
   ): "definitions" | "operations" | "reports" => {
     if (!tabParam) return "operations";
-    if (tabParam === "definitions" || tabParam === "accounts" || tabParam === "treasury") {
+    if (
+      tabParam === "definitions" ||
+      tabParam === "accounts" ||
+      tabParam === "suppliers" ||
+      tabParam === "customers" ||
+      tabParam === "treasury"
+    ) {
       return "definitions";
     }
-    if (
-      tabParam === "reports" ||
-      tabParam === "vouchers_register" ||
-      tabParam === "unified_reports" ||
-      tabParam === "treasury_report" ||
-      tabParam === "financial_position" ||
-      tabParam === "trial" ||
-      tabParam === "statements"
-    ) {
+    if (tabParam === "reports" || resolveReportAlias(tabParam) !== null) {
       return "reports";
     }
     return "operations";
   };
 
+  const tabParam = extractTabParam(location.search, (location as any).searchStr);
+
   const [selectedTab, setSelectedTab] = useState<"definitions" | "operations" | "reports">(() => {
-    const tabParam = extractTabParam(location.search, (location as any).searchStr);
     return normalizeLedgerTab(tabParam);
   });
 
   useEffect(() => {
-    const tabParam = extractTabParam(location.search, (location as any).searchStr);
     if (tabParam === "definitions") {
       setActiveDefTool(null);
     } else if (tabParam === "accounts") {
       setActiveDefTool("accounts");
+    } else if (tabParam === "suppliers") {
+      setActiveDefTool("suppliers");
+    } else if (tabParam === "customers") {
+      setActiveDefTool("customers");
     } else if (tabParam === "treasury") {
       setActiveDefTool("treasury");
     } else if (
@@ -405,27 +493,19 @@ function LedgerPage() {
     } else if (tabParam === "transfers") {
       setActiveOperationTool("transfers");
     } else if (tabParam === "journal") {
-      setActiveOperationTool("journal");
-    } else if (tabParam === "general_ledger" || tabParam === "ledger") {
-      setActiveOperationTool("general_ledger");
+      setActiveOperationTool(null);
     } else if (!tabParam || tabParam === "operations" || tabParam === "hub") {
       setActiveOperationTool(null);
     } else if (tabParam === "reports") {
       setActiveReportTool(null);
-    } else if (tabParam === "vouchers_register") {
-      setActiveReportTool("vouchers_register");
-    } else if (
-      tabParam === "unified_reports" ||
-      tabParam === "financial_position" ||
-      tabParam === "trial" ||
-      tabParam === "statements"
-    ) {
-      setActiveReportTool("unified_reports");
-    } else if (tabParam === "treasury_report") {
-      setActiveReportTool("treasury_report");
+    } else {
+      const mappedReport = resolveReportAlias(tabParam);
+      if (mappedReport) {
+        setActiveReportTool(mappedReport);
+      }
     }
     setSelectedTab(normalizeLedgerTab(tabParam));
-  }, [location.search, (location as any).searchStr]);
+  }, [tabParam]);
 
   useSyncedSubTab("/admin/ledger", selectedTab, setSelectedTab as any, "operations");
 
@@ -1864,7 +1944,7 @@ function LedgerPage() {
   };
 
   const handleExportJournal = () => {
-    const rows: any[] = [];
+    const rows: Record<string, unknown>[] = [];
     filteredJournal.forEach((je) => {
       je.lines.forEach((l, idx) => {
         const acc = accounts.find((a) => a.code === l.account_code);
@@ -1874,45 +1954,165 @@ function LedgerPage() {
           "بيان القيد العام": idx === 0 ? je.description : "",
           "كود الحساب": l.account_code,
           "اسم الحساب": acc?.name_ar || "",
-          العملة: je.currency,
-          مدين: l.debit || "",
-          دائن: l.credit || "",
+          العملة: l.currency || je.currency || "USD",
+          مدين: Number(l.debit || 0),
+          دائن: Number(l.credit || 0),
+          "المعامل": Number(l.rate || 1),
           "المعرف الداخلي": je.id,
         });
       });
     });
 
-    const worksheet = XLSX.utils.json_to_sheet(rows);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "دفتر اليومية العامة");
-    XLSX.writeFile(workbook, `اليومية_العامة_${new Date().toISOString().split("T")[0]}.xlsx`);
-    toast({ title: "تم التصدير بنجاح", description: "تم تحميل دفتر اليومية العامة بصيغة Excel" });
+    exportSheetsToXlsx(
+      [{ name: "سجل قيود اليومية", rows }],
+      `سجل_قيود_اليومية_${activeReportRange.from}_${activeReportRange.to}.xlsx`,
+    );
+    toast({ title: "تم التصدير بنجاح", description: "تم تحميل سجل قيود اليومية بصيغة Excel (.xlsx)" });
   };
 
-  const handleExportTrialBalance = () => {
-    const formatted = trialBalance.rows.map((r) => ({
-      "كود الحساب": r.code,
-      "اسم الحساب": r.name,
-      النوع: ACCOUNT_TYPE_LABELS[r.type],
-      الافتتاحي: r.initial || 0,
-      "مجموع المدين": r.debitSum,
-      "مجموع الدائن": r.creditSum,
-      "الرصيد النهائي": r.endingBalance,
-      "طبيعة الرصيد": r.balanceType === "Dr" ? "مدين" : "دائن",
-      "العملة الأساسية": r.currency,
-    }));
+  const REPORT_DEFINITIONS: Array<{
+    id: FinancialReportId;
+    title: string;
+    permKey: string;
+    icon: any;
+    toneClass: string;
+  }> = [
+    {
+      id: "voucher_register",
+      title: "سجل السندات (القبض والصرف)",
+      permKey: "page_finance_rep_voucher_register",
+      icon: Receipt,
+      toneClass: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
+    },
+    {
+      id: "journal_register",
+      title: "سجل قيود اليومية",
+      permKey: "page_finance_rep_journal_register",
+      icon: BookMarked,
+      toneClass: "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20",
+    },
+    {
+      id: "general_ledger",
+      title: "دفتر الأستاذ العام",
+      permKey: "page_finance_ledger",
+      icon: BookOpen,
+      toneClass: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border-cyan-500/20",
+    },
+    {
+      id: "account_statements",
+      title: "كشوف الحسابات",
+      permKey: "page_finance_rep_account_statements",
+      icon: FileText,
+      toneClass: "bg-teal-500/10 text-teal-600 dark:text-teal-400 border-teal-500/20",
+    },
+    {
+      id: "trial_balance",
+      title: "ميزان المراجعة",
+      permKey: "page_finance_trial",
+      icon: Scale,
+      toneClass: "bg-violet-500/10 text-violet-600 dark:text-violet-400 border-violet-500/20",
+    },
+    {
+      id: "income_statement",
+      title: "قائمة الدخل (الأرباح والخسائر)",
+      permKey: "page_finance_statements",
+      icon: TrendingUp,
+      toneClass: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+    },
+    {
+      id: "balance_sheet",
+      title: "الميزانية العمومية",
+      permKey: "page_finance_position",
+      icon: Landmark,
+      toneClass: "bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20",
+    },
+    {
+      id: "treasury_movements",
+      title: "حركة الخزائن والبنوك",
+      permKey: "page_finance_rep_treasury_movements",
+      icon: Wallet,
+      toneClass: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+    },
+    {
+      id: "party_statements",
+      title: "كشوف حسابات الموردين والعملاء",
+      permKey: "page_finance_rep_party_statements",
+      icon: Users,
+      toneClass: "bg-orange-500/10 text-orange-600 dark:text-orange-400 border-orange-500/20",
+    },
+    {
+      id: "analytical_reports",
+      title: "التقارير التحليلية",
+      permKey: "page_finance_rep_analytical",
+      icon: PieChart,
+      toneClass: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
+    },
+    {
+      id: "multi_account_comparison",
+      title: "مقارنة الحسابات (حسابين أو أكثر)",
+      permKey: "page_finance_rep_multi_account",
+      icon: GitCompareArrows,
+      toneClass: "bg-fuchsia-500/10 text-fuchsia-600 dark:text-fuchsia-400 border-fuchsia-500/20",
+    },
+  ];
 
-    const worksheet = XLSX.utils.json_to_sheet(formatted);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "ميزان المراجعة");
-    XLSX.writeFile(workbook, `ميزان_المراجعة_${new Date().toISOString().split("T")[0]}.xlsx`);
-    toast({ title: "تم التصدير بنجاح", description: "تم تحميل ميزان المراجعة بصيغة Excel" });
+  const activeReportMeta = useMemo(
+    () => REPORT_DEFINITIONS.find((r) => r.id === activeReportTool) || null,
+    [activeReportTool],
+  );
+
+  const pendingReportMeta = useMemo(
+    () => REPORT_DEFINITIONS.find((r) => r.id === pendingReportId) || null,
+    [pendingReportId],
+  );
+
+  // Sync active report range into journal register filter inputs whenever viewing journal_register
+  useEffect(() => {
+    if (activeReportTool === "journal_register" && activeReportRange) {
+      setJournalStartDate(activeReportRange.from);
+      setJournalEndDate(activeReportRange.to);
+    }
+  }, [activeReportTool, activeReportRange]);
+
+  const handledJournalTabRef = React.useRef(false);
+  useEffect(() => {
+    if (tabParam === "journal") {
+      if (!handledJournalTabRef.current) {
+        handledJournalTabRef.current = true;
+        handleOpenNewEntry();
+      }
+    } else {
+      handledJournalTabRef.current = false;
+    }
+  }, [tabParam]);
+
+  const handleRequestOpenReport = (reportId: FinancialReportId) => {
+    setPendingReportId(reportId);
+    setIsReportDateDialogOpen(true);
+  };
+
+  const handleConfirmReportDateRange = (range: FinancialDateRange) => {
+    const targetId = pendingReportId || activeReportTool;
+    setActiveReportRange(range);
+    setIsReportDateDialogOpen(false);
+    setPendingReportId(null);
+    if (targetId) {
+      if (targetId === "journal_register") {
+        setJournalStartDate(range.from);
+        setJournalEndDate(range.to);
+        setJournalPage(1);
+      }
+      setSelectedTab("reports");
+      setActiveReportTool(targetId);
+      navigateToLedgerSubpage(targetId);
+    }
   };
 
   const renderCards = (
     cards: Array<{
       id: string;
       title: string;
+      permKey?: string;
       icon: any;
       badge?: string;
       toneClass: string;
@@ -1928,6 +2128,7 @@ function LedgerPage() {
             return (
               <div
                 key={card.id}
+                data-perm-key={card.permKey}
                 onClick={card.onClick}
                 className={`group flex items-center justify-between gap-4 rounded-2xl border bg-card p-4 shadow-xs transition hover:border-primary/50 hover:shadow-md cursor-pointer ${
                   card.active
@@ -1969,6 +2170,7 @@ function LedgerPage() {
           return (
             <div
               key={card.id}
+              data-perm-key={card.permKey}
               onClick={card.onClick}
               className={`group flex items-center justify-between gap-4 rounded-2xl border bg-card p-5 shadow-xs transition-all duration-200 hover:border-primary/50 hover:shadow-md cursor-pointer ${
                 card.active
@@ -2002,7 +2204,7 @@ function LedgerPage() {
   };
 
   return (
-    <div className="space-y-4 font-['Tajawal']" dir="rtl">
+    <div className="space-y-4" dir="rtl">
       {/* Header */}
       <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs print:hidden">
         <div className="flex items-center gap-2.5 flex-wrap">
@@ -2020,25 +2222,22 @@ function LedgerPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Save & Persist All Data */}
-          <Button
-            onClick={() => setIsSaveConfirmOpen(true)}
-            disabled={isSavingToDb || !hasUnsavedChanges}
-            className={`gap-2 rounded-xl text-white font-bold shadow-sm ${
-              hasUnsavedChanges
-                ? "bg-amber-600 hover:bg-amber-700 ring-2 ring-amber-400"
-                : "bg-emerald-600 hover:bg-emerald-700"
-            }`}
-          >
-            <Save className={`h-4 w-4 ${isSavingToDb ? "animate-spin" : ""}`} />
-            {isSavingToDb ? "جاري الحفظ في قاعدة البيانات..." : "حفظ القيود في قاعدة البيانات"}
-            <Badge
-              variant="secondary"
-              className="mr-1 bg-black/30 text-white text-[11px] px-1.5 py-0 font-mono"
+          {hasUnsavedChanges && (
+            <Button
+              onClick={() => setIsSaveConfirmOpen(true)}
+              disabled={isSavingToDb}
+              className="gap-2 rounded-xl text-white font-bold shadow-sm bg-amber-600 hover:bg-amber-700 ring-2 ring-amber-400"
             >
-              {unsavedEntries.length} قيد بحاجة للحفظ
-            </Badge>
-          </Button>
+              <Save className={`h-4 w-4 ${isSavingToDb ? "animate-spin" : ""}`} />
+              {isSavingToDb ? "جاري الحفظ..." : "حفظ القيود"}
+              <Badge
+                variant="secondary"
+                className="mr-1 bg-black/30 text-white text-[11px] px-1.5 py-0 font-mono"
+              >
+                {unsavedEntries.length}
+              </Badge>
+            </Button>
+          )}
 
           <ViewModeToggle mode={viewMode} onChange={setViewMode} />
 
@@ -3134,41 +3333,85 @@ function LedgerPage() {
       </div>
 
       {/* ===================================================================== */}
-      {/* SECTION 1: DEFINITIONS (التعريفات) — الحسابات والخزائن                 */}
+      {/* SECTION 1: DEFINITIONS (التعريفات) — الحسابات، الموردون، العملاء، الخزائن */}
       {/* ===================================================================== */}
       {selectedTab === "definitions" && (
         <div className="space-y-4 animate-in fade-in duration-200">
           {activeDefTool === null &&
-            renderCards([
-              {
-                id: "def-accounts",
-                title: "دليل وشجرة الحسابات",
-                icon: Layers,
-                badge: `${accounts.length} حساب`,
-                toneClass: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
-                active: false,
-                onClick: () => {
-                  setActiveDefTool("accounts");
-                  navigateToLedgerSubpage("accounts");
+            renderCards(
+              [
+                {
+                  id: "def-accounts",
+                  title: "دليل وشجرة الحسابات",
+                  permKey: "page_finance_accounts",
+                  icon: Layers,
+                  badge: `${accounts.length} حساب`,
+                  toneClass:
+                    "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
+                  active: false,
+                  onClick: () => {
+                    setActiveDefTool("accounts");
+                    navigateToLedgerSubpage("accounts");
+                  },
                 },
-              },
-              {
-                id: "def-treasury",
-                title: "إدارة الخزائن النقدية والبنكية",
-                icon: Wallet,
-                badge: `${treasuries.length} خزينة`,
-                toneClass: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-                active: false,
-                onClick: () => {
-                  setActiveDefTool("treasury");
-                  navigateToLedgerSubpage("treasury");
+                {
+                  id: "def-suppliers",
+                  title: "الموردون",
+                  permKey: "page_finance_suppliers",
+                  icon: Truck,
+                  badge: `${(erpState.suppliers || []).filter((s) => !s.deleted).length} مورد`,
+                  toneClass:
+                    "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+                  active: false,
+                  onClick: () => {
+                    setActiveDefTool("suppliers");
+                    navigateToLedgerSubpage("suppliers");
+                  },
                 },
-              },
-            ])}
+                {
+                  id: "def-customers",
+                  title: "العملاء",
+                  permKey: "page_finance_customers",
+                  icon: Users,
+                  badge: `${(erpState.parkCustomers || []).length} عميل`,
+                  toneClass:
+                    "bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20",
+                  active: false,
+                  onClick: () => {
+                    setActiveDefTool("customers");
+                    navigateToLedgerSubpage("customers");
+                  },
+                },
+                {
+                  id: "def-treasury",
+                  title: "الخزائن والبنوك",
+                  permKey: "page_finance_treasury",
+                  icon: Wallet,
+                  badge: `${treasuries.length} خزينة`,
+                  toneClass:
+                    "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+                  active: false,
+                  onClick: () => {
+                    setActiveDefTool("treasury");
+                    navigateToLedgerSubpage("treasury");
+                  },
+                },
+              ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+            )}
 
           {activeDefTool === "accounts" && (
             <div className="bg-card rounded-2xl border border-border p-3 sm:p-4">
               <AccountsPage />
+            </div>
+          )}
+          {activeDefTool === "suppliers" && (
+            <div className="bg-card rounded-2xl border border-border p-3 sm:p-4">
+              <FinancialSuppliersView />
+            </div>
+          )}
+          {activeDefTool === "customers" && (
+            <div className="bg-card rounded-2xl border border-border p-3 sm:p-4">
+              <FinancialCustomersView />
             </div>
           )}
           {activeDefTool === "treasury" && (
@@ -3180,61 +3423,70 @@ function LedgerPage() {
       )}
 
       {/* ===================================================================== */}
-      {/* SECTION 2: OPERATIONS (العمليات) — 4 مربعات: سند جديد / تحويل / قيد مزدوج / دفتر الأستاذ */}
+      {/* SECTION 2: OPERATIONS (العمليات) — EXACTLY TWO MAIN ACTION ICONS       */}
       {/* ===================================================================== */}
       {selectedTab === "operations" && (
         <div className="space-y-4 animate-in fade-in duration-200 min-w-0 w-full">
           {activeOperationTool === null && (
             <>
-              {renderCards([
-                {
-                  id: "op-new-voucher",
-                  title: "إصدار سند جديد",
-                  icon: Receipt,
-                  toneClass: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-                  active: false,
-                  onClick: () => {
-                    setActiveOperationTool("vouchers");
-                    navigateToLedgerSubpage("vouchers");
-                  },
-                },
-                {
-                  id: "op-treasury-transfer",
-                  title: "عملية تحويل بين الخزائن",
-                  icon: ArrowUpDown,
-                  toneClass: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
-                  active: false,
-                  onClick: () => {
-                    setActiveOperationTool("transfers");
-                    navigateToLedgerSubpage("transfers");
-                  },
-                },
-                {
-                  id: "op-double-entry",
-                  title: "القيد المزدوج",
-                  icon: Scale,
-                  badge: `${journalEntries.length} قيد`,
-                  toneClass: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
-                  active: false,
-                  onClick: () => {
-                    setActiveOperationTool("journal");
-                    navigateToLedgerSubpage("journal");
-                    handleOpenNewEntry();
-                  },
-                },
-                {
-                  id: "op-general-ledger",
-                  title: "دفتر الأستاذ العام",
-                  icon: BookOpen,
-                  badge: `${accounts.length} حساب`,
-                  toneClass: "bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/20",
-                  active: false,
-                  onClick: () => {
-                    setActiveOperationTool("general_ledger");
-                    navigateToLedgerSubpage("general_ledger");
-                  },
-                },
-              ])}
+              <div
+                className={
+                  viewMode === "list"
+                    ? "space-y-2.5 print:hidden"
+                    : "grid grid-cols-1 md:grid-cols-2 gap-4 print:hidden"
+                }
+              >
+                {hasAnyRequestedPermission(activePerms, ["page_finance_vouchers"]) && (
+                  <div
+                    data-perm-key="page_finance_vouchers"
+                    onClick={() => {
+                      setActiveOperationTool("vouchers");
+                      navigateToLedgerSubpage("vouchers");
+                    }}
+                    className="group flex items-center justify-between gap-4 rounded-2xl border border-border/80 bg-card p-6 shadow-xs transition-all duration-200 hover:border-primary/50 hover:shadow-md cursor-pointer"
+                  >
+                    <div className="flex items-center gap-4 min-w-0">
+                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20">
+                        <Receipt className="h-7 w-7" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-base sm:text-lg font-black text-foreground group-hover:text-primary transition-colors">
+                          إصدار سند مالي (قبض / صرف)
+                        </h3>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          تسجيل سندات القبض والصرف والترحيل التلقائي للخزائن والحسابات
+                        </p>
+                      </div>
+                    </div>
+                    <ArrowUpLeft className="h-5 w-5 text-muted-foreground opacity-60 transition-transform group-hover:opacity-100 group-hover:text-primary group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 shrink-0" />
+                  </div>
+                )}
+
+                {hasAnyRequestedPermission(activePerms, ["page_finance_journal"]) && (
+                  <div
+                    data-perm-key="page_finance_journal"
+                    onClick={() => {
+                      handleOpenNewEntry();
+                    }}
+                    className="group flex items-center justify-between gap-4 rounded-2xl border border-border/80 bg-card p-6 shadow-xs transition-all duration-200 hover:border-primary/50 hover:shadow-md cursor-pointer"
+                  >
+                    <div className="flex items-center gap-4 min-w-0">
+                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20">
+                        <Scale className="h-7 w-7" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-base sm:text-lg font-black text-foreground group-hover:text-primary transition-colors">
+                          إنشاء قيد يومية
+                        </h3>
+                        <p className="text-xs text-muted-foreground mt-0.5">
+                          إدخال قيد مزدوج متزن متعدد العملات والترحيل المباشر للأستاذ العام
+                        </p>
+                      </div>
+                    </div>
+                    <ArrowUpLeft className="h-5 w-5 text-muted-foreground opacity-60 transition-transform group-hover:opacity-100 group-hover:text-primary group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 shrink-0" />
+                  </div>
+                )}
+              </div>
 
               {journalDrafts.length > 0 && (
                 <div className="flex items-center gap-1.5 flex-wrap rounded-2xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 print:hidden">
@@ -3267,217 +3519,299 @@ function LedgerPage() {
                 navigateToLedgerSubpage("operations");
               }}
               onOpenReports={() => {
-                setSelectedTab("reports");
-                setActiveReportTool("vouchers_register");
-                navigateToLedgerSubpage("vouchers_register");
+                handleRequestOpenReport("voucher_register");
               }}
               onNavigateToJournal={(ref) => {
                 if (ref) setJournalSearch(ref);
-                setActiveOperationTool("journal");
-                navigateToLedgerSubpage("journal");
+                const ytd = resolveFinancialDatePreset("ytd");
+                setActiveReportRange(ytd);
+                setJournalStartDate(ytd.from);
+                setJournalEndDate(ytd.to);
+                setSelectedTab("reports");
+                setActiveReportTool("journal_register");
+                navigateToLedgerSubpage("journal_register");
               }}
             />
           )}
 
+          {/* Preserved treasury-transfer workflow accessible via direct link (?tab=transfers) without adding an extra top-level Operation icon */}
           {activeOperationTool === "transfers" && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <Card className="lg:col-span-5 rounded-2xl border border-border shadow-sm">
-                <CardHeader className="pb-3 border-b border-border/60">
-                  <CardTitle className="text-base font-black flex items-center gap-2">
-                    <ArrowUpDown className="h-4 w-4 text-primary" />
-                    <span>تحويل نقدي بين الخزائن والحسابات البنكية</span>
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="pt-4">
-                  <form onSubmit={handleExecuteTreasuryTransfer} className="space-y-4">
-                    <div>
-                      <Label className="text-xs font-bold">من الخزينة / الحساب البنكي (المصدر) *</Label>
-                      <select
-                        className="w-full mt-1.5 h-10 rounded-xl border border-input bg-background px-3 text-xs font-bold text-right"
-                        value={transferSourceId}
-                        onChange={(e) => setTransferSourceId(e.target.value)}
-                        required
-                      >
-                        <option value="">-- اختر الخزينة المحول منها --</option>
-                        {erpState.treasuries
-                          .filter((t) => !t.deleted && t.is_open)
-                          .map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name_ar} (الرصيد: {t.balance.toLocaleString()} {t.currency}) [حساب:{" "}
-                              {t.account_code || "130101"}]
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-
-                    <div>
-                      <Label className="text-xs font-bold">إلى الخزينة / الحساب البنكي (المستلم) *</Label>
-                      <select
-                        className="w-full mt-1.5 h-10 rounded-xl border border-input bg-background px-3 text-xs font-bold text-right"
-                        value={transferTargetId}
-                        onChange={(e) => setTransferTargetId(e.target.value)}
-                        required
-                      >
-                        <option value="">-- اختر الخزينة المستلمة --</option>
-                        {erpState.treasuries
-                          .filter((t) => !t.deleted && t.id !== transferSourceId)
-                          .map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name_ar} (الرصيد: {t.balance.toLocaleString()} {t.currency}) [حساب:{" "}
-                              {t.account_code || "130101"}]
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2">
-                      <div className="col-span-2">
-                        <Label className="text-xs font-bold">المبلغ المحول *</Label>
-                        <Input
-                          type="text"
-                          inputMode="decimal"
-                          className="mt-1.5 h-10 rounded-xl font-mono font-black text-sm"
-                          value={transferAmount}
-                          onChange={(e) => setTransferAmount(e.target.value)}
-                          placeholder="0.00"
-                          required
-                        />
-                      </div>
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <Card className="lg:col-span-5 rounded-2xl border border-border shadow-sm">
+                  <CardHeader className="pb-3 border-b border-border/60">
+                    <CardTitle className="text-base font-black flex items-center gap-2">
+                      <ArrowUpDown className="h-4 w-4 text-primary" />
+                      <span>تحويل نقدي بين الخزائن والحسابات البنكية</span>
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="pt-4">
+                    <form onSubmit={handleExecuteTreasuryTransfer} className="space-y-4">
                       <div>
-                        <Label className="text-xs font-bold">العملة *</Label>
+                        <Label className="text-xs font-bold">
+                          من الخزينة / الحساب البنكي (المصدر) *
+                        </Label>
                         <select
-                          className="w-full mt-1.5 h-10 rounded-xl border border-input bg-background px-2 text-xs font-black text-right"
-                          value={transferCurrency}
-                          onChange={(e) =>
-                            setTransferCurrency(e.target.value as "EGP" | "USD" | "SSP")
-                          }
+                          className="w-full mt-1.5 h-10 rounded-xl border border-input bg-background px-3 text-xs font-bold text-right"
+                          value={transferSourceId}
+                          onChange={(e) => setTransferSourceId(e.target.value)}
+                          required
                         >
-                          <option value="EGP">EGP</option>
-                          <option value="USD">USD</option>
-                          <option value="SSP">SSP</option>
+                          <option value="">-- اختر الخزينة المحول منها --</option>
+                          {erpState.treasuries
+                            .filter((t) => !t.deleted && t.is_open)
+                            .map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name_ar} (الرصيد: {t.balance.toLocaleString()} {t.currency}) [حساب:{" "}
+                                {t.account_code || "130101"}]
+                              </option>
+                            ))}
                         </select>
                       </div>
-                    </div>
 
+                      <div>
+                        <Label className="text-xs font-bold">
+                          إلى الخزينة / الحساب البنكي (المستلم) *
+                        </Label>
+                        <select
+                          className="w-full mt-1.5 h-10 rounded-xl border border-input bg-background px-3 text-xs font-bold text-right"
+                          value={transferTargetId}
+                          onChange={(e) => setTransferTargetId(e.target.value)}
+                          required
+                        >
+                          <option value="">-- اختر الخزينة المستلمة --</option>
+                          {erpState.treasuries
+                            .filter((t) => !t.deleted && t.id !== transferSourceId)
+                            .map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name_ar} (الرصيد: {t.balance.toLocaleString()} {t.currency}) [حساب:{" "}
+                                {t.account_code || "130101"}]
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="col-span-2">
+                          <Label className="text-xs font-bold">المبلغ المحول *</Label>
+                          <Input
+                            type="text"
+                            inputMode="decimal"
+                            className="mt-1.5 h-10 rounded-xl font-mono font-black text-sm"
+                            value={transferAmount}
+                            onChange={(e) => setTransferAmount(e.target.value)}
+                            placeholder="0.00"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <Label className="text-xs font-bold">العملة *</Label>
+                          <select
+                            className="w-full mt-1.5 h-10 rounded-xl border border-input bg-background px-2 text-xs font-black text-right"
+                            value={transferCurrency}
+                            onChange={(e) =>
+                              setTransferCurrency(e.target.value as "EGP" | "USD" | "SSP")
+                            }
+                          >
+                            <option value="EGP">EGP</option>
+                            <option value="USD">USD</option>
+                            <option value="SSP">SSP</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <Label className="text-xs font-bold">البيان / سبب التحويل</Label>
+                        <Input
+                          className="mt-1.5 h-10 rounded-xl text-xs font-bold"
+                          value={transferNote}
+                          onChange={(e) => setTransferNote(e.target.value)}
+                          placeholder="مثال: تغذية خزينة المصروفات اليومية أو توريد للبنك..."
+                        />
+                      </div>
+
+                      <Button
+                        type="submit"
+                        className="w-full h-10 rounded-xl font-black text-xs gap-2 shadow-sm"
+                      >
+                        <ArrowUpDown className="h-4 w-4" />
+                        <span>اعتماد التحويل وترحيل القيد المحاسبي</span>
+                      </Button>
+                    </form>
+                  </CardContent>
+                </Card>
+
+                <Card className="lg:col-span-7 rounded-2xl border border-border shadow-sm overflow-hidden">
+                  <CardHeader className="pb-3 border-b border-border/60 flex flex-row items-center justify-between">
                     <div>
-                      <Label className="text-xs font-bold">البيان / سبب التحويل</Label>
-                      <Input
-                        className="mt-1.5 h-10 rounded-xl text-xs font-bold"
-                        value={transferNote}
-                        onChange={(e) => setTransferNote(e.target.value)}
-                        placeholder="مثال: تغذية خزينة المصروفات اليومية أو توريد للبنك..."
-                      />
+                      <CardTitle className="text-base font-black">
+                        سجل عمليات التحويل والمناقلات بين الخزائن
+                      </CardTitle>
+                      <CardDescription className="text-xs font-semibold">
+                        أحدث التحويلات النقدية الداخلية المرحلة في دفتر اليومية
+                      </CardDescription>
                     </div>
-
                     <Button
-                      type="submit"
-                      className="w-full h-10 rounded-xl font-black text-xs gap-2 shadow-sm"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleRequestOpenReport("treasury_movements")}
+                      className="h-8 rounded-xl text-xs font-bold gap-1.5"
                     >
-                      <ArrowUpDown className="h-4 w-4" />
-                      <span>اعتماد التحويل وترحيل القيد المحاسبي</span>
+                      <Vault className="h-3.5 w-3.5" />
+                      <span>تقرير حركة الخزائن</span>
                     </Button>
-                  </form>
-                </CardContent>
-              </Card>
-
-              <Card className="lg:col-span-7 rounded-2xl border border-border shadow-sm overflow-hidden">
-                <CardHeader className="pb-3 border-b border-border/60 flex flex-row items-center justify-between">
-                  <div>
-                    <CardTitle className="text-base font-black">
-                      سجل عمليات التحويل والمناقلات بين الخزائن
-                    </CardTitle>
-                    <CardDescription className="text-xs font-semibold">
-                      أحدث التحويلات النقدية الداخلية المرحلة في دفتر اليومية
-                    </CardDescription>
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setSelectedTab("reports");
-                      setActiveReportTool("treasury_report");
-                    }}
-                    className="h-8 rounded-xl text-xs font-bold gap-1.5"
-                  >
-                    <Vault className="h-3.5 w-3.5" />
-                    <span>تقرير الخزائن الشامل</span>
-                  </Button>
-                </CardHeader>
-                <CardContent className="p-0">
-                  <div className="overflow-x-auto max-h-[420px]">
-                    <table className="w-full text-xs text-right">
-                      <thead className="bg-muted/60 text-muted-foreground font-bold border-b border-border">
-                        <tr>
-                          <th className="p-3">التاريخ</th>
-                          <th className="p-3">الخزينة</th>
-                          <th className="p-3">النوع</th>
-                          <th className="p-3">المبلغ</th>
-                          <th className="p-3">البيان</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border/60">
-                        {(erpState.treasuryTransactions || [])
-                          .filter(
+                  </CardHeader>
+                  <CardContent className="p-0">
+                    <div className="overflow-x-auto max-h-[420px]">
+                      <table className="w-full text-xs text-right">
+                        <thead className="bg-muted/60 text-muted-foreground font-bold border-b border-border">
+                          <tr>
+                            <th className="p-3">التاريخ</th>
+                            <th className="p-3">الخزينة</th>
+                            <th className="p-3">النوع</th>
+                            <th className="p-3">المبلغ</th>
+                            <th className="p-3">البيان</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/60">
+                          {(erpState.treasuryTransactions || [])
+                            .filter(
+                              (tx) =>
+                                tx.type === "transfer_in" ||
+                                tx.type === "transfer_out" ||
+                                (tx.note && tx.note.includes("تحويل")),
+                            )
+                            .slice(0, 25)
+                            .map((tx) => {
+                              const tr = erpState.treasuries.find((t) => t.id === tx.treasury_id);
+                              const isOut = tx.type === "transfer_out" || tx.type === "withdrawal";
+                              return (
+                                <tr key={tx.id} className="hover:bg-muted/30">
+                                  <td className="p-3 font-mono text-[11px] text-muted-foreground">
+                                    {new Date(tx.created_at).toLocaleString("ar-EG")}
+                                  </td>
+                                  <td className="p-3 font-bold">{tr?.name_ar || tx.treasury_id}</td>
+                                  <td className="p-3">
+                                    <Badge
+                                      variant="outline"
+                                      className={
+                                        isOut
+                                          ? "border-rose-500/30 bg-rose-500/10 text-rose-600 font-bold text-[10px]"
+                                          : "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 font-bold text-[10px]"
+                                      }
+                                    >
+                                      {isOut ? "تحويل صادر (-)" : "تحويل وارد (+)"}
+                                    </Badge>
+                                  </td>
+                                  <td className="p-3 font-mono font-black">
+                                    {Number(tx.amount).toLocaleString()}{" "}
+                                    {tx.currency || tr?.currency || "EGP"}
+                                  </td>
+                                  <td className="p-3 text-muted-foreground">{tx.note}</td>
+                                </tr>
+                              );
+                            })}
+                          {(erpState.treasuryTransactions || []).filter(
                             (tx) =>
                               tx.type === "transfer_in" ||
                               tx.type === "transfer_out" ||
                               (tx.note && tx.note.includes("تحويل")),
-                          )
-                          .slice(0, 25)
-                          .map((tx) => {
-                            const tr = erpState.treasuries.find((t) => t.id === tx.treasury_id);
-                            const isOut = tx.type === "transfer_out" || tx.type === "withdrawal";
-                            return (
-                              <tr key={tx.id} className="hover:bg-muted/30">
-                                <td className="p-3 font-mono text-[11px] text-muted-foreground">
-                                  {new Date(tx.created_at).toLocaleString("ar-EG")}
-                                </td>
-                                <td className="p-3 font-bold">{tr?.name_ar || tx.treasury_id}</td>
-                                <td className="p-3">
-                                  <Badge
-                                    variant="outline"
-                                    className={
-                                      isOut
-                                        ? "border-rose-500/30 bg-rose-500/10 text-rose-600 font-bold text-[10px]"
-                                        : "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 font-bold text-[10px]"
-                                    }
-                                  >
-                                    {isOut ? "تحويل صادر (-)" : "تحويل وارد (+)"}
-                                  </Badge>
-                                </td>
-                                <td className="p-3 font-mono font-black">
-                                  {Number(tx.amount).toLocaleString()} {tx.currency || tr?.currency || "EGP"}
-                                </td>
-                                <td className="p-3 text-muted-foreground">{tx.note}</td>
-                              </tr>
-                            );
-                          })}
-                        {(erpState.treasuryTransactions || []).filter(
-                          (tx) =>
-                            tx.type === "transfer_in" ||
-                            tx.type === "transfer_out" ||
-                            (tx.note && tx.note.includes("تحويل")),
-                        ).length === 0 && (
-                          <tr>
-                            <td colSpan={5} className="p-8 text-center text-muted-foreground font-semibold">
-                              لا توجد عمليات تحويل بين الخزائن مسجلة بعد.
-                            </td>
-                          </tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </CardContent>
-              </Card>
+                          ).length === 0 && (
+                            <tr>
+                              <td
+                                colSpan={5}
+                                className="p-8 text-center text-muted-foreground font-semibold"
+                              >
+                                لا توجد عمليات تحويل بين الخزائن مسجلة بعد.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SECTION 3: REPORTS (التقارير) — 11 UNIQUE DATE-GATED FINANCIAL REPORTS */}
+      {/* ===================================================================== */}
+      {selectedTab === "reports" && (
+        <div className="space-y-4 animate-in fade-in duration-200 min-w-0 w-full">
+          {activeReportTool === null &&
+            renderCards(
+              REPORT_DEFINITIONS.filter((rep) =>
+                hasAnyRequestedPermission(activePerms, [rep.permKey]),
+              ).map((rep) => ({
+                id: `rep-${rep.id}`,
+                title: rep.title,
+                permKey: rep.permKey,
+                icon: rep.icon,
+                toneClass: rep.toneClass,
+                active: false,
+                onClick: () => handleRequestOpenReport(rep.id),
+              })),
+            )}
+
+          {activeReportTool !== null && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-border bg-card px-4 py-2.5 print:hidden">
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <span className="text-sm font-black text-foreground">
+                  {activeReportMeta?.title}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-2.5 py-1 text-xs font-bold text-foreground font-mono tabular-nums">
+                  <CalendarRange className="h-3.5 w-3.5 text-primary" />
+                  <span>{activeReportRange.from}</span>
+                  <span className="font-sans text-muted-foreground">إلى</span>
+                  <span>{activeReportRange.to}</span>
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setPendingReportId(activeReportTool);
+                    setIsReportDateDialogOpen(true);
+                  }}
+                  className="h-8 gap-1.5 rounded-xl font-bold text-xs"
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                  تغيير الفترة
+                </Button>
+              </div>
             </div>
           )}
 
-          {activeOperationTool === "journal" && (
+          {/* 1. Voucher Register */}
+          {activeReportTool === "voucher_register" && (
+            <VouchersLedgerSection
+              mode="reports"
+              initialDateFrom={activeReportRange.from}
+              initialDateTo={activeReportRange.to}
+              onNavigateToJournal={(ref) => {
+                if (ref) setJournalSearch(ref);
+                setJournalStartDate(activeReportRange.from);
+                setJournalEndDate(activeReportRange.to);
+                setActiveReportTool("journal_register");
+                navigateToLedgerSubpage("journal_register");
+              }}
+            />
+          )}
+
+          {/* 2. Journal Register */}
+          {activeReportTool === "journal_register" && (
             <Card className="rounded-2xl w-full min-w-0 overflow-hidden">
               <CardHeader className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-3 w-full min-w-0">
                 <div>
                   <CardTitle className="text-base font-bold">
-                    دفتر اليومية العامة والقيود المزدوجة
+                    سجل قيود اليومية العامة
                   </CardTitle>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 max-w-full">
@@ -3487,10 +3821,7 @@ function LedgerPage() {
                     size="sm"
                     onClick={() =>
                       printLedgerDocument(
-                        buildLedgerPrintRows(
-                          erpState?.journalEntries || [],
-                          erpState?.accounts || [],
-                        ),
+                        buildLedgerPrintRows(filteredJournal, erpState?.accounts || []),
                         false,
                       )
                     }
@@ -3507,10 +3838,7 @@ function LedgerPage() {
                     size="sm"
                     onClick={() =>
                       printLedgerDocument(
-                        buildLedgerPrintRows(
-                          erpState?.journalEntries || [],
-                          erpState?.accounts || [],
-                        ),
+                        buildLedgerPrintRows(filteredJournal, erpState?.accounts || []),
                         true,
                       )
                     }
@@ -3635,8 +3963,8 @@ function LedgerPage() {
                         <SelectValue placeholder="اختر الترتيب" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="oldest">الأقدم أولاً (تصاعدي 📅)</SelectItem>
-                        <SelectItem value="newest">الأحدث أولاً (تنازلي 📅)</SelectItem>
+                        <SelectItem value="oldest">الأقدم أولاً (تصاعدي)</SelectItem>
+                        <SelectItem value="newest">الأحدث أولاً (تنازلي)</SelectItem>
                         <SelectItem value="ref_asc">رقم القيد (01 ⟵ 99)</SelectItem>
                         <SelectItem value="ref_desc">رقم القيد (99 ⟵ 01)</SelectItem>
                       </SelectContent>
@@ -3664,7 +3992,7 @@ function LedgerPage() {
                   </div>
                 </div>
 
-                {/* Journal Summary Overview Cards (Flexible Responsive Squares) */}
+                {/* Journal Summary Overview Cards */}
                 <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-2 sm:gap-2.5 bg-muted/20 p-2.5 sm:p-3 rounded-xl border border-border/60 w-full min-w-0">
                   <button
                     type="button"
@@ -3790,20 +4118,11 @@ function LedgerPage() {
                 <div className="space-y-4">
                   {filteredJournal.length === 0 ? (
                     <div className="p-12 text-center text-muted-foreground border border-dashed rounded-xl">
-                      لا توجد قيود يومية تطابق معايير البحث والفلترة المحددة.
+                      لا توجد قيود يومية تطابق معايير البحث والفترة الزمنية المحددة.
                     </div>
                   ) : (
                     paginatedJournal.map((entry, entryIndex) => {
                       const realIndex = (journalPage - 1) * ITEMS_PER_PAGE + entryIndex + 1;
-                      const totalDebit = entry.lines.reduce(
-                        (sum, l) => sum + (Number(l.debit) || 0),
-                        0,
-                      );
-                      const totalCredit = entry.lines.reduce(
-                        (sum, l) => sum + (Number(l.credit) || 0),
-                        0,
-                      );
-
                       const entryCurrencies = Array.from(
                         new Set(entry.lines.map((l) => l.currency || entry.currency || "USD")),
                       );
@@ -3864,7 +4183,7 @@ function LedgerPage() {
                                         : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-300"
                                   }`}
                                 >
-                                  {c === "USD" ? "💵 USD" : c === "SSP" ? "🇸🇸 SSP" : "🇪🇬 EGP"}
+                                  {c}
                                 </Badge>
                               ))}
                               <span className="font-bold text-sm text-foreground mr-1">
@@ -3872,7 +4191,7 @@ function LedgerPage() {
                               </span>
                             </div>
                             <div className="flex items-center gap-3 text-xs font-mono text-muted-foreground flex-wrap justify-between md:justify-end">
-                              <span className="bg-muted px-2 py-1 rounded">📅 {entry.date}</span>
+                              <span className="bg-muted px-2 py-1 rounded">{entry.date}</span>
                               <div className="flex gap-1">
                                 <Button
                                   variant="outline"
@@ -4026,345 +4345,78 @@ function LedgerPage() {
             </Card>
           )}
 
-          {/* 4. General Ledger Account Statement (دفتر الأستاذ العام — داخل العمليات) */}
-          {activeOperationTool === "general_ledger" && (
-            <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-              <Card className="lg:col-span-1 rounded-2xl">
-                <CardHeader className="pb-4">
-                  <CardTitle className="text-sm font-bold text-muted-foreground uppercase tracking-wider">
-                    اختيار الحساب المحاسبي
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="space-y-2">
-                    <Label>الحساب المالي (البحث الذكي)</Label>
-                    <AccountSearchSelect
-                      value={selectedAccountCode}
-                      onChange={(code) => setSelectedAccountCode(code)}
-                      accounts={accounts}
-                      placeholder="ابحث برقم أو اسم الحساب..."
-                    />
-                  </div>
-
-                  <div className="h-px bg-border my-2" />
-
-                  {currentAccount && (
-                    <div className="space-y-3">
-                      <div>
-                        <span className="text-xs text-muted-foreground block">
-                          كود الحساب المحاسبي:
-                        </span>
-                        <span className="text-sm font-mono font-bold text-foreground">
-                          {currentAccount.code}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-xs text-muted-foreground block">نوع الحساب:</span>
-                        <Badge variant="outline" className="mt-1">
-                          {ACCOUNT_TYPE_LABELS[currentAccount.type]}
-                        </Badge>
-                      </div>
-                      <div>
-                        <span className="text-xs text-muted-foreground block">
-                          الرصيد الافتتاحي:
-                        </span>
-                        <span className="text-sm font-bold font-mono text-foreground">
-                          {formatCurrency(
-                            currentAccount.initial_balance || 0,
-                            ledgerSummary.currency,
-                          )}
-                        </span>
-                      </div>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-
-              <div className="lg:col-span-3 space-y-6">
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <Card className="rounded-2xl bg-gradient-to-br from-background to-muted/20">
-                    <CardContent className="p-5 flex items-center justify-between">
-                      <div>
-                        <span className="text-xs text-muted-foreground font-medium">
-                          إجمالي الجانب المدين (Dr)
-                        </span>
-                        <h3 className="text-xl font-bold font-mono mt-1 text-emerald-600 dark:text-emerald-400">
-                          {formatCurrency(ledgerSummary.totalDebit, ledgerSummary.currency)}
-                        </h3>
-                      </div>
-                      <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 rounded-xl">
-                        <ArrowUpRight className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-                      </div>
-                    </CardContent>
-                  </Card>
-
-                  <Card className="rounded-2xl bg-gradient-to-br from-background to-muted/20">
-                    <CardContent className="p-5 flex items-center justify-between">
-                      <div>
-                        <span className="text-xs text-muted-foreground font-medium">
-                          إجمالي الجانب الدائن (Cr)
-                        </span>
-                        <h3 className="text-xl font-bold font-mono mt-1 text-rose-600 dark:text-rose-400">
-                          {formatCurrency(ledgerSummary.totalCredit, ledgerSummary.currency)}
-                        </h3>
-                      </div>
-                      <div className="p-3 bg-rose-50 dark:bg-rose-950/40 rounded-xl">
-                        <ArrowDownLeft className="h-5 w-5 text-rose-600 dark:text-rose-400" />
-                      </div>
-                    </CardContent>
-                  </Card>
-
-                  <Card className="rounded-2xl border-primary/20 bg-primary/5">
-                    <CardContent className="p-5 flex items-center justify-between">
-                      <div>
-                        <span className="text-xs text-muted-foreground font-medium">
-                          صافي الرصيد النهائي للأستاذ
-                        </span>
-                        <h3 className="text-xl font-extrabold font-mono mt-1 text-primary">
-                          {formatCurrency(ledgerSummary.netBalance, ledgerSummary.currency)}
-                        </h3>
-                      </div>
-                      <div className="p-3 bg-primary/10 rounded-xl">
-                        <DollarSign className="h-5 w-5 text-primary" />
-                      </div>
-                    </CardContent>
-                  </Card>
-                </div>
-
-                <Card className="rounded-2xl">
-                  <CardHeader className="flex flex-row items-center justify-between pb-3">
-                    <div>
-                      <CardTitle className="text-base font-bold">
-                        الحركات القييدية المفصلة (دفتر حساب الأستاذ)
-                      </CardTitle>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Button
-                        variant="print"
-                        size="sm"
-                        onClick={() => {
-                          if (!currentAccount) return;
-                          printAccountingDocument({
-                            title: `كشف حساب الأستاذ العام — ${currentAccount.name_ar || currentAccount.name}`,
-                            subtitle: `كود الحساب: ${currentAccount.code} | التصنيف: ${ACCOUNT_TYPE_LABELS[currentAccount.type]}`,
-                            metaItems: [
-                              { label: "كود الحساب", value: currentAccount.code },
-                              {
-                                label: "اسم الحساب",
-                                value: currentAccount.name_ar || currentAccount.name,
-                              },
-                              {
-                                label: "الرصيد الافتتاحي",
-                                value: formatCurrency(
-                                  currentAccount.initial_balance || 0,
-                                  ledgerSummary.currency,
-                                ),
-                              },
-                              { label: "عدد الحركات", value: `${ledgerLines.length} حركة` },
-                            ],
-                            columns: [
-                              { key: "date", label: "التاريخ" },
-                              { key: "reference", label: "المرجع" },
-                              { key: "description", label: "شرح وتفاصيل الحركة" },
-                              { key: "debit", label: "مدين (Debit)" },
-                              { key: "credit", label: "دائن (Credit)" },
-                              { key: "runningBalance", label: "الرصيد التراكمي" },
-                            ],
-                            rows: ledgerLines.map((line) => ({
-                              date: line.date,
-                              reference: line.reference,
-                              description: line.description,
-                              debit:
-                                line.debit > 0 ? formatCurrency(line.debit, line.currency) : "-",
-                              credit:
-                                line.credit > 0 ? formatCurrency(line.credit, line.currency) : "-",
-                              runningBalance: formatCurrency(line.runningBalance, line.currency),
-                            })),
-                            totals: [
-                              {
-                                label: "إجمالي المدين",
-                                value: formatCurrency(
-                                  ledgerSummary.totalDebit,
-                                  ledgerSummary.currency,
-                                ),
-                              },
-                              {
-                                label: "إجمالي الدائن",
-                                value: formatCurrency(
-                                  ledgerSummary.totalCredit,
-                                  ledgerSummary.currency,
-                                ),
-                              },
-                              {
-                                label: "صافي الرصيد النهائي",
-                                value: formatCurrency(
-                                  ledgerSummary.netBalance,
-                                  ledgerSummary.currency,
-                                ),
-                              },
-                            ],
-                          });
-                        }}
-                        className="gap-1.5 rounded-xl font-bold"
-                      >
-                        <Printer className="h-4 w-4" />
-                        طباعة كشف الحساب
-                      </Button>
-                      <Button
-                        variant="excel"
-                        size="sm"
-                        onClick={handleExportLedger}
-                        className="gap-1.5 rounded-xl font-bold"
-                      >
-                        <FileSpreadsheet className="h-4 w-4" />
-                        تصدير Excel
-                      </Button>
-                    </div>
-                  </CardHeader>
-                  <CardContent className="p-0">
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-sm text-right">
-                        <thead className="bg-muted/50 text-muted-foreground text-xs font-semibold uppercase border-y">
-                          <tr>
-                            <th className="p-4">التاريخ</th>
-                            <th className="p-4">المرجع</th>
-                            <th className="p-4">شرح وتفاصيل الحركة</th>
-                            <th className="p-4 text-emerald-600 dark:text-emerald-400">
-                              مدين (Debit)
-                            </th>
-                            <th className="p-4 text-rose-600 dark:text-rose-400">دائن (Credit)</th>
-                            <th className="p-4 text-primary">الرصيد التراكمي</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y border-b">
-                          {ledgerLines.length === 0 ? (
-                            <tr>
-                              <td colSpan={6} className="p-8 text-center text-muted-foreground">
-                                لا توجد حركات مسجلة لهذا الحساب.
-                              </td>
-                            </tr>
-                          ) : (
-                            ledgerLines.map((line) => (
-                              <tr key={line.id} className="hover:bg-muted/20 transition">
-                                <td className="p-4 font-mono">{line.date}</td>
-                                <td className="p-4 font-mono">
-                                  <Badge variant="secondary" className="font-mono">
-                                    {line.reference}
-                                  </Badge>
-                                </td>
-                                <td className="p-4 max-w-sm font-medium">{line.description}</td>
-                                <td className="p-4 font-mono text-emerald-600 dark:text-emerald-400">
-                                  {line.debit > 0 ? formatCurrency(line.debit, line.currency) : "-"}
-                                </td>
-                                <td className="p-4 font-mono text-rose-600 dark:text-rose-400">
-                                  {line.credit > 0
-                                    ? formatCurrency(line.credit, line.currency)
-                                    : "-"}
-                                </td>
-                                <td className="p-4 font-bold font-mono text-foreground">
-                                  {formatCurrency(line.runningBalance, line.currency)}
-                                </td>
-                              </tr>
-                            ))
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
-            </div>
+          {/* 3. General Ledger */}
+          {activeReportTool === "general_ledger" && (
+            <GeneralLedgerFilteredReportView dateRange={activeReportRange} />
           )}
-        </div>
-      )}
 
-      {/* ===================================================================== */}
-      {/* SECTION 3: REPORTS (التقارير) — السندات، منظومة التقارير، الخزائن         */}
-      {/* ===================================================================== */}
-      {selectedTab === "reports" && (
-        <div className="space-y-4 animate-in fade-in duration-200">
-          {activeReportTool === null &&
-            renderCards([
-              {
-                id: "rep-vouchers",
-                title: "تفقد وسجل سندات الدفع والقبض",
-                icon: Receipt,
-                toneClass: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20",
-                active: false,
-                onClick: () => {
-                  setActiveReportTool("vouchers_register");
-                  navigateToLedgerSubpage("vouchers_register");
-                },
-              },
-              {
-                id: "rep-unified",
-                title: "المركز المالي والقوائم وميزان المراجعة",
-                icon: BarChart3,
-                toneClass: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
-                active: false,
-                onClick: () => {
-                  setActiveReportTool("unified_reports");
-                  navigateToLedgerSubpage("unified_reports");
-                },
-              },
-              {
-                id: "rep-treasury",
-                title: "تقرير وحركة الخزائن",
-                icon: Wallet,
-                toneClass: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
-                active: false,
-                onClick: () => {
-                  setActiveReportTool("treasury_report");
-                  navigateToLedgerSubpage("treasury_report");
-                  setIsTreasuryReportModalOpen(true);
-                },
-              },
-            ])}
-
-          {/* 1. Vouchers Inspection & Register (تفقد وسجل سندات الدفع والقبض) */}
-          {activeReportTool === "vouchers_register" && (
-            <VouchersLedgerSection
-              mode="reports"
-              onNavigateToJournal={(ref) => {
-                if (ref) setJournalSearch(ref);
-                setSelectedTab("operations");
-                setActiveOperationTool("journal");
-                navigateToLedgerSubpage("journal");
-              }}
+          {/* 4. Account Statements */}
+          {activeReportTool === "account_statements" && (
+            <AdvancedFinancialReportsSuite
+              lockedTab="account_status"
+              externalDateFrom={activeReportRange.from}
+              externalDateTo={activeReportRange.to}
             />
           )}
 
-          {/* 2. Unified Financial Reports & Financial Position (دمج المركز المالي الشامل ومنظومة التقارير) */}
-          {activeReportTool === "unified_reports" && (
-            <div className="space-y-6">
-              <ComprehensiveFinancialPositionCard />
-              <AdvancedFinancialReportsSuite initialSection="account_status" />
-            </div>
+          {/* 5. Trial Balance */}
+          {activeReportTool === "trial_balance" && (
+            <AdvancedFinancialReportsSuite
+              lockedTab="general_trial"
+              externalDateFrom={activeReportRange.from}
+              externalDateTo={activeReportRange.to}
+            />
           )}
 
-          {/* 3. Treasury Report Launcher & Modal (تقرير وحركة الخزائن) */}
-          {activeReportTool === "treasury_report" && (
-            <Card className="rounded-2xl border-border">
-              <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="p-2.5 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-                    <Wallet className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <CardTitle className="text-base font-black">
-                      تقرير وحركة الخزائن النقدية والبنكية
-                    </CardTitle>
-                  </div>
-                </div>
-                <Button
-                  onClick={() => setIsTreasuryReportModalOpen(true)}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl gap-2"
-                >
-                  <FileText className="h-4 w-4" />
-                  فتح نافذة تقرير الخزائن المفصل
-                </Button>
-              </CardHeader>
-            </Card>
+          {/* 6. Income Statement */}
+          {activeReportTool === "income_statement" && (
+            <AdvancedFinancialReportsSuite
+              lockedTab="statements"
+              statementViewMode="income"
+              externalDateFrom={activeReportRange.from}
+              externalDateTo={activeReportRange.to}
+            />
+          )}
+
+          {/* 7. Balance Sheet */}
+          {activeReportTool === "balance_sheet" && (
+            <AdvancedFinancialReportsSuite
+              lockedTab="statements"
+              statementViewMode="balance_sheet"
+              externalDateFrom={activeReportRange.from}
+              externalDateTo={activeReportRange.to}
+            />
+          )}
+
+          {/* 8. Treasury Movements */}
+          {activeReportTool === "treasury_movements" && (
+            <TreasuryMovementsReportView
+              dateRange={activeReportRange}
+              onOpenDetailedModal={() => setIsTreasuryReportModalOpen(true)}
+            />
+          )}
+
+          {/* 9. Supplier / Customer Statements */}
+          {activeReportTool === "party_statements" && (
+            <PartyStatementsReportView dateRange={activeReportRange} />
+          )}
+
+          {/* 10. Analytical Reports */}
+          {activeReportTool === "analytical_reports" && (
+            <AdvancedFinancialReportsSuite
+              lockedTab="analytical"
+              externalDateFrom={activeReportRange.from}
+              externalDateTo={activeReportRange.to}
+            />
+          )}
+
+          {/* 11. Multi-Account Comparison */}
+          {activeReportTool === "multi_account_comparison" && (
+            <AdvancedFinancialReportsSuite
+              lockedTab="comparison"
+              externalDateFrom={activeReportRange.from}
+              externalDateTo={activeReportRange.to}
+            />
           )}
 
           <TreasuryReportModal
@@ -4373,6 +4425,18 @@ function LedgerPage() {
           />
         </div>
       )}
+
+      {/* Mandatory Date-Range Gate Dialog before displaying any report */}
+      <ReportDateRangeDialog
+        open={isReportDateDialogOpen}
+        onOpenChange={(open) => {
+          setIsReportDateDialogOpen(open);
+          if (!open) setPendingReportId(null);
+        }}
+        reportTitle={pendingReportMeta?.title || activeReportMeta?.title || "تقرير مالي"}
+        initialRange={activeReportRange}
+        onConfirm={handleConfirmReportDateRange}
+      />
 
       {/* Attachment Dialog */}
       <Dialog open={isAttachmentOpen} onOpenChange={setIsAttachmentOpen}>

@@ -73,7 +73,7 @@ class StudioToolErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <aside className="absolute top-0 left-0 bottom-0 z-40 flex w-[360px] flex-col border-r border-border bg-card p-4 shadow-2xl text-right font-cairo justify-center items-center gap-3">
+        <aside className="absolute top-0 left-0 bottom-0 z-40 flex w-[360px] flex-col border-r border-border bg-card p-4 shadow-2xl text-right justify-center items-center gap-3">
           <p className="text-xs font-bold text-destructive">تعذر فتح الأداة مؤقتاً</p>
           <p className="text-[11px] text-muted-foreground text-center">{this.state.errorMessage}</p>
           <Button
@@ -122,6 +122,8 @@ export const Route = createFileRoute("/admin/studio")({
   }),
   component: DeveloperStudioProPage,
 });
+
+const EMPTY_STUDIO_EDITS: NonNullable<StudioDraft["domEdits"]> = {};
 
 function DeveloperStudioProPage() {
   const navigate = useNavigate();
@@ -1147,7 +1149,7 @@ function DeveloperStudioProPage() {
   return (
     <div
       data-studio-ui-root="true"
-      className="h-full flex-1 min-h-0 w-full flex flex-col overflow-hidden bg-background font-cairo text-right select-none"
+      className="h-full flex-1 min-h-0 w-full flex flex-col overflow-hidden bg-background text-right select-none"
     >
       {/* ========================================================= */}
       {/* RECOVERY BANNER WHEN BROWSER HAS NEWER LOCAL DRAFT        */}
@@ -1471,13 +1473,13 @@ function DeveloperStudioProPage() {
         >
           <LiveAppPreview
             route={activePage?.route || "/admin"}
-            initialEdits={draft.domEdits || {}}
-            publishedEdits={publishedConfig.domEdits || {}}
+            initialEdits={draft.domEdits || EMPTY_STUDIO_EDITS}
+            publishedEdits={publishedConfig.domEdits}
             publishedRevision={publishedConfig.revision}
             pages={draft.pages}
             activePageId={activePageId}
             elements={draft.elements}
-            reusableComponents={draft.reusableComponents || []}
+            reusableComponents={draft.reusableComponents}
             designSystem={draft.designSystem || DEFAULT_STUDIO_DESIGN_SYSTEM}
             externalXRayMode={xRayMode}
             closeDrawersSignal={closePreviewDrawersSignal}

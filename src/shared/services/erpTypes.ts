@@ -32,10 +32,16 @@ export interface TreasuryAccount {
   deleted?: boolean;
 }
 
+export type SupplierCategory = "restaurant" | "park" | "maintenance" | "other";
+
 export interface Supplier {
   id: string;
   name_ar: string;
   phone?: string;
+  email?: string;
+  address?: string;
+  notes?: string;
+  category?: SupplierCategory;
   balance: number;
   opening_balance?: number;
   account_code?: string;
@@ -413,14 +419,25 @@ export interface UserPermission {
   page_restaurant_inventory?: boolean;
   page_restaurant_vouchers?: boolean;
   page_restaurant_cashier_treasury?: boolean;
+  page_restaurant_rep_shifts?: boolean;
+  page_restaurant_quality?: boolean;
+  page_restaurant_shift_audit?: boolean;
+  restaurant_open_shifts_box?: boolean;
   page_mall_shops?: boolean;
+  page_mall_edit_shops?: boolean;
+  page_mall_contracts?: boolean;
+  page_mall_new_contract?: boolean;
+  page_mall_terminate_contract?: boolean;
+  page_mall_archive?: boolean;
   page_mall_payments?: boolean;
   page_mall_expenses?: boolean;
   page_mall_vouchers?: boolean;
   page_mall_reports?: boolean;
   page_park_pos?: boolean;
   page_park_shifts?: boolean;
+  park_open_shifts_box?: boolean;
   page_park_treasury?: boolean;
+  page_park_cashier_treasury?: boolean;
   page_park_tickets_log?: boolean;
   page_park_customers?: boolean;
   page_park_prices?: boolean;
@@ -430,15 +447,28 @@ export interface UserPermission {
   page_finance_journal?: boolean;
   page_finance_vouchers?: boolean;
   page_finance_accounts?: boolean;
+  page_finance_suppliers?: boolean;
+  page_finance_customers?: boolean;
   page_finance_treasury?: boolean;
   page_finance_reports?: boolean;
   page_finance_trial?: boolean;
   page_finance_statements?: boolean;
   page_finance_receipts?: boolean;
+  page_finance_rep_voucher_register?: boolean;
+  page_finance_rep_journal_register?: boolean;
+  page_finance_rep_account_statements?: boolean;
+  page_finance_rep_treasury_movements?: boolean;
+  page_finance_rep_party_statements?: boolean;
+  page_finance_rep_analytical?: boolean;
+  page_finance_rep_multi_account?: boolean;
   page_hr_employees?: boolean;
+  page_hr_permissions?: boolean;
   page_hr_attendance?: boolean;
   page_hr_payroll?: boolean;
   page_hr_loans?: boolean;
+  page_hr_rep_payroll?: boolean;
+  page_hr_rep_attendance?: boolean;
+  page_hr_rep_loans?: boolean;
   page_inventory_warehouses?: boolean;
   page_inventory_items?: boolean;
   page_inventory_transfers?: boolean;
@@ -449,11 +479,22 @@ export interface UserPermission {
   page_inventory_waste?: boolean;
   page_inventory_reports?: boolean;
   page_inventory_settings?: boolean;
+  page_inventory_rep_stock?: boolean;
+  page_inventory_rep_valuation?: boolean;
+  page_inventory_rep_movement?: boolean;
+  page_inventory_rep_low_stock?: boolean;
+  page_inventory_rep_waste?: boolean;
+  page_inventory_rep_food_cost?: boolean;
+  page_shift_audit_rules?: boolean;
+  page_audit_log_rules?: boolean;
   page_shift_audit_matching?: boolean;
   page_shift_audit_variance?: boolean;
   page_system_github?: boolean;
+  page_system_github_config?: boolean;
   page_system_access_db?: boolean;
+  page_system_tables_report?: boolean;
   page_system_status?: boolean;
+  page_system_sql_preview?: boolean;
   // Granular action permissions for Chart of Accounts & Inventory
   acc_create_account?: boolean;
   acc_edit_account?: boolean;
@@ -461,6 +502,7 @@ export interface UserPermission {
   inv_manage_suppliers?: boolean;
   inv_manage_waste?: boolean;
   inv_print_smart_count?: boolean;
+  [key: string]: boolean | undefined;
 }
 
 export interface Employee {
@@ -688,8 +730,12 @@ export interface ParkCustomer {
   id: string;
   name_ar: string;
   phone?: string;
+  email?: string;
+  address?: string;
   company?: string;
   account_code?: string;
+  currency?: string;
+  opening_balance?: number;
   notes?: string;
 }
 

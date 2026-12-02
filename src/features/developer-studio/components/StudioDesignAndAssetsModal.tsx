@@ -429,7 +429,7 @@ export function StudioDesignAndAssetsModal({
   return (
     <aside
       dir="rtl"
-      className="absolute top-0 left-0 bottom-0 z-40 flex w-[360px] sm:w-[430px] flex-col border-r border-border bg-card/98 backdrop-blur-md shadow-2xl overflow-hidden text-right font-cairo"
+      className="absolute top-0 left-0 bottom-0 z-40 flex w-[360px] sm:w-[430px] flex-col border-r border-border bg-card/98 backdrop-blur-md shadow-2xl overflow-hidden text-right"
     >
       {/* Side Drawer Header (Matches Property Inspector & Pages/Layers Drawers) */}
       <div className="shrink-0 border-b px-3 py-2 bg-muted/30 flex items-center justify-between gap-2">

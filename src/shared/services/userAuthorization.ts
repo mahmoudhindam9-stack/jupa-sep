@@ -2,6 +2,11 @@ import { supabase } from "@/integrations/supabase/client";
 import { authService } from "@/features/auth/services/authService";
 import { erpStore, ROOT_DEFAULT_ADMIN } from "@/shared/services/erpStore";
 import { isAiStudioPreview, isHostedDeployment } from "@/shared/services/previewAccess";
+// TEMP_ROLE_PREVIEW: Remove this import when disabling the temporary demo role switcher
+import {
+  clearTempRolePreview,
+  getTempRolePreviewPreset,
+} from "@/features/auth/services/tempRolePreview";
 
 export const PERMISSIONS_UPDATED_EVENT = "restocash:permissions-updated";
 
@@ -26,12 +31,14 @@ export const MAIN_SECTION_FALLBACKS: Record<string, string[]> = {
     "orders",
     "delivery",
     "restaurant_open_shift",
+    "restaurant_open_shifts_box",
     "production",
   ],
   page_mall: ["mall_manage_shops", "mall_garden_finance"],
   page_park: [
     "manage_park_shifts",
     "park_open_shift",
+    "park_open_shifts_box",
     "park_reports",
     "mall_garden_finance",
     "delete_park_shifts",
@@ -43,6 +50,7 @@ export const MAIN_SECTION_FALLBACKS: Record<string, string[]> = {
     "hr_manage_payroll_loans",
     "users_roles",
     "system_manage_users",
+    "page_hr_permissions",
   ],
   page_inventory: [
     "inventory",
@@ -52,8 +60,14 @@ export const MAIN_SECTION_FALLBACKS: Record<string, string[]> = {
     "inventory_adjust_transfer",
     "inventory_waste_dispose",
   ],
-  page_shift_audit: ["treasury_transfer_reconcile", "treasury", "accounting"],
-  page_audit_logs: ["audit_logs", "system_audit_logs"],
+  page_shift_audit: [
+    "treasury_transfer_reconcile",
+    "treasury",
+    "accounting",
+    "audit_logs",
+    "system_audit_logs",
+  ],
+  page_audit_logs: ["audit_logs", "system_audit_logs", "page_shift_audit"],
   page_developer: ["system_backup_update", "developer_options", "branch_mgmt"],
 };
 
@@ -69,10 +83,19 @@ export const SUB_SECTION_TO_MAIN_PAGE: Record<string, string> = {
   page_restaurant_inventory: "page_restaurant",
   page_restaurant_vouchers: "page_restaurant",
   page_restaurant_cashier_treasury: "page_restaurant",
+  page_restaurant_rep_shifts: "page_restaurant",
   page_restaurant_quality: "page_restaurant",
+  page_restaurant_shift_audit: "page_restaurant",
   restaurant_open_shift: "page_restaurant",
+  restaurant_open_shifts_box: "page_restaurant",
+  reports_view_sales: "page_restaurant",
   // 2. Mall
   page_mall_shops: "page_mall",
+  page_mall_edit_shops: "page_mall",
+  page_mall_contracts: "page_mall",
+  page_mall_new_contract: "page_mall",
+  page_mall_terminate_contract: "page_mall",
+  page_mall_archive: "page_mall",
   page_mall_payments: "page_mall",
   page_mall_expenses: "page_mall",
   page_mall_vouchers: "page_mall",
@@ -81,10 +104,13 @@ export const SUB_SECTION_TO_MAIN_PAGE: Record<string, string> = {
   page_park_pos: "page_park",
   page_park_shifts: "page_park",
   page_park_treasury: "page_park",
+  page_park_cashier_treasury: "page_park",
   page_park_tickets_log: "page_park",
   page_park_customers: "page_park",
   page_park_prices: "page_park",
   page_park_vouchers: "page_park",
+  park_open_shift: "page_park",
+  park_open_shifts_box: "page_park",
   park_reports: "page_park",
   // 4. Finance
   page_finance_position: "page_finance",
@@ -92,16 +118,30 @@ export const SUB_SECTION_TO_MAIN_PAGE: Record<string, string> = {
   page_finance_journal: "page_finance",
   page_finance_vouchers: "page_finance",
   page_finance_accounts: "page_finance",
+  page_finance_suppliers: "page_finance",
+  page_finance_customers: "page_finance",
   page_finance_treasury: "page_finance",
   page_finance_reports: "page_finance",
   page_finance_trial: "page_finance",
   page_finance_statements: "page_finance",
   page_finance_receipts: "page_finance",
+  page_finance_rep_voucher_register: "page_finance",
+  page_finance_rep_journal_register: "page_finance",
+  page_finance_rep_account_statements: "page_finance",
+  page_finance_rep_treasury_movements: "page_finance",
+  page_finance_rep_party_statements: "page_finance",
+  page_finance_rep_analytical: "page_finance",
+  page_finance_rep_multi_account: "page_finance",
+  treasury_transfer_reconcile: "page_finance",
   // 5. HR & Users
   page_hr_employees: "page_hr",
+  page_hr_permissions: "page_hr",
   page_hr_attendance: "page_hr",
   page_hr_payroll: "page_hr",
   page_hr_loans: "page_hr",
+  page_hr_rep_payroll: "page_hr",
+  page_hr_rep_attendance: "page_hr",
+  page_hr_rep_loans: "page_hr",
   users_roles: "page_hr",
   // 6. Inventory
   page_inventory_warehouses: "page_inventory",
@@ -114,17 +154,28 @@ export const SUB_SECTION_TO_MAIN_PAGE: Record<string, string> = {
   page_inventory_waste: "page_inventory",
   page_inventory_reports: "page_inventory",
   page_inventory_settings: "page_inventory",
-  // 7. Shift Audit
+  page_inventory_rep_stock: "page_inventory",
+  page_inventory_rep_valuation: "page_inventory",
+  page_inventory_rep_movement: "page_inventory",
+  page_inventory_rep_low_stock: "page_inventory",
+  page_inventory_rep_waste: "page_inventory",
+  page_inventory_rep_food_cost: "page_inventory",
+  // 7. Shift Audit & Operations Log
+  page_shift_audit_rules: "page_shift_audit",
+  page_audit_log_rules: "page_shift_audit",
   page_shift_audit_matching: "page_shift_audit",
   page_shift_audit_variance: "page_shift_audit",
-  // 8. Audit Logs
-  system_audit_logs: "page_audit_logs",
-  // 9. Developer & System
+  page_audit_logs: "page_shift_audit",
+  system_audit_logs: "page_shift_audit",
+  // 8. Developer & System
   developer_options: "page_developer",
   system_backup_update: "page_developer",
   page_system_github: "page_developer",
+  page_system_github_config: "page_developer",
   page_system_access_db: "page_developer",
+  page_system_tables_report: "page_developer",
   page_system_status: "page_developer",
+  page_system_sql_preview: "page_developer",
   branch_mgmt: "page_developer",
 };
 
@@ -139,11 +190,20 @@ export const SUB_SECTION_FALLBACKS: Record<string, string[]> = {
   page_restaurant_menu: ["production", "production_view", "orders", "pos"],
   page_restaurant_inventory: ["inventory", "inventory_view", "purchasing", "production"],
   page_restaurant_vouchers: ["treasury", "treasury_view", "accounting", "pos"],
-  page_restaurant_cashier_treasury: ["treasury", "treasury_view", "pos"],
-  page_restaurant_quality: ["reports", "orders", "pos", "kitchen"],
+  page_restaurant_cashier_treasury: ["treasury", "treasury_view", "treasury_open_close", "pos"],
+  page_restaurant_rep_shifts: ["reports", "reports_view_sales", "pos", "orders"],
+  page_restaurant_quality: ["reports", "reports_view_sales", "orders", "pos", "kitchen"],
+  page_restaurant_shift_audit: ["reports", "treasury_transfer_reconcile", "pos", "orders"],
   restaurant_open_shift: ["restaurant_open_shift", "pos", "treasury_open_close"],
+  restaurant_open_shifts_box: ["restaurant_open_shifts_box", "restaurant_open_shift", "pos"],
+  reports_view_sales: ["reports_view_sales", "reports"],
   // 2. Mall
   page_mall_shops: ["mall_manage_shops"],
+  page_mall_edit_shops: ["mall_manage_shops", "page_mall_shops"],
+  page_mall_contracts: ["mall_manage_shops", "mall_garden_finance"],
+  page_mall_new_contract: ["mall_manage_shops", "mall_garden_finance"],
+  page_mall_terminate_contract: ["mall_manage_shops", "mall_garden_finance"],
+  page_mall_archive: ["mall_manage_shops", "mall_garden_finance"],
   page_mall_payments: ["mall_manage_shops", "mall_garden_finance"],
   page_mall_expenses: ["mall_manage_shops", "mall_garden_finance"],
   page_mall_vouchers: ["mall_manage_shops", "mall_garden_finance", "treasury"],
@@ -152,27 +212,44 @@ export const SUB_SECTION_FALLBACKS: Record<string, string[]> = {
   page_park_pos: ["manage_park_shifts", "park_open_shift"],
   page_park_shifts: ["manage_park_shifts", "park_open_shift"],
   page_park_treasury: ["mall_garden_finance", "manage_park_shifts", "treasury"],
-  page_park_tickets_log: ["manage_park_shifts", "park_returns"],
-  page_park_customers: ["manage_park_shifts"],
+  page_park_cashier_treasury: ["page_park_treasury", "mall_garden_finance", "manage_park_shifts", "treasury"],
+  page_park_tickets_log: ["manage_park_shifts", "park_returns", "park_reports"],
+  page_park_customers: ["manage_park_shifts", "park_open_shift"],
   page_park_prices: ["manage_park_shifts", "mall_garden_finance"],
   page_park_vouchers: ["mall_garden_finance", "manage_park_shifts"],
+  park_open_shift: ["park_open_shift", "manage_park_shifts"],
+  park_open_shifts_box: ["park_open_shifts_box", "park_open_shift", "manage_park_shifts", "page_park_pos"],
   park_reports: ["park_reports", "manage_park_shifts", "mall_garden_finance"],
   // 4. Finance
-  page_finance_position: ["accounting", "accounting_view", "reports_view_financials"],
-  page_finance_ledger: ["accounting_view", "accounting"],
+  page_finance_position: ["accounting", "accounting_view", "reports_view_financials", "page_finance_reports"],
+  page_finance_ledger: ["accounting_view", "accounting", "page_finance_reports"],
   page_finance_journal: ["accounting", "accounting_post_journal", "journal_approval"],
   page_finance_vouchers: ["accounting", "treasury", "expense_approval", "revenue_approval"],
   page_finance_accounts: ["accounting", "accounting_view", "acc_create_account", "acc_edit_account", "acc_delete_account"],
-  page_finance_treasury: ["treasury", "treasury_view"],
+  page_finance_suppliers: ["accounting", "accounting_view", "purchasing", "inv_manage_suppliers"],
+  page_finance_customers: ["accounting", "accounting_view", "orders"],
+  page_finance_treasury: ["treasury", "treasury_view", "accounting"],
   page_finance_reports: ["reports", "reports_view_financials", "accounting"],
-  page_finance_trial: ["accounting", "accounting_view", "reports_view_financials"],
-  page_finance_statements: ["reports_view_financials", "reports", "accounting"],
+  page_finance_trial: ["accounting", "accounting_view", "reports_view_financials", "page_finance_reports"],
+  page_finance_statements: ["reports_view_financials", "reports", "accounting", "page_finance_reports"],
   page_finance_receipts: ["accounting", "treasury"],
+  page_finance_rep_voucher_register: ["page_finance_reports", "reports_view_financials", "accounting", "treasury"],
+  page_finance_rep_journal_register: ["page_finance_reports", "reports_view_financials", "accounting", "accounting_view"],
+  page_finance_rep_account_statements: ["page_finance_reports", "reports_view_financials", "accounting", "accounting_view"],
+  page_finance_rep_treasury_movements: ["page_finance_reports", "reports_view_financials", "treasury", "treasury_view"],
+  page_finance_rep_party_statements: ["page_finance_reports", "reports_view_financials", "accounting", "accounting_view"],
+  page_finance_rep_analytical: ["page_finance_reports", "reports_view_financials", "reports", "accounting"],
+  page_finance_rep_multi_account: ["page_finance_reports", "reports_view_financials", "accounting", "accounting_view"],
+  treasury_transfer_reconcile: ["treasury_transfer_reconcile", "treasury", "accounting"],
   // 5. HR & Users
   page_hr_employees: ["hr", "hr_view_attendance"],
+  page_hr_permissions: ["users_roles", "system_manage_users"],
   page_hr_attendance: ["hr_view_attendance", "hr"],
   page_hr_payroll: ["hr_manage_payroll_loans", "hr"],
   page_hr_loans: ["hr_manage_payroll_loans", "hr"],
+  page_hr_rep_payroll: ["hr_manage_payroll_loans", "hr", "reports"],
+  page_hr_rep_attendance: ["hr_view_attendance", "hr", "reports"],
+  page_hr_rep_loans: ["hr_manage_payroll_loans", "hr", "reports"],
   users_roles: ["users_roles", "system_manage_users"],
   // 6. Inventory
   page_inventory_warehouses: ["inventory", "inventory_view"],
@@ -185,17 +262,28 @@ export const SUB_SECTION_FALLBACKS: Record<string, string[]> = {
   page_inventory_waste: ["inventory_waste_dispose", "inv_manage_waste", "inventory"],
   page_inventory_reports: ["inventory", "inventory_view", "reports", "inv_print_smart_count"],
   page_inventory_settings: ["inventory", "branch_mgmt"],
-  // 7. Shift Audit
+  page_inventory_rep_stock: ["page_inventory_reports", "inventory", "inventory_view", "inv_print_smart_count"],
+  page_inventory_rep_valuation: ["page_inventory_reports", "inventory", "inventory_view", "reports"],
+  page_inventory_rep_movement: ["page_inventory_reports", "inventory", "inventory_view", "reports"],
+  page_inventory_rep_low_stock: ["page_inventory_reports", "inventory", "inventory_view", "reports"],
+  page_inventory_rep_waste: ["page_inventory_reports", "inventory_waste_dispose", "inv_manage_waste", "inventory"],
+  page_inventory_rep_food_cost: ["page_inventory_reports", "inventory", "production", "reports"],
+  // 7. Shift Audit & Operations Log
+  page_shift_audit_rules: ["treasury_transfer_reconcile", "treasury", "accounting"],
+  page_audit_log_rules: ["system_audit_logs", "audit_logs"],
   page_shift_audit_matching: ["treasury_transfer_reconcile", "treasury", "accounting"],
   page_shift_audit_variance: ["treasury_transfer_reconcile", "treasury", "accounting"],
-  // 8. Audit Logs
+  page_audit_logs: ["system_audit_logs", "audit_logs"],
   system_audit_logs: ["system_audit_logs", "audit_logs"],
-  // 9. Developer & System
+  // 8. Developer & System
   developer_options: ["developer_options"],
   system_backup_update: ["system_backup_update"],
   page_system_github: ["system_backup_update", "developer_options"],
+  page_system_github_config: ["system_backup_update", "developer_options"],
   page_system_access_db: ["system_backup_update", "developer_options"],
+  page_system_tables_report: ["system_backup_update", "developer_options"],
   page_system_status: ["system_backup_update", "developer_options"],
+  page_system_sql_preview: ["system_backup_update", "developer_options"],
   branch_mgmt: ["branch_mgmt", "system_backup_update"],
 };
 
@@ -236,6 +324,7 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
   if (normalizedRole === "admin" || normalizedRole === "super_admin") {
     return hydratePagePermissions({
       super_admin_full_access: true,
+      page_hr_permissions: true,
       orders: true,
       orders_view: true,
       orders_create_custom: true,
@@ -302,8 +391,10 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
       delete_park_shifts: true,
       park_reports: true,
       restaurant_open_shift: true,
+      restaurant_open_shifts_box: true,
       restaurant_returns: true,
       park_open_shift: true,
+      park_open_shifts_box: true,
       park_returns: true,
       acc_create_account: true,
       acc_edit_account: true,
@@ -379,6 +470,7 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
       "pos_apply_discounts",
       "page_restaurant_cashier_treasury",
       "restaurant_open_shift",
+      "restaurant_open_shifts_box",
       "treasury_view",
       "delivery",
       "delivery_view",
@@ -389,6 +481,7 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
       "page_park_treasury",
       "page_park_tickets_log",
       "park_open_shift",
+      "park_open_shifts_box",
     ],
     captain: [
       "page_restaurant",
@@ -500,6 +593,12 @@ export function hasAnyRequestedPermission(
  */
 export function getActiveUserPermissionsSync(): Record<string, boolean> {
   if (typeof window === "undefined") return {};
+
+  // TEMP_ROLE_PREVIEW: Override active permissions when temporary demo perspective is selected
+  const tempPreset = getTempRolePreviewPreset();
+  if (tempPreset) {
+    return hydratePagePermissions(tempPreset.rawPermissions);
+  }
 
   const state: any = erpStore.getState();
   const activeStored = (
@@ -613,6 +712,12 @@ export function hasActivePermissionSync(keys: string[]): boolean {
 export async function currentUserHasPermission(keys: string[]): Promise<boolean> {
   if (!keys || keys.length === 0) return true;
 
+  // TEMP_ROLE_PREVIEW: Honor active temporary demo perspective
+  const tempPreset = getTempRolePreviewPreset();
+  if (tempPreset) {
+    return hasAnyRequestedPermission(hydratePagePermissions(tempPreset.rawPermissions), keys);
+  }
+
   // 1. Always check Supabase Auth session first on ANY host so database permissions are authoritative
   try {
     const {
@@ -696,6 +801,21 @@ export interface ActiveUserIdentity {
  * and cashier-shift permissions without relying on hardcoded usernames.
  */
 export function getCurrentUserIdentitySync(): ActiveUserIdentity {
+  // TEMP_ROLE_PREVIEW: Return previewed employee perspective without altering the real session
+  const tempPreset = getTempRolePreviewPreset();
+  if (tempPreset) {
+    return {
+      userId: `preview_${tempPreset.id}`,
+      username: `preview_${tempPreset.id}`,
+      email: "",
+      fullName: tempPreset.labelAr,
+      role: tempPreset.role,
+      isCashier: tempPreset.isCashier,
+      canCloseShifts: tempPreset.canCloseShifts,
+      canManageAllShifts: tempPreset.canCloseShifts,
+    };
+  }
+
   const state: any = erpStore.getState();
   const storedAuthRaw =
     typeof window !== "undefined"
@@ -817,6 +937,8 @@ export function canCurrentUserCloseShift(): boolean {
 }
 
 export async function signOutCurrentUser(): Promise<void> {
+  // TEMP_ROLE_PREVIEW: Always clear temporary role preview on sign-out
+  clearTempRolePreview();
   if (typeof window !== "undefined") {
     localStorage.removeItem("restocash_auth_user");
     localStorage.removeItem("restocash_user_role");

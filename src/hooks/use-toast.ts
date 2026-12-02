@@ -21,38 +21,40 @@ function isCustomerMenuPage(): boolean {
   return path.startsWith("/menu") || search.includes("page=menu");
 }
 
-export function useToast() {
-  const toast = ({
-    title,
+export function toast({
+  title,
+  description,
+  variant,
+  duration,
+}: {
+  title?: string;
+  description?: string;
+  variant?: "default" | "destructive";
+  duration?: number;
+}) {
+  const combinedText = `${title || ""} ${description || ""}`;
+  const isRestaurantAlert = RESTAURANT_NOTIFICATION_PATTERNS.some((pattern) =>
+    combinedText.includes(pattern),
+  );
+
+  if (isRestaurantAlert && !isRestaurantScreenPath() && !isCustomerMenuPage()) {
+    return;
+  }
+
+  const effectiveDuration =
+    typeof duration === "number" ? duration : isCustomerMenuPage() ? 1500 : 3500;
+
+  sonnerToast(title || "", {
     description,
-    variant,
-    duration,
-  }: {
-    title?: string;
-    description?: string;
-    variant?: "default" | "destructive";
-    duration?: number;
-  }) => {
-    const combinedText = `${title || ""} ${description || ""}`;
-    const isRestaurantAlert = RESTAURANT_NOTIFICATION_PATTERNS.some((pattern) =>
-      combinedText.includes(pattern),
-    );
+    duration: effectiveDuration,
+    style: variant === "destructive" ? { background: "#ef4444", color: "#ffffff" } : undefined,
+  });
+}
 
-    if (isRestaurantAlert && !isRestaurantScreenPath() && !isCustomerMenuPage()) {
-      return;
-    }
+const TOAST_HOOK_RESULT = { toast } as const;
 
-    const effectiveDuration =
-      typeof duration === "number" ? duration : isCustomerMenuPage() ? 1500 : 3500;
-
-    sonnerToast(title || "", {
-      description,
-      duration: effectiveDuration,
-      style: variant === "destructive" ? { background: "#ef4444", color: "#ffffff" } : undefined,
-    });
-  };
-
-  return { toast };
+export function useToast() {
+  return TOAST_HOOK_RESULT;
 }
 
 

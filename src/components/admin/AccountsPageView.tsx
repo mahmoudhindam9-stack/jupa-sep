@@ -1619,53 +1619,78 @@ export function AccountsPage() {
         open={!!accountToDelete}
         onOpenChange={(open) => !open && setAccountToDelete(null)}
       >
-        <DialogContent className="max-w-md text-right rounded-2xl">
-          <DialogHeader className="text-right">
-            <DialogTitle className="text-lg font-black text-rose-600 flex items-center gap-2">
-              <Trash2 size={20} />
-              تأكيد حذف أو تعطيل الحساب المحاسبي
-            </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground mt-1">
-              هل أنت متأكد من رغبتك في حذف الحساب:{" "}
-              <strong className="text-foreground font-black">
-                {accountToDelete?.name_ar} ({accountToDelete?.code}) - المستوى{" "}
-                {accountToDelete?.level}
-              </strong>
-              ؟
-            </DialogDescription>
-          </DialogHeader>
+        <DialogContent className="max-w-md text-right rounded-2xl" dir="rtl">
+          {accountToDelete && (() => {
+            const deleteCheck = erpStore.canDeleteAccount(accountToDelete.code);
+            return (
+              <>
+                <DialogHeader className="text-right">
+                  <DialogTitle className="text-lg font-black text-rose-600 flex items-center gap-2">
+                    <Trash2 size={20} />
+                    {deleteCheck.allowed ? "تأكيد حذف الحساب المحاسبي" : "حماية الحساب المرتبط بحركات"}
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground mt-1">
+                    الحساب:{" "}
+                    <strong className="text-foreground font-black">
+                      {accountToDelete.name_ar} ({accountToDelete.code}) - المستوى{" "}
+                      {accountToDelete.level}
+                    </strong>
+                  </DialogDescription>
+                </DialogHeader>
 
-          <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-medium space-y-1.5">
-            <p>
-              💡 <strong>الحذف الآمن:</strong> إذا كان الحساب مرتبطاً بقيود سابقة، يقوم بتعطيله
-              لحماية توازن الدفتر العام.
-            </p>
-            <p>
-              🗑️ <strong>الحذف النهائي القسري:</strong> يمسح الحساب نهائياً من شجرة الحسابات.
-            </p>
-          </div>
+                {deleteCheck.allowed ? (
+                  <div className="p-3 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs text-emerald-800 dark:text-emerald-300 font-medium">
+                    هذا الحساب لا يحتوي على قيود أو سندات أو حسابات فرعية أو أرصدة قائمة، ويمكن حذفه
+                    بأمان دون التأثير على الحركات التاريخية.
+                  </div>
+                ) : (
+                  <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl text-xs text-amber-800 dark:text-amber-300 font-medium space-y-1.5">
+                    <p className="font-bold">{deleteCheck.reason}</p>
+                    <p>
+                      لحماية سلامة البيانات التاريخية وميزان المراجعة، يمنع حذف هذا الحساب نهائياً.
+                      يمكنك تعطيله بدلاً من الحذف.
+                    </p>
+                  </div>
+                )}
 
-          <DialogFooter className="gap-2 pt-2 flex-wrap">
-            <Button
-              variant="outline"
-              onClick={() => setAccountToDelete(null)}
-              className="font-bold text-xs"
-            >
-              إلغاء
-            </Button>
-            <Button
-              onClick={() => ConfirmDelete(false)}
-              className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs px-4"
-            >
-              حذف آمن / تعطيل
-            </Button>
-            <Button
-              onClick={() => ConfirmDelete(true)}
-              className="bg-rose-600 hover:bg-rose-700 text-white font-black text-xs px-4"
-            >
-              حذف نهائي من الشجرة
-            </Button>
-          </DialogFooter>
+                <DialogFooter className="gap-2 pt-2 flex-wrap">
+                  <Button
+                    variant="close"
+                    onClick={() => setAccountToDelete(null)}
+                    className="font-bold text-xs"
+                  >
+                    إغلاق
+                  </Button>
+                  {deleteCheck.allowed ? (
+                    <Button
+                      variant="delete"
+                      onClick={() => ConfirmDelete(false)}
+                      className="font-black text-xs px-4"
+                    >
+                      تأكيد الحذف النهائي
+                    </Button>
+                  ) : (
+                    !deleteCheck.hasChildren &&
+                    accountToDelete.status !== "inactive" && (
+                      <Button
+                        onClick={() => {
+                          erpStore.updateAccountStatus(accountToDelete.code, "inactive");
+                          toast({
+                            title: "تم تعطيل الحساب",
+                            description: `تم تحويل حالة الحساب (${accountToDelete.code}) إلى معطل مع الحفاظ على كافة الحركات التاريخية.`,
+                          });
+                          setAccountToDelete(null);
+                        }}
+                        className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs px-4"
+                      >
+                        تعطيل الحساب بأمان
+                      </Button>
+                    )
+                  )}
+                </DialogFooter>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 

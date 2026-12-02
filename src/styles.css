@@ -6,7 +6,7 @@
 @theme inline {
   --font-sans: "Readex Pro", "Cairo", "IBM Plex Sans Arabic", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --font-cairo: "Cairo", "Readex Pro", "IBM Plex Sans Arabic", sans-serif;
+  --font-cairo: var(--font-sans);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -299,18 +299,21 @@ html[data-theme="luxury-gold"] {
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-x: clip;
   }
   body {
     background-color: var(--color-background);
     background-image: radial-gradient(
       ellipse 80% 50% at 50% -15%,
-      color-mix(in oklab, var(--primary) 7%, transparent),
+      rgba(var(--primary-rgb), 0.07),
       transparent 70%
     );
     background-attachment: fixed;
     color: var(--color-foreground);
     font-family: var(--font-sans);
     line-height: 1.6;
+    overflow-x: clip;
+    min-width: 0;
   }
 
   /* CRITICAL 4K ARABIC TYPOGRAPHY FIX:
@@ -436,11 +439,11 @@ html[data-theme="luxury-gold"] {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: color-mix(in oklab, var(--muted-foreground) 32%, transparent);
+    background: rgba(var(--muted-foreground-rgb), 0.32);
     border-radius: 9999px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in oklab, var(--muted-foreground) 55%, transparent);
+    background: rgba(var(--muted-foreground-rgb), 0.55);
   }
 }
 

@@ -6,6 +6,11 @@ import {
 import React, { useRef, useState, useEffect, useCallback } from "react";
 import { useToast } from "@/hooks/use-toast";
 import { erpStore } from "@/shared/services/erpStore";
+import {
+  getActiveUserPermissionsSync,
+  hasAnyRequestedPermission,
+  PERMISSIONS_UPDATED_EVENT,
+} from "@/shared/services/userAuthorization";
 import { tableOrdersStore } from "@/shared/services/tableOrdersStore";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -148,11 +153,25 @@ function SystemUpdatePage() {
   const devReportTool: "tables_report" | "release_status" | null =
     tabParam === "tables_report" || tabParam === "release_status" ? tabParam : null;
   const [viewMode, setViewMode] = useViewMode("developer-options", "grid");
+  const [activePerms, setActivePerms] = useState<Record<string, boolean>>(() =>
+    getActiveUserPermissionsSync(),
+  );
+
+  useEffect(() => {
+    const refreshPerms = () => setActivePerms(getActiveUserPermissionsSync());
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+    const unsub = erpStore.subscribe(refreshPerms);
+    return () => {
+      window.removeEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+      unsub();
+    };
+  }, []);
 
   const renderCards = (
     items: Array<{
       id: string;
       title: string;
+      permKey?: string;
       icon: any;
       colorClass: string;
       bgClass: string;
@@ -173,6 +192,7 @@ function SystemUpdatePage() {
         return (
           <Card
             key={item.id}
+            data-perm-key={item.permKey}
             onClick={item.onClick}
             className={`cursor-pointer transition-all hover:shadow-md border-2 group ${
               item.active
@@ -817,7 +837,7 @@ function SystemUpdatePage() {
   ];
 
   return (
-    <div className="space-y-6 pb-12 text-right font-cairo px-2 sm:px-4 md:px-6">
+    <div className="space-y-6 pb-12 text-right px-2 sm:px-4 md:px-6">
       {/* Page Content (Controlled by AppBreadcrumbBar: التعريفات / العمليات / التقارير) */}
       <Tabs value={currentTab} onValueChange={handleTabChange} className="w-full space-y-6">
         {/* Clean Section Header */}
@@ -860,43 +880,48 @@ function SystemUpdatePage() {
         {/* SECTION 1: OPERATIONS (العمليات: تحديث النظام والنسخ الاحتياطي) */}
         <TabsContent value="system" className="space-y-6 mt-4">
           {!devOpsTool &&
-            renderCards([
-              {
-                id: "github_sync",
-                title: "تحديث ومزامنة النظام و GitHub",
-                icon: Github,
-                colorClass: "text-purple-600",
-                bgClass: "bg-purple-500/10",
-                badge: `v${CURRENT_VERSION}`,
-                active: false,
-                onClick: () =>
-                  navigate({ to: "/admin/system-update", search: { tab: "github_sync" } as any }),
-              },
-              {
-                id: "backup_restore",
-                title: "النسخ الاحتياطي واستعادة وتصفير البيانات",
-                icon: Database,
-                colorClass: "text-blue-600",
-                bgClass: "bg-blue-500/10",
-                badge: "نسخ احتياطي",
-                active: false,
-                onClick: () =>
-                  navigate({
-                    to: "/admin/system-update",
-                    search: { tab: "backup_restore" } as any,
-                  }),
-              },
-              {
-                id: "developer_studio",
-                title: "استوديو المطور Pro",
-                icon: Sparkles,
-                colorClass: "text-indigo-600",
-                bgClass: "bg-indigo-500/10",
-                badge: "متقدم",
-                active: false,
-                onClick: () => navigate({ to: "/admin/studio" }),
-              },
-            ])}
+            renderCards(
+              [
+                {
+                  id: "github_sync",
+                  title: "تحديث ومزامنة النظام و GitHub",
+                  permKey: "page_system_github",
+                  icon: Github,
+                  colorClass: "text-purple-600",
+                  bgClass: "bg-purple-500/10",
+                  badge: `v${CURRENT_VERSION}`,
+                  active: false,
+                  onClick: () =>
+                    navigate({ to: "/admin/system-update", search: { tab: "github_sync" } as any }),
+                },
+                {
+                  id: "backup_restore",
+                  title: "النسخ الاحتياطي واستعادة وتصفير البيانات",
+                  permKey: "system_backup_update",
+                  icon: Database,
+                  colorClass: "text-blue-600",
+                  bgClass: "bg-blue-500/10",
+                  badge: "نسخ احتياطي",
+                  active: false,
+                  onClick: () =>
+                    navigate({
+                      to: "/admin/system-update",
+                      search: { tab: "backup_restore" } as any,
+                    }),
+                },
+                {
+                  id: "developer_studio",
+                  title: "استوديو المطور Pro",
+                  permKey: "developer_options",
+                  icon: Sparkles,
+                  colorClass: "text-indigo-600",
+                  bgClass: "bg-indigo-500/10",
+                  badge: "متقدم",
+                  active: false,
+                  onClick: () => navigate({ to: "/admin/studio" }),
+                },
+              ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+            )}
 
           {devOpsTool === "github_sync" && (
             <div className="space-y-6">
@@ -1408,36 +1433,40 @@ git push origin ${releaseTagName}`}
         {/* SECTION 2: DEFINITIONS (التعريفات: حزمة أكسس وإعدادات الربط السحابي) */}
         <TabsContent value="access" className="space-y-6 mt-4">
           {!devDefTool &&
-            renderCards([
-              {
-                id: "access_package",
-                title: "حزمة وجداول قاعدة بيانات أكسس (MS Access & SQL Schema)",
-                icon: FileSpreadsheet,
-                colorClass: "text-emerald-600",
-                bgClass: "bg-emerald-500/10",
-                badge: `${accessTablesList.length} جداول`,
-                active: false,
-                onClick: () =>
-                  navigate({
-                    to: "/admin/system-update",
-                    search: { tab: "access_package" } as any,
-                  }),
-              },
-              {
-                id: "github_vercel_config",
-                title: "إعدادات مستودع GitHub والربط السحابي (Vercel)",
-                icon: Globe,
-                colorClass: "text-sky-600",
-                bgClass: "bg-sky-500/10",
-                badge: "ربط سحابي",
-                active: false,
-                onClick: () =>
-                  navigate({
-                    to: "/admin/system-update",
-                    search: { tab: "github_vercel_config" } as any,
-                  }),
-              },
-            ])}
+            renderCards(
+              [
+                {
+                  id: "access_package",
+                  title: "حزمة وجداول قاعدة بيانات أكسس (MS Access & SQL Schema)",
+                  permKey: "page_system_access_db",
+                  icon: FileSpreadsheet,
+                  colorClass: "text-emerald-600",
+                  bgClass: "bg-emerald-500/10",
+                  badge: `${accessTablesList.length} جداول`,
+                  active: false,
+                  onClick: () =>
+                    navigate({
+                      to: "/admin/system-update",
+                      search: { tab: "access_package" } as any,
+                    }),
+                },
+                {
+                  id: "github_vercel_config",
+                  title: "إعدادات مستودع GitHub والربط السحابي (Vercel)",
+                  permKey: "page_system_github_config",
+                  icon: Globe,
+                  colorClass: "text-sky-600",
+                  bgClass: "bg-sky-500/10",
+                  badge: "ربط سحابي",
+                  active: false,
+                  onClick: () =>
+                    navigate({
+                      to: "/admin/system-update",
+                      search: { tab: "github_vercel_config" } as any,
+                    }),
+                },
+              ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+            )}
 
           {devDefTool === "access_package" && (
             <div className="space-y-6">
@@ -1754,46 +1783,51 @@ vercel --prod`}
         {/* SECTION 3: REPORTS (التقارير: حالة الجداول وسجل الإصدارات والمزامنة) */}
         <TabsContent value="reports" className="space-y-6 mt-4">
           {!devReportTool &&
-            renderCards([
-              {
-                id: "tables_report",
-                title: "تقرير إحصائيات جداول النظام والسجلات",
-                icon: Table,
-                colorClass: "text-emerald-600",
-                bgClass: "bg-emerald-500/10",
-                badge: `${accessTablesList.length} جداول`,
-                active: false,
-                onClick: () =>
-                  navigate({
-                    to: "/admin/system-update",
-                    search: { tab: "tables_report" } as any,
-                  }),
-              },
-              {
-                id: "release_status",
-                title: "تقرير حالة الإصدارات والربط السحابي",
-                icon: GitBranch,
-                colorClass: "text-purple-600",
-                bgClass: "bg-purple-500/10",
-                badge: `v${CURRENT_VERSION}`,
-                active: false,
-                onClick: () =>
-                  navigate({
-                    to: "/admin/system-update",
-                    search: { tab: "release_status" } as any,
-                  }),
-              },
-              {
-                id: "sql_schema_preview",
-                title: "معاينة مخطط SQL",
-                icon: FileCode,
-                colorClass: "text-blue-600",
-                bgClass: "bg-blue-500/10",
-                badge: "SQL",
-                active: false,
-                onClick: () => setShowSchemaDialog(true),
-              },
-            ])}
+            renderCards(
+              [
+                {
+                  id: "tables_report",
+                  title: "تقرير إحصائيات جداول النظام والسجلات",
+                  permKey: "page_system_tables_report",
+                  icon: Table,
+                  colorClass: "text-emerald-600",
+                  bgClass: "bg-emerald-500/10",
+                  badge: `${accessTablesList.length} جداول`,
+                  active: false,
+                  onClick: () =>
+                    navigate({
+                      to: "/admin/system-update",
+                      search: { tab: "tables_report" } as any,
+                    }),
+                },
+                {
+                  id: "release_status",
+                  title: "تقرير حالة الإصدارات والربط السحابي",
+                  permKey: "page_system_status",
+                  icon: GitBranch,
+                  colorClass: "text-purple-600",
+                  bgClass: "bg-purple-500/10",
+                  badge: `v${CURRENT_VERSION}`,
+                  active: false,
+                  onClick: () =>
+                    navigate({
+                      to: "/admin/system-update",
+                      search: { tab: "release_status" } as any,
+                    }),
+                },
+                {
+                  id: "sql_schema_preview",
+                  title: "معاينة مخطط SQL",
+                  permKey: "page_system_sql_preview",
+                  icon: FileCode,
+                  colorClass: "text-blue-600",
+                  bgClass: "bg-blue-500/10",
+                  badge: "SQL",
+                  active: false,
+                  onClick: () => setShowSchemaDialog(true),
+                },
+              ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+            )}
 
           {devReportTool === "tables_report" && (
             <Card className="border-border/80 rounded-2xl bg-card overflow-hidden">
@@ -1926,7 +1960,7 @@ vercel --prod`}
 
       {/* Confirmation Dialog 1: Download Access Package */}
       <AlertDialog open={showConfirmDownloadAccess} onOpenChange={setShowConfirmDownloadAccess}>
-        <AlertDialogContent className="font-cairo max-w-md">
+        <AlertDialogContent className="max-w-md">
           <AlertDialogHeader className="text-right">
             <AlertDialogTitle className="text-lg font-black text-foreground flex items-center gap-2">
               <FileSpreadsheet className="text-emerald-600 dark:text-emerald-400" size={22} />
@@ -1964,7 +1998,7 @@ vercel --prod`}
 
       {/* Confirmation Dialog 2: System Update */}
       <AlertDialog open={showConfirmSystemUpdate} onOpenChange={setShowConfirmSystemUpdate}>
-        <AlertDialogContent className="font-cairo max-w-md">
+        <AlertDialogContent className="max-w-md">
           <AlertDialogHeader className="text-right">
             <AlertDialogTitle className="text-lg font-black text-foreground flex items-center gap-2">
               <RefreshCw className="text-amber-600 dark:text-amber-400" size={22} />
@@ -2001,7 +2035,7 @@ vercel --prod`}
 
       {/* Confirmation Dialog 3: Danger Zone Wipe */}
       <AlertDialog open={showConfirmWipeSystem} onOpenChange={setShowConfirmWipeSystem}>
-        <AlertDialogContent className="font-cairo max-w-md">
+        <AlertDialogContent className="max-w-md">
           <AlertDialogHeader className="text-right">
             <AlertDialogTitle className="text-lg font-black text-red-600 flex items-center gap-2">
               <AlertTriangle size={22} />

@@ -60,25 +60,18 @@ import {
   normalizeUnit,
 } from "../../shared/services/aiImportUtils";
 
+import { exportSheetsToXlsx } from "../../shared/utils/financialReportDates";
+
 function exportRowsToExcelCsv(filename: string, headers: string[], rows: string[][]) {
-  const escapeCsvCell = (val: string) => {
-    const str = String(val ?? "").replace(/"/g, '""');
-    return `"${str}"`;
-  };
-  const csvContent =
-    "\uFEFF" +
-    [headers.map(escapeCsvCell).join(","), ...rows.map((r) => r.map(escapeCsvCell).join(","))].join(
-      "\r\n",
-    );
-  const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.setAttribute("download", filename.endsWith(".csv") ? filename : `${filename}.csv`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+  const mappedRows = rows.map((r) => {
+    const obj: Record<string, string | number> = {};
+    headers.forEach((h, idx) => {
+      obj[h] = r[idx] ?? "";
+    });
+    return obj;
+  });
+  const baseName = filename.replace(/\.csv$/i, "").replace(/\.xlsx$/i, "");
+  exportSheetsToXlsx(baseName, [{ name: "سجل السندات", rows: mappedRows }]);
 }
 
 function printProfessionalReport(opts: {
@@ -224,6 +217,8 @@ interface VouchersLedgerSectionProps {
   onNavigateToJournal?: (ref?: string) => void;
   mode?: "operations" | "reports" | "full";
   onOpenReports?: () => void;
+  initialDateFrom?: string;
+  initialDateTo?: string;
 }
 
 export function VouchersLedgerSection({
@@ -233,6 +228,8 @@ export function VouchersLedgerSection({
   onNavigateToJournal,
   mode = "full",
   onOpenReports,
+  initialDateFrom = "",
+  initialDateTo = "",
 }: VouchersLedgerSectionProps = {}) {
   const [viewMode, setViewMode] = useViewMode("vouchers_ledger", "list");
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
@@ -256,8 +253,16 @@ export function VouchersLedgerSection({
   );
   const [treasuryFilter, setTreasuryFilter] = useState<string>("all");
   const [currencyFilter, setCurrencyFilter] = useState<string>("all");
-  const [dateFrom, setDateFrom] = useState<string>("");
-  const [dateTo, setDateTo] = useState<string>("");
+  const [dateFrom, setDateFrom] = useState<string>(initialDateFrom);
+  const [dateTo, setDateTo] = useState<string>(initialDateTo);
+
+  useEffect(() => {
+    setDateFrom(initialDateFrom);
+  }, [initialDateFrom]);
+
+  useEffect(() => {
+    setDateTo(initialDateTo);
+  }, [initialDateTo]);
   const [showDeleted, setShowDeleted] = useState<boolean>(false);
 
   // Unified Document Modal State (Create & Edit)
@@ -1608,7 +1613,7 @@ export function VouchersLedgerSection({
   };
 
   return (
-    <div className="space-y-4 font-['Tajawal']" dir="rtl">
+    <div className="space-y-4" dir="rtl">
       {mode === "operations" ? null : (
         <>
           {/* REPORTS / FULL MODE: Vouchers Inspection & Register Header */}

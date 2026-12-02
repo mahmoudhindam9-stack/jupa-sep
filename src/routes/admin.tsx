@@ -57,8 +57,14 @@ import {
   PERMISSIONS_UPDATED_EVENT,
   getDefaultPermissionsForRole,
   hasAnyRequestedPermission,
+  hydratePagePermissions,
   isDepartmentPermitted,
 } from "@/shared/services/userAuthorization";
+// TEMP_ROLE_PREVIEW: Remove this import when disabling the temporary demo role switcher
+import {
+  clearTempRolePreview,
+  getTempRolePreviewPreset,
+} from "@/features/auth/services/tempRolePreview";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({ meta: [{ title: "لوحة الإدارة" }] }),
@@ -253,7 +259,7 @@ function localUsernameFromStorage(value: string): string {
     .toLowerCase();
 }
 
-export function AdminLayout({ children }: { children?: ReactNode }) {
+function AdminLayout({ children }: { children?: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const pathname = location.pathname;
@@ -267,6 +273,8 @@ export function AdminLayout({ children }: { children?: ReactNode }) {
   const [authChecking, setAuthChecking] = useState(true);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
+  // TEMP_ROLE_PREVIEW: Triggers re-evaluation of effectiveUser when switching preview role
+  const [tempPreviewTick, setTempPreviewTick] = useState(0);
 
   useEffect(() => {
     setIsMounted(true);
@@ -581,8 +589,15 @@ export function AdminLayout({ children }: { children?: ReactNode }) {
       }
     };
 
+    const handlePermissionsEvent = () => {
+      if (!mounted) return;
+      // TEMP_ROLE_PREVIEW: Force effectiveUser refresh when preview role or permissions update
+      setTempPreviewTick((t) => t + 1);
+      refreshCurrentPermissions();
+    };
+
     const unsubscribeStore = erpStore.subscribe(refreshCurrentPermissions);
-    window.addEventListener(PERMISSIONS_UPDATED_EVENT, refreshCurrentPermissions);
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, handlePermissionsEvent);
 
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
@@ -614,12 +629,14 @@ export function AdminLayout({ children }: { children?: ReactNode }) {
       mounted = false;
       clearTimeout(safetyTimer);
       unsubscribeStore();
-      window.removeEventListener(PERMISSIONS_UPDATED_EVENT, refreshCurrentPermissions);
+      window.removeEventListener(PERMISSIONS_UPDATED_EVENT, handlePermissionsEvent);
       authListener?.subscription?.unsubscribe();
     };
   }, [navigate]);
 
   const handleSignOut = async () => {
+    // TEMP_ROLE_PREVIEW: Clear temporary preview role on sign-out
+    clearTempRolePreview();
     localStorage.removeItem("restocash_auth_user");
     localStorage.removeItem("restocash_user_role");
     sessionStorage.removeItem("restocash_auth_user");
@@ -678,17 +695,29 @@ export function AdminLayout({ children }: { children?: ReactNode }) {
   const activeNavItem = nav.find(isNavItemActive);
   const isStudioRoute = pathname.startsWith("/admin/studio");
 
+  // TEMP_ROLE_PREVIEW: Apply temporary role perspective without touching real session
+  const tempPreset = tempPreviewTick >= 0 ? getTempRolePreviewPreset() : null;
+  const effectiveUser = tempPreset
+    ? {
+        ...user,
+        role: tempPreset.role,
+        full_name: tempPreset.labelAr,
+        permissions: hydratePagePermissions(tempPreset.rawPermissions),
+        permissionsManaged: true,
+      }
+    : user;
+
   return (
-    <div className="h-screen flex flex-col overflow-hidden bg-background text-foreground">
+    <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-background text-foreground w-full max-w-full">
       {/* GitHub Auto-Update Notification Banner */}
       <GitHubUpdateBanner />
 
-      {/* 1. Permanent Fixed Main Top Bar (Brand, Quick Departments, Language, Currency, Theme, User) */}
+      {/* 1. Permanent Fixed Main Top Bar (Brand, Quick Departments, Temp Role Switcher, Language, Currency, Theme, User) */}
       <AppMainNavbar
-        user={user}
+        user={effectiveUser}
         onSignOut={handleSignOut}
-        hasDepartmentPermission={(dept) => isDepartmentPermitted(permissionsForUser(user), dept)}
-        showSystemVersionLink={hasAnyPermission(user, [
+        hasDepartmentPermission={(dept) => isDepartmentPermitted(permissionsForUser(effectiveUser), dept)}
+        showSystemVersionLink={hasAnyPermission(effectiveUser, [
           "system_backup_update",
           "developer_options",
           "super_admin_full_access",
@@ -698,7 +727,7 @@ export function AdminLayout({ children }: { children?: ReactNode }) {
       {/* 2. Contextual Breadcrumb & 3-Subsection Navigation Bar */}
       {!isStudioRoute && (
         <AppBreadcrumbBar
-          hasDepartmentPermission={(dept) => isDepartmentPermitted(permissionsForUser(user), dept)}
+          hasDepartmentPermission={(dept) => isDepartmentPermitted(permissionsForUser(effectiveUser), dept)}
         />
       )}
 
@@ -707,14 +736,14 @@ export function AdminLayout({ children }: { children?: ReactNode }) {
         className={
           isStudioRoute
             ? "flex-1 w-full min-w-0 min-h-0 overflow-hidden flex flex-col"
-            : "flex-1 w-full min-w-0 overflow-y-auto"
+            : "flex-1 w-full min-w-0 lg:overflow-y-auto"
         }
       >
         <div
           className={
             isStudioRoute
               ? "flex-1 w-full h-full min-h-0 p-0 max-w-none flex flex-col"
-              : "px-4 sm:px-6 pb-8 pt-0 max-w-7xl mx-auto w-full"
+              : "px-3 sm:px-5 lg:px-6 pb-8 pt-0 max-w-7xl mx-auto w-full"
           }
         >
           {children || <Outlet />}

@@ -355,6 +355,7 @@ const DEPARTMENTS: DepartmentCardItem[] = [
       "hr_manage_payroll_loans",
       "users_roles",
       "system_manage_users",
+      "page_hr_permissions",
     ],
     colorScheme: {
       bgLight: "bg-rose-500/5",
@@ -375,7 +376,7 @@ const DEPARTMENTS: DepartmentCardItem[] = [
         permissionKeys: [
           "page_hr",
           "page_hr_employees",
-          "page_hr_users",
+          "page_hr_permissions",
           "hr",
           "users_roles",
           "system_manage_users",
@@ -403,6 +404,9 @@ const DEPARTMENTS: DepartmentCardItem[] = [
         icon: FileBarChart,
         permissionKeys: [
           "page_hr",
+          "page_hr_rep_payroll",
+          "page_hr_rep_attendance",
+          "page_hr_rep_loans",
           "hr",
           "hr_view_attendance",
           "hr_manage_payroll_loans",

@@ -1,6 +1,6 @@
 // @ts-nocheck
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PasswordInput } from "@/components/ui/password-input";
@@ -22,6 +22,7 @@ import {
   Users as UsersIcon,
   Save,
   Undo2,
+  RotateCcw,
   KeyRound,
   Copy,
   Mail,
@@ -56,6 +57,12 @@ import {
   getDefaultPermissionsForRole,
 } from "@/shared/services/userAuthorization";
 import {
+  PERMISSION_CATEGORIES,
+  PERMISSION_SECTION_META,
+  type PermissionCatalogCategory,
+  type PermissionSection,
+} from "@/shared/services/permissionsCatalog";
+import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -82,909 +89,7 @@ const roleLabels: Record<string, string> = {
   kitchen: "شيف / مطبخ وبار",
 };
 
-interface PermissionItem {
-  key: keyof UserPermission;
-  name: string;
-  desc: string;
-  kind?: "main" | "page" | "action";
-  isSuperAdminOnly?: boolean;
-}
-
-interface PermissionCategory {
-  id: string;
-  name: string;
-  shortTitle: string;
-  desc: string;
-  mainPageKey: keyof UserPermission;
-  headerGradient: string;
-  accentBadge: string;
-  permissions: PermissionItem[];
-}
-
-const PERMISSION_CATEGORIES: PermissionCategory[] = [
-  {
-    id: "dept_restaurant",
-    name: "1. مربع قسم: إدارة المطعم",
-    shortTitle: "إدارة المطعم",
-    desc: "نقطة البيع (POS)، الكابتن أوردر، شاشة المطبخ KDS، الطلبات، الديليفري، الطاولات، المنيو، السندات والورديات",
-    mainPageKey: "page_restaurant",
-    headerGradient: "from-orange-500/20 via-amber-500/10 to-transparent border-orange-500/30",
-    accentBadge: "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30",
-    permissions: [
-      {
-        key: "page_restaurant",
-        name: "الدخول إلى صفحة إدارة المطعم",
-        desc: "إظهار مربع قسم إدارة المطعم في الشاشة الرئيسية والسماح بالدخول إليه (عند عدم اختياره يختفي القسم بالكامل)",
-        kind: "main",
-      },
-      // Sub-section pages
-      {
-        key: "pos",
-        name: "الدخول إلى صفحة نقطة البيع (POS) الكاشير",
-        desc: "إظهار صفحة شاشة الكاشير السريعة وإصدار الفواتير الفورية",
-        kind: "page",
-      },
-      {
-        key: "captain",
-        name: "الدخول إلى صفحة الكابتن أوردر للطاولات",
-        desc: "إظهار صفحة خدمة الصالة وطلبات الطاولات وإرسالها للمطبخ",
-        kind: "page",
-      },
-      {
-        key: "kitchen",
-        name: "الدخول إلى صفحة المطبخ والفرن الذكية (KDS)",
-        desc: "إظهار صفحة تحضير الطلبات الحية وشاشة شيف المطبخ",
-        kind: "page",
-      },
-      {
-        key: "orders",
-        name: "الدخول إلى صفحة متابعة الطلبات والفواتير",
-        desc: "إظهار صفحة سجل جميع طلبات الصالة والتيك أواي والفواتير",
-        kind: "page",
-      },
-      {
-        key: "delivery",
-        name: "الدخول إلى صفحة طلبات التوصيل الخارجي (الديليفري)",
-        desc: "إظهار صفحة إدارة طلبات التوصيل الخارجي والسائقين",
-        kind: "page",
-      },
-      {
-        key: "page_restaurant_tables",
-        name: "الدخول إلى صفحة إدارة الطاولات والباركود QR",
-        desc: "إظهار صفحة تخطيط صالة المطعم وحالات الطاولات ورموز QR",
-        kind: "page",
-      },
-      {
-        key: "page_restaurant_menu",
-        name: "الدخول إلى صفحة قائمة الطعام والوجبات (المنيو)",
-        desc: "إظهار صفحة إدارة الأصناف والأسعار والأقسام والوصفات",
-        kind: "page",
-      },
-      {
-        key: "page_restaurant_inventory",
-        name: "الدخول إلى صفحة مستودع وخامات المطعم",
-        desc: "إظهار صفحة أرصدة المواد الغذائية والخامات وحركات الاستهلاك",
-        kind: "page",
-      },
-      {
-        key: "page_restaurant_vouchers",
-        name: "الدخول إلى صفحة سندات الصرف والقبض للمطعم",
-        desc: "إظهار صفحة تسجيل المصروفات اليومية والمقبوضات النقدية للمطعم",
-        kind: "page",
-      },
-      {
-        key: "page_restaurant_cashier_treasury",
-        name: "الدخول إلى صفحة الكاشير والخزينة",
-        desc: "إظهار صفحة متابعة عهدة الكاشير والرصيد النقدي وحركات الخزينة",
-        kind: "page",
-      },
-      {
-        key: "restaurant_open_shift",
-        name: "الدخول إلى صفحة ورديات كاشير المطعم وإغلاقها",
-        desc: "إظهار صفحة فتح وإغلاق وردية كاشير المطعم ومطابقة النقدية",
-        kind: "page",
-      },
-      // Operational actions
-      {
-        key: "pos_access",
-        name: "تسجيل فواتير الكاشير المباشرة وإتمام الدفع",
-        desc: "إتمام عمليات البيع وإصدار إيصالات الدفع",
-        kind: "action",
-      },
-      {
-        key: "pos_create_custom_order",
-        name: "إنشاء طلب مخصص / تعديل بنود فورية بالكاشير",
-        desc: "إضافة أصناف حرة أو تعديل أسعار الأصناف يدوياً بالطلب",
-        kind: "action",
-      },
-      {
-        key: "pos_apply_discounts",
-        name: "تطبيق الخصومات والكوبونات المالية",
-        desc: "منح خصم مالي أو نسبة مئوية على إجمالي الفاتورة",
-        kind: "action",
-      },
-      {
-        key: "pos_void_items",
-        name: "إلغاء وحذف عناصر من الفاتورة الحالية",
-        desc: "حذف بند تم اختياره من الفاتورة قبل إتمام الدفع",
-        kind: "action",
-      },
-      {
-        key: "restaurant_returns",
-        name: "إجراء المرتجعات واسترجاع الفواتير للمطعم",
-        desc: "استرجاع الفواتير المكتملة وعكس المبيعات والمنتجات",
-        kind: "action",
-      },
-      {
-        key: "orders_view",
-        name: "استعراض وتصفية سجل الطلبات والفواتير",
-        desc: "البحث في الفواتير المكتملة والمعلقة وتفاصيلها",
-        kind: "action",
-      },
-      {
-        key: "orders_create_custom",
-        name: "إنشاء طلب جديد / فاتورة مبيعات",
-        desc: "إمكانية إنشاء فواتير جديدة وطلبات مخصصة",
-        kind: "action",
-      },
-      {
-        key: "orders_cancel_modify",
-        name: "تعديل وإلغاء الطلبات بعد تسجيلها",
-        desc: "إمكانية إلغاء أو تعديل الطلبات والفواتير بعد تسجيلها",
-        kind: "action",
-      },
-      {
-        key: "orders_manage_carts",
-        name: "إدارة عربات وسلات الطلب المعلقة",
-        desc: "التحكم في عربات التسوق المعلقة للزبائن وحفظها",
-        kind: "action",
-      },
-      {
-        key: "orders_generate_qr",
-        name: "توليد وطباعة QR Code للطاولات",
-        desc: "توليد باركود ورموز QR للطاولات والمنيو الرقمي",
-        kind: "action",
-      },
-      {
-        key: "captain_access",
-        name: "فتح طلبات جديدة للطاولات",
-        desc: "حجز الطاولة وإضافة طلب جديد للزبائن",
-        kind: "action",
-      },
-      {
-        key: "captain_create_order",
-        name: "تأكيد وإرسال طلب الصالة للمطبخ",
-        desc: "إرسال بنود الطلب مباشرة إلى شاشة المطبخ والبار",
-        kind: "action",
-      },
-      {
-        key: "captain_transfer_tables",
-        name: "نقل وتبديل الطاولات ودمج الحسابات",
-        desc: "نقل الزبائن من طاولة لأخرى أو دمج طاولتين",
-        kind: "action",
-      },
-      {
-        key: "captain_modify_items",
-        name: "تعديل الأصناف والكميات بالكابتن أوردر",
-        desc: "تعديل خيارات الطهي والكميات والملاحظات الخاصة للطلب",
-        kind: "action",
-      },
-      {
-        key: "kitchen_view",
-        name: "متابعة تذاكر وزمن التحضير في المطبخ",
-        desc: "مشاهدة تذاكر الطهي الحية ومؤقت التحضير لكل وجبة",
-        kind: "action",
-      },
-      {
-        key: "kitchen_change_status",
-        name: "تغيير وتحديث حالة إعداد الطلبات بالمطبخ",
-        desc: "تحويل حالة الطلب إلى (جاري التجهيز / جاهز للتسليم)",
-        kind: "action",
-      },
-      {
-        key: "kitchen_modify_order",
-        name: "تعديل تفاصيل الطلب في المطبخ",
-        desc: "تعديل مكونات خاصة أو استبعاد صنف غير متوفر بالمطبخ",
-        kind: "action",
-      },
-      {
-        key: "delivery_view",
-        name: "استعراض طلبات الديليفري وعناوين الزبائن",
-        desc: "مشاهدة بيانات الزبائن وعناوين وأوقات التوصيل",
-        kind: "action",
-      },
-      {
-        key: "delivery_update_status",
-        name: "تعيين السائق وتحديث حالة التوصيل",
-        desc: "إسناد الطلب لكابتن التوصيل وتأكيد تحصيل المبالغ",
-        kind: "action",
-      },
-      {
-        key: "production",
-        name: "إدارة الوصفات والتصنيع للمطعم",
-        desc: "إدارة بطاقات الوصفات وأوامر التشغيل",
-        kind: "action",
-      },
-      {
-        key: "production_view",
-        name: "استعراض بطاقات الوصفات (Recipes) والتكاليف",
-        desc: "مشاهدة نسب المكونات وتكلفة إنتاج كل طبق",
-        kind: "action",
-      },
-      {
-        key: "production_execute",
-        name: "تشغيل وتأكيد أوامر التصنيع والخلطات",
-        desc: "خصم الخامات المجمعة وإضافة المنتج التام للمخزن",
-        kind: "action",
-      },
-    ],
-  },
-  {
-    id: "dept_mall",
-    name: "2. مربع قسم: إدارة المول",
-    shortTitle: "إدارة المول",
-    desc: "دليل المحلات والمستأجرين، العقود، متابعة الإيجارات، مصروفات المول، السندات والتقارير",
-    mainPageKey: "page_mall",
-    headerGradient: "from-violet-500/20 via-purple-500/10 to-transparent border-violet-500/30",
-    accentBadge: "bg-violet-500/15 text-violet-700 dark:text-violet-300 border-violet-500/30",
-    permissions: [
-      {
-        key: "page_mall",
-        name: "الدخول إلى صفحة إدارة المول",
-        desc: "إظهار مربع قسم إدارة المول في الشاشة الرئيسية والسماح بالدخول إليه",
-        kind: "main",
-      },
-      {
-        key: "page_mall_shops",
-        name: "الدخول إلى صفحة دليل المحلات والمستأجرين والعقود",
-        desc: "إظهار صفحة الوحدات التجارية وبيانات المستأجرين وحالة الإشغال",
-        kind: "page",
-      },
-      {
-        key: "page_mall_payments",
-        name: "الدخول إلى صفحة متابعة الإيجارات والدفعات الشهرية",
-        desc: "إظهار صفحة جدول تحصيل الإيجارات والأقساط والمتأخرات",
-        kind: "page",
-      },
-      {
-        key: "page_mall_expenses",
-        name: "الدخول إلى صفحة مصروفات وتشغيل وصيانة المول",
-        desc: "إظهار صفحة فواتير الكهرباء والمياه والنظافة والأمن والصيانة",
-        kind: "page",
-      },
-      {
-        key: "page_mall_vouchers",
-        name: "الدخول إلى صفحة سندات الصرف والقبض للمول",
-        desc: "إظهار صفحة إصدار واعتماد سندات تحصيل الإيجارات ومصروفات المول",
-        kind: "page",
-      },
-      {
-        key: "page_mall_reports",
-        name: "الدخول إلى صفحة التقارير المالية ونسب الإشغال للمول",
-        desc: "إظهار صفحة تقارير صافي عوائد المول والتحليلات المالية",
-        kind: "page",
-      },
-      {
-        key: "mall_manage_shops",
-        name: "إضافة وتعديل المحلات وعقود الإيجار وتحصيل الدفعات",
-        desc: "صلاحية تنفيذ عمليات الإضافة والتعديل والتحصيل داخل صفحات المول",
-        kind: "action",
-      },
-    ],
-  },
-  {
-    id: "dept_park",
-    name: "3. مربع قسم: إدارة الحديقة",
-    shortTitle: "إدارة الحديقة",
-    desc: "نقطة بيع التذاكر والألعاب، ورديات الحديقة، الخزائن الـ 8، سجل التذاكر، العملاء، الأسعار، السندات والتقارير",
-    mainPageKey: "page_park",
-    headerGradient: "from-emerald-500/20 via-teal-500/10 to-transparent border-emerald-500/30",
-    accentBadge: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30",
-    permissions: [
-      {
-        key: "page_park",
-        name: "الدخول إلى صفحة إدارة الحديقة",
-        desc: "إظهار مربع قسم إدارة الحديقة في الشاشة الرئيسية والسماح بالدخول إليه",
-        kind: "main",
-      },
-      {
-        key: "page_park_pos",
-        name: "الدخول إلى صفحة نقطة بيع تذاكر الدخول والألعاب (POS)",
-        desc: "إظهار صفحة إصدار تذاكر البوابات والألعاب الترفيهية الفورية",
-        kind: "page",
-      },
-      {
-        key: "page_park_shifts",
-        name: "الدخول إلى صفحة ورديات كاشير الحديقة والتشغيل",
-        desc: "إظهار صفحة متابعة الورديات المفتوحة وإغلاقها ومطابقة النقدية",
-        kind: "page",
-      },
-      {
-        key: "page_park_treasury",
-        name: "الدخول إلى صفحة الخزائن التشغيلية الثمانية (8)",
-        desc: "إظهار صفحة أرصدة وحركات خزائن الألعاب والبوابات الثمانية",
-        kind: "page",
-      },
-      {
-        key: "page_park_tickets_log",
-        name: "الدخول إلى صفحة سجل التذاكر واسترجاعها",
-        desc: "إظهار صفحة البحث في التذاكر المصدرة وإلغاء أو استرجاع التذاكر",
-        kind: "page",
-      },
-      {
-        key: "page_park_customers",
-        name: "الدخول إلى صفحة إدارة العملاء واشتراكات الزوار",
-        desc: "إظهار صفحة سجل زوار الحديقة والعضويات والباقات العائلية",
-        kind: "page",
-      },
-      {
-        key: "page_park_prices",
-        name: "الدخول إلى صفحة أسعار التذاكر وفئات الألعاب",
-        desc: "إظهار صفحة ضبط أسعار تذاكر البوابات والألعاب والعروض",
-        kind: "page",
-      },
-      {
-        key: "page_park_vouchers",
-        name: "الدخول إلى صفحة سندات الصرف والقبض للحديقة",
-        desc: "إظهار صفحة سندات مصروفات التشغيل والصيانة وإيرادات الحديقة",
-        kind: "page",
-      },
-      {
-        key: "park_reports",
-        name: "الدخول إلى صفحة تقارير إيرادات الحديقة والورديات",
-        desc: "إظهار صفحة إحصائيات التذاكر المباعة وتقارير الإغلاق للحديقة",
-        kind: "page",
-      },
-      // Operational actions
-      {
-        key: "manage_park_shifts",
-        name: "إدارة وتعديل الورديات المفتوحة بالحديقة",
-        desc: "صلاحية استعراض الورديات المعلقة للحديقة وتعديلها أو دخولها كمدير",
-        kind: "action",
-      },
-      {
-        key: "park_open_shift",
-        name: "فتح وردية جديدة لتذاكر الحديقة",
-        desc: "إطلاق وردية كاشير تذاكر الدخول والألعاب واستلام العهدة النقدية",
-        kind: "action",
-      },
-      {
-        key: "delete_park_shifts",
-        name: "حذف وإلغاء ورديات الحديقة المعلقة",
-        desc: "صلاحية الحذف النهائي لأي وردية معلقة في النظام",
-        kind: "action",
-      },
-      {
-        key: "park_returns",
-        name: "إجراء مرتجعات واسترداد تذاكر الحديقة",
-        desc: "استرجاع قيمة التذاكر الملغاة للزوار وتسجيل حركة الاسترداد المالي",
-        kind: "action",
-      },
-      {
-        key: "mall_garden_finance",
-        name: "تسجيل واعتماد الحركات المالية للحديقة والمول",
-        desc: "إثبات تذاكر وإيرادات الألعاب ومصروفات التشغيل",
-        kind: "action",
-      },
-    ],
-  },
-  {
-    id: "dept_finance",
-    name: "4. مربع قسم: الإدارة المالية",
-    shortTitle: "الإدارة المالية",
-    desc: "المركز المالي، دفتر الأستاذ، قيود اليومية، السندات، شجرة الحسابات، الخزائن، ميزان المراجعة والقوائم المالية",
-    mainPageKey: "page_finance",
-    headerGradient: "from-blue-500/20 via-indigo-500/10 to-transparent border-blue-500/30",
-    accentBadge: "bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30",
-    permissions: [
-      {
-        key: "page_finance",
-        name: "الدخول إلى صفحة الإدارة المالية",
-        desc: "إظهار مربع قسم الإدارة المالية في الشاشة الرئيسية والسماح بالدخول إليه",
-        kind: "main",
-      },
-      {
-        key: "page_finance_position",
-        name: "الدخول إلى صفحة المركز المالي الشامل والميزانية",
-        desc: "إظهار صفحة ملخص الأصول والخصوم والسيولة النقدية وصافي الأرباح",
-        kind: "page",
-      },
-      {
-        key: "page_finance_ledger",
-        name: "الدخول إلى صفحة كشف حساب الأستاذ العام",
-        desc: "إظهار صفحة كشف حساب تفصيلي لأي حساب مع الرصيد التراكمي",
-        kind: "page",
-      },
-      {
-        key: "page_finance_journal",
-        name: "الدخول إلى صفحة دفتر اليومية العامة والقيود المزدوجة",
-        desc: "إظهار صفحة استعراض وإدخال القيود المحاسبية المزدوجة",
-        kind: "page",
-      },
-      {
-        key: "page_finance_vouchers",
-        name: "الدخول إلى صفحة سندات الصرف والقبض المرحّلة",
-        desc: "إظهار صفحة إدارة السندات المالية واعتمادها وطباعتها",
-        kind: "page",
-      },
-      {
-        key: "page_finance_accounts",
-        name: "الدخول إلى صفحة دليل وشجرة الحسابات",
-        desc: "إظهار صفحة هيكلة شجرة الحسابات (الأصول، الالتزامات، الإيرادات، المصروفات)",
-        kind: "page",
-      },
-      {
-        key: "page_finance_treasury",
-        name: "الدخول إلى صفحة إدارة الخزائن والحسابات البنكية",
-        desc: "إظهار صفحة مراقبة أرصدة الخزائن والبنوك والتحويلات",
-        kind: "page",
-      },
-      {
-        key: "page_finance_reports",
-        name: "الدخول إلى صفحة التقارير المالية والميزانية العمومية",
-        desc: "إظهار صفحة التقارير المالية التحليلية ومراكز التكلفة",
-        kind: "page",
-      },
-      {
-        key: "page_finance_trial",
-        name: "الدخول إلى صفحة ميزان المراجعة المحاسبي",
-        desc: "إظهار صفحة مطابقة أرصدة ومجاميع الحسابات المدينة والدائنة",
-        kind: "page",
-      },
-      {
-        key: "page_finance_statements",
-        name: "الدخول إلى صفحة القوائم المالية الختامية",
-        desc: "إظهار صفحة قائمة الدخل والميزانية العمومية والتدفقات النقدية",
-        kind: "page",
-      },
-      {
-        key: "page_finance_receipts",
-        name: "الدخول إلى صفحة تصميم وإدارة الإيصالات والسندات",
-        desc: "إظهار صفحة تخصيص قوالب طباعة الفواتير وسندات القبض والصرف",
-        kind: "page",
-      },
-      // Operational actions
-      {
-        key: "accounting",
-        name: "تفعيل الصلاحيات المحاسبية العامة",
-        desc: "التعامل مع الحسابات والقيود داخل الإدارة المالية",
-        kind: "action",
-      },
-      {
-        key: "accounting_view",
-        name: "استعراض أرصدة الحسابات والتفاصيل المالية",
-        desc: "الاطلاع على كشوف الحسابات وموازين المراجعة",
-        kind: "action",
-      },
-      {
-        key: "acc_create_account",
-        name: "إضافة حسابات جديدة في شجرة الحسابات وتحديد مستوياتها",
-        desc: "فتح حسابات جديدة (رئيسية، عامة، فرعية، تحليلية المستوى 1-4) وربطها بالحساب الأب",
-        kind: "action",
-      },
-      {
-        key: "acc_edit_account",
-        name: "تعديل بيانات ومستويات وأكواد الحسابات في الدليل المحاسبي",
-        desc: "تعديل اسم أو كود أو مستوى أو عملة أو ربط الحساب في شجرة الحسابات",
-        kind: "action",
-      },
-      {
-        key: "acc_delete_account",
-        name: "حذف أو تعطيل الحسابات من شجرة الحسابات",
-        desc: "حذف الحسابات غير المستخدمة أو تعطيل الحسابات في الدليل المحاسبي",
-        kind: "action",
-      },
-      {
-        key: "accounting_post_journal",
-        name: "إنشاء وترحيل قيود اليومية المزدوجة اليدوية",
-        desc: "إدخال القيود المزدوجة وترحيلها لدفتر اليومية",
-        kind: "action",
-      },
-      {
-        key: "accounting_lock_period",
-        name: "قفل وفك قفل الفترات والسنة المالية",
-        desc: "حماية القيود من التعديل وإغلاق السنة المالية",
-        kind: "action",
-      },
-      {
-        key: "treasury",
-        name: "إدارة عمليات الخزائن والبنوك",
-        desc: "التحكم في الخزائن النقدية والحسابات البنكية",
-        kind: "action",
-      },
-      {
-        key: "treasury_view",
-        name: "استعراض الأرصدة وحركات الخزائن والبنوك",
-        desc: "متابعة السيولة النقدية والرصيد الفعلي لكل عملة",
-        kind: "action",
-      },
-      {
-        key: "treasury_open_close",
-        name: "فتح وإغلاق الفترات اليومية للخزينة",
-        desc: "إتمام عمليات الإغلاق اليومي واستلام وتسليم العهد",
-        kind: "action",
-      },
-      {
-        key: "treasury_transfer_reconcile",
-        name: "إجراء التسويات والتحويلات اليدوية بين الخزائن",
-        desc: "تحويل أموال بين الخزائن أو تسجيل تسوية عجز/فائض",
-        kind: "action",
-      },
-      {
-        key: "journal_approval",
-        name: "اعتماد وترحيل قيود اليومية",
-        desc: "الموافقة على القيود التلقائية واليدوية وترحيلها النهائي",
-        kind: "action",
-      },
-      {
-        key: "expense_approval",
-        name: "اعتماد سندات الصرف والمصروفات",
-        desc: "مراجعة ودراسة مستندات الصرف واعتماد المصروفات",
-        kind: "action",
-      },
-      {
-        key: "revenue_approval",
-        name: "اعتماد سندات القبض والإيرادات",
-        desc: "اعتماد استلام الإيرادات المتنوعة",
-        kind: "action",
-      },
-      {
-        key: "cost_centers",
-        name: "إدارة مراكز التكلفة وتحليل الربحية",
-        desc: "توزيع السندات وتحليل ربحية القطاعات",
-        kind: "action",
-      },
-      {
-        key: "reports",
-        name: "تصدير وطباعة التقارير المالية",
-        desc: "طباعة وتصدير التقارير والتحليلات الإحصائية",
-        kind: "action",
-      },
-      {
-        key: "reports_view_sales",
-        name: "استعراض تقارير المبيعات والأرباح والتشغيل",
-        desc: "متابعة المبيعات اليومية والشهرية",
-        kind: "action",
-      },
-      {
-        key: "reports_view_financials",
-        name: "استعراض القوائم المالية والميزانية وقائمة الدخل",
-        desc: "الاطلاع على المركز المالي وقائمة الأرباح والخسائر",
-        kind: "action",
-      },
-    ],
-  },
-  {
-    id: "dept_hr",
-    name: "5. مربع قسم: الموارد البشرية والمستخدمين",
-    shortTitle: "الموارد البشرية والمستخدمين",
-    desc: "سجل الموظفين، الحضور والانصراف، مسيرات الرواتب الشهرية، السلف والقروض، وإدارة مستخدمي النظام والصلاحيات",
-    mainPageKey: "page_hr",
-    headerGradient: "from-pink-500/20 via-rose-500/10 to-transparent border-pink-500/30",
-    accentBadge: "bg-pink-500/15 text-pink-700 dark:text-pink-300 border-pink-500/30",
-    permissions: [
-      {
-        key: "page_hr",
-        name: "الدخول إلى صفحة الموارد البشرية والمستخدمين",
-        desc: "إظهار مربع قسم الموارد البشرية والمستخدمين في الشاشة الرئيسية والسماح بالدخول إليه",
-        kind: "main",
-      },
-      {
-        key: "page_hr_employees",
-        name: "الدخول إلى صفحة سجل وبيانات الموظفين",
-        desc: "إظهار صفحة دليل الكادر الوظيفي والأرقام الوظيفية والرواتب الأساسية",
-        kind: "page",
-      },
-      {
-        key: "page_hr_attendance",
-        name: "الدخول إلى صفحة تسجيل الحضور والانصراف",
-        desc: "إظهار صفحة متابعة دوام الموظفين اليومي والغياب والإجازات",
-        kind: "page",
-      },
-      {
-        key: "page_hr_payroll",
-        name: "الدخول إلى صفحة مسيرات الرواتب الشهرية والبدلات",
-        desc: "إظهار صفحة إعداد وصرف الرواتب والمكافآت والخصومات وتوليد قيود المرتبات",
-        kind: "page",
-      },
-      {
-        key: "page_hr_loans",
-        name: "الدخول إلى صفحة السلف والخصومات والقروض المالية",
-        desc: "إظهار صفحة إدارة سلف العاملين وجدولة الأقساط الشهرية",
-        kind: "page",
-      },
-      {
-        key: "users_roles",
-        name: "الدخول إلى صفحة إدارة مستخدمي النظام والصلاحيات",
-        desc: "إظهار صفحة حسابات الدخول وتعيين الأدوار وتخصيص الصلاحيات",
-        kind: "page",
-      },
-      // Operational actions
-      {
-        key: "hr",
-        name: "إضافة وتعديل بيانات الموظفين والملفات الوظيفية",
-        desc: "صلاحية إضافة موظفين جدد وتحديث بياناتهم الوظيفية",
-        kind: "action",
-      },
-      {
-        key: "hr_view_attendance",
-        name: "تسجيل وتعديل حركات الحضور والانصراف",
-        desc: "إثبات الحضور والانصراف والغياب اليومي للموظفين",
-        kind: "action",
-      },
-      {
-        key: "hr_manage_payroll_loans",
-        name: "اعتماد وصرف الرواتب والسلف وإرسال كشوف المرتبات",
-        desc: "إصدار مسيرات الرواتب الشهرية وتوليد قيود الصرف وإرسال كشوف المرتبات",
-        kind: "action",
-      },
-      {
-        key: "system_manage_users",
-        name: "إنشاء وتعديل حسابات المستخدمين وتخصيص جدول الصلاحيات",
-        desc: "إنشاء المستخدمين الجدد وتعديل كلمات المرور والصلاحيات",
-        kind: "action",
-      },
-      {
-        key: "messenger_broadcast",
-        name: "إرسال رسائل جماعية أو تحديد مستخدمين معينين (ماسنجر الزملاء)",
-        desc: "صلاحية إرسال تعميم جماعي لجميع الموظفين أو اختيار موظفين محددين",
-        kind: "action",
-      },
-    ],
-  },
-  {
-    id: "dept_inventory",
-    name: "6. مربع قسم: إدارة المخزون والمستودعات",
-    shortTitle: "المخزون والمستودعات",
-    desc: "المخازن والفروع، أصناف المخزون، التحويلات الداخلية، المشتريات، الموردين، حركات المخزن، الصلاحية، الهالك والتقارير",
-    mainPageKey: "page_inventory",
-    headerGradient: "from-cyan-500/20 via-sky-500/10 to-transparent border-cyan-500/30",
-    accentBadge: "bg-cyan-500/15 text-cyan-700 dark:text-cyan-300 border-cyan-500/30",
-    permissions: [
-      {
-        key: "page_inventory",
-        name: "الدخول إلى صفحة إدارة المخزون والمستودعات",
-        desc: "إظهار مربع قسم إدارة المخزون والمستودعات في الشاشة الرئيسية والسماح بالدخول إليه",
-        kind: "main",
-      },
-      {
-        key: "page_inventory_warehouses",
-        name: "الدخول إلى صفحة إدارة المخازن والفروع",
-        desc: "إظهار صفحة استعراض المستودعات الرئيسية والفرعية وقيمتها",
-        kind: "page",
-      },
-      {
-        key: "page_inventory_items",
-        name: "الدخول إلى صفحة أصناف المخزون وجرد المستودع والباركود",
-        desc: "إظهار صفحة دليل الأصناف والكميات الحالية وتنبيهات النواقص",
-        kind: "page",
-      },
-      {
-        key: "page_inventory_transfers",
-        name: "الدخول إلى صفحة التحويلات الداخلية بين المستودعات",
-        desc: "إظهار صفحة نقل البضائع والخامات من المستودع العام للمطابخ",
-        kind: "page",
-      },
-      {
-        key: "page_inventory_purchases",
-        name: "الدخول إلى صفحة فواتير المشتريات وسندات الاستلام",
-        desc: "إظهار صفحة تسجيل فواتير الشراء وتوريد البضائع للمخازن",
-        kind: "page",
-      },
-      {
-        key: "page_inventory_suppliers",
-        name: "الدخول إلى صفحة إدارة الموردين والشركات",
-        desc: "إظهار صفحة بيانات الموردين وكشوف حساباتهم ومستحقاتهم",
-        kind: "page",
-      },
-      {
-        key: "page_inventory_transactions",
-        name: "الدخول إلى صفحة سجل حركات المخزن والتسويات",
-        desc: "إظهار صفحة تتبع كافة حركات الوارد والمنصرف والتسويات الجردية",
-        kind: "page",
-      },
-      {
-        key: "page_inventory_expiry",
-        name: "الدخول إلى صفحة صلاحية وتتبع الدفعات",
-        desc: "إظهار صفحة مراقبة تواريخ انتهاء الصلاحية والتنبيه المبكر",
-        kind: "page",
-      },
-      {
-        key: "page_inventory_waste",
-        name: "الدخول إلى صفحة تسويات الهالك والتوالف",
-        desc: "إظهار صفحة إثبات الأصناف التالفة والمنتهية ومعالجتها محاسبياً",
-        kind: "page",
-      },
-      {
-        key: "page_inventory_reports",
-        name: "الدخول إلى صفحة تقارير وتحليلات المخزون",
-        desc: "إظهار صفحة تقارير تقييم المخزون ومعدلات الدوران والركود",
-        kind: "page",
-      },
-      {
-        key: "page_inventory_settings",
-        name: "الدخول إلى صفحة إعدادات المخزن",
-        desc: "إظهار صفحة وحدات القياس والفئات المخزنية وسياسات التسعير",
-        kind: "page",
-      },
-      // Operational actions
-      {
-        key: "inventory",
-        name: "إضافة وتعديل أصناف وبطاقات المخزون",
-        desc: "تعريف أصناف جديدة وتحديث حدود الطلب والأسعار",
-        kind: "action",
-      },
-      {
-        key: "inventory_view",
-        name: "استعراض كروت الأصناف والأرصدة الحالية",
-        desc: "الاطلاع على مستويات المخزون وحد إعادة الطلب",
-        kind: "action",
-      },
-      {
-        key: "inventory_adjust_transfer",
-        name: "تسجيل التحويلات المخزنية وتسوية الفوارق",
-        desc: "تحويل الخامات بين المخزن الرئيسي والمطبخ/الفرع",
-        kind: "action",
-      },
-      {
-        key: "inventory_waste_dispose",
-        name: "تسجيل واعتماد توالف وهوالك المخزن",
-        desc: "إثبات الهدر وإتلاف الخامات المنتهية الصلاحية محاسبياً",
-        kind: "action",
-      },
-      {
-        key: "purchasing",
-        name: "إدارة عمليات المشتريات والتوريد",
-        desc: "التحكم في الموردين وفواتير الشراء الواردة",
-        kind: "action",
-      },
-      {
-        key: "purchasing_view",
-        name: "استعراض فواتير وحسابات الموردين",
-        desc: "مشاهدة كشوف حسابات الموردين والمستحقات",
-        kind: "action",
-      },
-      {
-        key: "purchasing_add_invoice",
-        name: "إضافة واعتماد فواتير شراء جديدة",
-        desc: "إدخال فواتير مشتريات وتحديث تكاليف وأرصدة المخزون",
-        kind: "action",
-      },
-      {
-        key: "purchasing_returns",
-        name: "تسجيل المرتجعات والتسويات للموردين",
-        desc: "إثبات مرتجع مشتريات وخصم قيمتها من رصيد المورد",
-        kind: "action",
-      },
-      {
-        key: "inv_manage_suppliers",
-        name: "إضافة وتعديل وحذف الموردين وتوليد حساباتهم الشجرية تلقائياً",
-        desc: "إنشاء بطاقات موردين جديدة وتوليد رقم حساب تلقائي (24010xxx) في شجرة الحسابات",
-        kind: "action",
-      },
-      {
-        key: "inv_manage_waste",
-        name: "تسجيل وإدارة التوالف والهالك المخزني واعتماد قيود الإعدام",
-        desc: "خصم الأصناف التالفة والمنتهية الصلاحية وترحيل قيد الهالك المحاسبي تلقائياً",
-        kind: "action",
-      },
-      {
-        key: "inv_print_smart_count",
-        name: "طباعة قوائم وتقارير الجرد الذكي (العادي والأعمى) بمربعات الفحص ☐",
-        desc: "طباعة كشوف الجرد الفعلي للمخازن المزودة بمربعات علامة الفحص وخانات العد الفعلي",
-        kind: "action",
-      },
-    ],
-  },
-  {
-    id: "dept_shift_audit",
-    name: "7. مربع قسم: تدقيق الورديات وسجل العمليات",
-    shortTitle: "تدقيق الورديات وسجل العمليات",
-    desc: "مراجعة ومطابقة إغلاقات ورديات الكاشير في المطعم والحديقة وسجل الرقابة الأمنية وتتبع جميع العمليات بالنظام",
-    mainPageKey: "page_shift_audit",
-    headerGradient: "from-teal-500/20 via-emerald-500/10 to-transparent border-teal-500/30",
-    accentBadge: "bg-teal-500/15 text-teal-700 dark:text-teal-300 border-teal-500/30",
-    permissions: [
-      {
-        key: "page_shift_audit",
-        name: "الدخول إلى قسم تدقيق الورديات وسجل العمليات",
-        desc: "إظهار مربع قسم تدقيق الورديات وسجل العمليات في الشاشة الرئيسية والسماح بالدخول إليه",
-        kind: "main",
-      },
-      {
-        key: "page_shift_audit_matching",
-        name: "الدخول إلى صفحة عرض ومطابقة الورديات المسجلة",
-        desc: "إظهار صفحة مقارنة المبيعات المسجلة بالنقدية الفعلية المسلّمة",
-        kind: "page",
-      },
-      {
-        key: "page_shift_audit_variance",
-        name: "الدخول إلى صفحة فحص العجز والزيادة النقدية",
-        desc: "إظهار صفحة كشف فروقات الصندوق واعتماد تسوية الورديات",
-        kind: "page",
-      },
-      {
-        key: "page_audit_logs",
-        name: "الدخول إلى تبويب سجل العمليات والرقابة المباشر",
-        desc: "السماح باستعراض سجل العمليات والأحداث الرقابية داخل قسم تدقيق الورديات وسجل العمليات",
-        kind: "page",
-      },
-      {
-        key: "system_audit_logs",
-        name: "تصفية وتصدير سجلات الرقابة الأمنية",
-        desc: "إظهار أدوات البحث والتصفية في سجلات الأمان حسب المستخدم أو نوع العملية وتصديرها",
-        kind: "page",
-      },
-      {
-        key: "audit_logs",
-        name: "استعراض تفاصيل العمليات قبل وبعد التعديل",
-        desc: "الاطلاع على القيم السابقة والجديدة في سجل المراقبة الأمني",
-        kind: "action",
-      },
-    ],
-  },
-  {
-    id: "dept_developer",
-    name: "8. مربع قسم: خيارات المطور والنسخ الاحتياطي",
-    shortTitle: "خيارات المطور والنسخ الاحتياطي",
-    desc: "استوديو المطور Pro، النسخ الاحتياطي واستعادة البيانات، تحديثات GitHub، قاعدة بيانات أكسس، وإعدادات الفروع",
-    mainPageKey: "page_developer",
-    headerGradient: "from-red-500/20 via-rose-500/10 to-transparent border-red-500/30",
-    accentBadge: "bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/30",
-    permissions: [
-      {
-        key: "page_developer",
-        name: "الدخول إلى صفحة خيارات المطور والنسخ الاحتياطي",
-        desc: "إظهار مربع قسم خيارات المطور والنسخ الاحتياطي في الشاشة الرئيسية والسماح بالدخول إليه",
-        kind: "main",
-      },
-      {
-        key: "developer_options",
-        name: "الدخول إلى صفحة استوديو المطور Pro (المحرر البصري)",
-        desc: "إظهار صفحة تعديل نصوص وألوان وأحجام عناصر الواجهة بصرياً",
-        kind: "page",
-        isSuperAdminOnly: true,
-      },
-      {
-        key: "system_backup_update",
-        name: "الدخول إلى صفحة النسخ الاحتياطي واستعادة البيانات",
-        desc: "إظهار صفحة تصدير واستيراد نسخة كاملة من بيانات النظام",
-        kind: "page",
-      },
-      {
-        key: "page_system_github",
-        name: "الدخول إلى صفحة تحديثات النظام ومزامنة GitHub",
-        desc: "إظهار صفحة فحص التحديثات البرمجية وسجل الإصدارات",
-        kind: "page",
-      },
-      {
-        key: "page_system_access_db",
-        name: "الدخول إلى صفحة حزمة قاعدة بيانات أكسس (MS Access)",
-        desc: "إظهار صفحة تحميل وتصدير جداول النظام بصيغة متوافقة مع أكسس",
-        kind: "page",
-      },
-      {
-        key: "page_system_status",
-        name: "الدخول إلى صفحة فحص الاتصال وحالة الخادم",
-        desc: "إظهار صفحة مراقبة اتصال السحابة ومزامنة البيانات الحية",
-        kind: "page",
-      },
-      {
-        key: "branch_mgmt",
-        name: "الدخول إلى صفحة إعدادات الفروع والمؤسسة",
-        desc: "إظهار صفحة إدارة بيانات الفروع والترخيص وإعدادات المؤسسة",
-        kind: "page",
-      },
-      {
-        key: "super_admin_full_access",
-        name: "صلاحية المدير العام الكاملة (Super Admin Full Override)",
-        desc: "تجاوز كامل لكافة القيود وإتاحة الدخول غير المقيد لجميع صفحات النظام",
-        kind: "action",
-        isSuperAdminOnly: true,
-      },
-    ],
-  },
-];
+type PermissionCategory = PermissionCatalogCategory;
 
 function profileToSystemUser(profile: any): SystemUser {
   const email = String(profile.email || "")
@@ -1217,7 +322,8 @@ function defaultPermissionsForRole(role: string): UserPermission {
   return permissions as UserPermission;
 }
 
-export function UsersPage() {
+export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" } = {}) {
+  const isStandalonePermissionsMode = mode === "permissions";
   const { toast } = useToast();
   const [erpState, setErpState] = useState(erpStore.getState());
   const [localUsers, setLocalUsers] = useState<SystemUser[]>(() => localLoginUsers());
@@ -1263,7 +369,28 @@ export function UsersPage() {
   // Permissions Modal State
   const [permissionsUser, setPermissionsUser] = useState<SystemUser | null>(null);
   const [editedPermissions, setEditedPermissions] = useState<UserPermission | null>(null);
+  const [savedPermissionsSnapshot, setSavedPermissionsSnapshot] = useState<Record<string, boolean> | null>(null);
   const [isConfirmSavePermsOpen, setIsConfirmSavePermsOpen] = useState(false);
+  const [isConfirmDiscardPermsOpen, setIsConfirmDiscardPermsOpen] = useState(false);
+  const [pendingSwitchUser, setPendingSwitchUser] = useState<SystemUser | null>(null);
+  const [pendingExitToList, setPendingExitToList] = useState(false);
+
+  const changedPermissionsCount = useMemo(() => {
+    if (!editedPermissions || !savedPermissionsSnapshot) return 0;
+    const allKeys = new Set<string>([
+      ...Object.keys(savedPermissionsSnapshot),
+      ...Object.keys(editedPermissions),
+    ]);
+    let diff = 0;
+    allKeys.forEach((key) => {
+      if (Boolean((editedPermissions as any)[key]) !== Boolean(savedPermissionsSnapshot[key])) {
+        diff += 1;
+      }
+    });
+    return diff;
+  }, [editedPermissions, savedPermissionsSnapshot]);
+
+  const hasUnsavedPermChanges = changedPermissionsCount > 0;
 
   // Fiscal Period & Fiscal Year Lock Confirmations State
   const [isConfirmPeriodLockOpen, setIsConfirmPeriodLockOpen] = useState(false);
@@ -1853,11 +980,16 @@ export function UsersPage() {
     }
   };
 
-  const [userSubView, setUserSubView] = useState<"list" | "create" | "edit" | "permissions">("list");
-  const [permStudioMode, setPermStudioMode] = useState<"live" | "cards">("live");
+  const [userSubView, setUserSubView] = useState<"list" | "create" | "edit" | "permissions">(
+    isStandalonePermissionsMode ? "permissions" : "list",
+  );
+  const [permStudioMode, setPermStudioMode] = useState<"live" | "cards">(
+    isStandalonePermissionsMode ? "cards" : "live",
+  );
   const [permStudioUrl, setPermStudioUrl] = useState<string>("/admin?__perm_studio=1");
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
   const [permSearch, setPermSearch] = useState<string>("");
+  const [userPickerSearch, setUserPickerSearch] = useState<string>("");
 
   const startCreateNewUser = () => {
     setEditing(null);
@@ -1957,10 +1089,70 @@ export function UsersPage() {
       });
     }
     setEditedPermissions(explicitPermissions as UserPermission);
+    setSavedPermissionsSnapshot({ ...explicitPermissions });
+    setPendingSwitchUser(null);
+    setPendingExitToList(false);
     setPermStudioUrl("/admin?__perm_studio=1");
     setUserSubView("permissions");
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   };
+
+  const requestSelectPermissionsUser = (user: SystemUser) => {
+    if (permissionsUser?.id === user.id) return;
+    if (hasUnsavedPermChanges) {
+      setPendingExitToList(false);
+      setPendingSwitchUser(user);
+      setIsConfirmDiscardPermsOpen(true);
+      return;
+    }
+    openPermissionsForUser(user);
+  };
+
+  const handleDiscardPermissionChanges = () => {
+    const nextUser = pendingSwitchUser;
+    const exitToList = pendingExitToList;
+    setPendingSwitchUser(null);
+    setPendingExitToList(false);
+    setIsConfirmDiscardPermsOpen(false);
+
+    if (exitToList) {
+      setPermissionsUser(null);
+      setEditedPermissions(null);
+      setSavedPermissionsSnapshot(null);
+      setUserSubView("list");
+      toast({
+        title: "تم تجاهل التعديلات",
+        description: "تم إلغاء جميع التعديلات غير المحفوظة والعودة إلى قائمة المستخدمين.",
+      });
+      return;
+    }
+
+    if (nextUser) {
+      openPermissionsForUser(nextUser);
+      toast({
+        title: "تم تجاهل التعديلات السابقة",
+        description: `تم التبديل إلى صلاحيات المستخدم ${nextUser.full_name || nextUser.username}.`,
+      });
+      return;
+    }
+
+    if (savedPermissionsSnapshot) {
+      setEditedPermissions({ ...savedPermissionsSnapshot } as UserPermission);
+      toast({
+        title: "تم تجاهل التعديلات",
+        description: `تمت استعادة آخر صلاحيات محفوظة للمستخدم ${permissionsUser?.full_name || permissionsUser?.username || ""}.`,
+      });
+    }
+  };
+
+  // In standalone HR Permissions mode, auto-select the first available user if none is selected
+  useEffect(() => {
+    if (!isStandalonePermissionsMode) return;
+    setUserSubView((prev) => (prev === "permissions" ? prev : "permissions"));
+    if (!permissionsUser && localUsers.length > 0) {
+      openPermissionsForUser(localUsers[0]);
+    }
+  }, [isStandalonePermissionsMode, localUsers, permissionsUser]);
 
   // Synchronize editedPermissions with the Live App Permissions Studio iframe
   useEffect(() => {
@@ -1989,7 +1181,10 @@ export function UsersPage() {
             key.startsWith("ui_item:") ? (prev as any)[key] !== false : Boolean((prev as any)[key]);
           const nextValue = !isCurrentlyChecked;
           const updated: any = { ...prev, [key]: nextValue };
-          if (key !== "super_admin_full_access") {
+          const isProtectedAdminTarget =
+            String(permissionsUser?.username || "").trim().toLowerCase() === "admin" ||
+            (actorProfile?.id && permissionsUser?.id && String(actorProfile.id) === String(permissionsUser.id));
+          if (key !== "super_admin_full_access" && !isProtectedAdminTarget) {
             updated.super_admin_full_access = false;
           }
           const parentCat = PERMISSION_CATEGORIES.find((cat) =>
@@ -2021,7 +1216,7 @@ export function UsersPage() {
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [userSubView]);
+  }, [userSubView, permissionsUser, actorProfile]);
 
   const handleSavePermissions = async () => {
     if (!permissionsUser || !editedPermissions) return;
@@ -2049,9 +1244,36 @@ export function UsersPage() {
         }
       });
 
-      // 1. Save permissions locally first
+      // Keep root/current super-admin login & user-management access intact so saving permissions never locks the admin out
+      const targetUsernameNorm = String(permissionsUser.username || "").trim().toLowerCase();
+      const targetRoleNorm = String(permissionsUser.role || "").trim().toLowerCase();
+      const isRootOrSelfAdmin =
+        targetUsernameNorm === "admin" ||
+        ((targetRoleNorm === "admin" || targetRoleNorm === "super_admin") &&
+          Boolean(
+            actorProfile?.id &&
+              String(actorProfile.id) === String(permissionsUser.id),
+          ));
+      if (isRootOrSelfAdmin) {
+        normalizedToSave.super_admin_full_access = true;
+        normalizedToSave.users_roles = true;
+        normalizedToSave.system_manage_users = true;
+        normalizedToSave.page_hr = true;
+        normalizedToSave.page_hr_permissions = true;
+      }
+
+      // 1. Save permissions locally first while strictly preserving the user's real stored password & email
+      const latestStoredUser = erpStore
+        .getUsers()
+        .find(
+          (u) =>
+            String(u.id) === String(permissionsUser.id) ||
+            String(u.username || "").trim().toLowerCase() === targetUsernameNorm,
+        );
+      const { password: _ignoredStalePassword, ...baseUserWithoutStalePassword } =
+        (latestStoredUser || permissionsUser) as SystemUser;
       const updatedUser: SystemUser = {
-        ...permissionsUser,
+        ...baseUserWithoutStalePassword,
         permissions: normalizedToSave as UserPermission,
       };
       erpStore.upsertUser(updatedUser);
@@ -2060,7 +1282,7 @@ export function UsersPage() {
       setErpState(erpStore.getState());
       notifyPermissionsUpdated();
 
-      // 2. Synchronize permissions with Supabase database
+      // 2. Synchronize permissions with Supabase database (do NOT send/overwrite email during a permissions-only edit)
       const syncResult = await queueUserChange({
         kind: "upsert",
         userId: updatedUser.id,
@@ -2068,7 +1290,6 @@ export function UsersPage() {
         profile: {
           id: updatedUser.id,
           username: updatedUser.username,
-          email: updatedUser.email || `${updatedUser.username}@restocash.com`,
           full_name: updatedUser.full_name,
           phone: updatedUser.phone,
           role: updatedUser.role,
@@ -2081,9 +1302,16 @@ export function UsersPage() {
       setPendingSyncCount(getPendingUserSyncCount());
       notifyPermissionsUpdated();
       setIsConfirmSavePermsOpen(false);
-      setPermissionsUser(null);
-      setEditedPermissions(null);
-      setUserSubView("list");
+      if (isStandalonePermissionsMode) {
+        setPermissionsUser(updatedUser);
+        setEditedPermissions(normalizedToSave as UserPermission);
+        setSavedPermissionsSnapshot({ ...normalizedToSave });
+      } else {
+        setPermissionsUser(null);
+        setEditedPermissions(null);
+        setSavedPermissionsSnapshot(null);
+        setUserSubView("list");
+      }
       toast({
         title: syncResult.synced
           ? "تم حفظ الصلاحيات محلياً ومزامنتها مع قاعدة البيانات ✓"
@@ -2104,7 +1332,14 @@ export function UsersPage() {
     if (!editedPermissions) return;
     const nextValue = !editedPermissions[key];
     const updated: any = { ...editedPermissions, [key]: nextValue };
-    if (key !== "super_admin_full_access") {
+    const isProtectedAdminTarget =
+      String(permissionsUser?.username || "").trim().toLowerCase() === "admin" ||
+      Boolean(
+        actorProfile?.id &&
+          permissionsUser?.id &&
+          String(actorProfile.id) === String(permissionsUser.id),
+      );
+    if (key !== "super_admin_full_access" && !isProtectedAdminTarget) {
       updated.super_admin_full_access = false;
     }
 
@@ -2152,6 +1387,27 @@ export function UsersPage() {
     category.permissions.forEach((p) => {
       updated[p.key] = targetValue;
     });
+    updated.super_admin_full_access = false;
+    setEditedPermissions(updated);
+  };
+
+  const toggleSectionPerms = (
+    category: PermissionCategory,
+    section: Exclude<PermissionSection, "main">,
+    forceValue?: boolean,
+  ) => {
+    if (!editedPermissions) return;
+    const items = category.permissions.filter((p) => p.section === section);
+    if (items.length === 0) return;
+    const allChecked = items.every((p) => !!editedPermissions[p.key]);
+    const targetValue = forceValue !== undefined ? forceValue : !allChecked;
+    const updated: any = { ...editedPermissions };
+    items.forEach((p) => {
+      updated[p.key] = targetValue;
+    });
+    if (targetValue) {
+      updated[category.mainPageKey] = true;
+    }
     updated.super_admin_full_access = false;
     setEditedPermissions(updated);
   };
@@ -2518,378 +1774,531 @@ export function UsersPage() {
       )}
 
       {/* ===================================================================== */}
-      {/* STANDALONE SUB-VIEW 3: LIVE INTERACTIVE PERMISSIONS STUDIO            */}
+      {/* STANDALONE SUB-VIEW 3: DEDICATED PERMISSIONS MANAGEMENT STUDIO        */}
       {/* ===================================================================== */}
-      {userSubView === "permissions" && permissionsUser && (
+      {userSubView === "permissions" && (
         <div className="space-y-4">
-          {/* Top Studio Header Bar (Zero explanatory descriptions) */}
-          <div className="bg-card border border-border rounded-2xl p-4 shadow-xs space-y-3">
-            <div className="flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <ShieldCheck className="text-primary h-6 w-6 shrink-0" />
-                <h1 className="text-lg sm:text-xl font-black text-foreground">
-                  صلاحيات المستخدم: {permissionsUser.full_name} ({permissionsUser.username})
-                </h1>
-                <span className="bg-primary/10 text-primary border border-primary/20 px-3 py-0.5 rounded-full font-bold text-xs">
-                  {roleLabels[permissionsUser.role || "cashier"] || permissionsUser.role}
-                </span>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <Button
-                  variant="save"
-                  className="h-9 px-5 rounded-xl font-bold gap-2"
-                  onClick={() => setIsConfirmSavePermsOpen(true)}
-                >
-                  <Save size={16} />
-                  حفظ الصلاحيات
-                </Button>
-                <Button
-                  variant="close"
-                  className="h-9 px-4 rounded-xl font-bold gap-1.5"
-                  onClick={() => {
-                    setPermissionsUser(null);
-                    setEditedPermissions(null);
-                    setUserSubView("list");
-                  }}
-                >
-                  <Undo2 size={15} />
-                  رجوع
-                </Button>
-              </div>
-            </div>
-
-            {/* Role Presets + Bulk Check/Uncheck + Studio View Switcher */}
-            <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-border/60">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <Button
-                  variant="save"
-                  size="sm"
-                  className="h-8 text-xs font-bold rounded-lg"
-                  onClick={() => selectAllPerms(true)}
-                >
-                  تحديد الكل ☑
-                </Button>
-                <Button
-                  variant="delete"
-                  size="sm"
-                  className="h-8 text-xs font-bold rounded-lg"
-                  onClick={() => selectAllPerms(false)}
-                >
-                  إلغاء تحديد الكل ☐
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs font-bold rounded-lg"
-                  onClick={() => applyRolePreset("super_admin")}
-                >
-                  المدير العام
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs font-bold rounded-lg"
-                  onClick={() => applyRolePreset("manager")}
-                >
-                  المشرف / المحاسب
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs font-bold rounded-lg"
-                  onClick={() => applyRolePreset("cashier")}
-                >
-                  الكاشير
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs font-bold rounded-lg"
-                  onClick={() => applyRolePreset("captain")}
-                >
-                  كابتن الصالة
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 text-xs font-bold rounded-lg"
-                  onClick={() => applyRolePreset("kitchen")}
-                >
-                  المطبخ
-                </Button>
-              </div>
-
-              <div className="inline-flex items-center gap-1 rounded-xl bg-muted/60 p-1 border border-border">
-                <button
-                  type="button"
-                  onClick={() => setPermStudioMode("live")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
-                    permStudioMode === "live"
-                      ? "bg-primary text-primary-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  البرنامج التفاعلي الحي ☑️
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPermStudioMode("cards")}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
-                    permStudioMode === "cards"
-                      ? "bg-primary text-primary-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  جميع مربعات الأقسام والصفحات ☑️
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {permStudioMode === "live" ? (
-            <div className="space-y-3">
-              {/* Quick Department Navigator Bar with Direct Checkboxes */}
-              <div className="bg-card border border-border rounded-2xl p-2.5 flex items-center gap-1.5 flex-wrap shadow-2xs">
-                <button
-                  type="button"
-                  onClick={() => navigatePermStudioIframe("/admin")}
-                  className="px-3 py-1.5 rounded-xl bg-primary/10 text-primary border border-primary/25 text-xs font-black hover:bg-primary/20 transition cursor-pointer"
-                >
-                  🏠 الشاشة الرئيسية للأقسام
-                </button>
-                {[
-                  { label: "إدارة المطعم", to: "/admin/restaurant", key: "page_restaurant" as const },
-                  { label: "إدارة المول", to: "/admin/mall", key: "page_mall" as const },
-                  { label: "إدارة الحديقة", to: "/admin/park", key: "page_park" as const },
-                  { label: "الإدارة المالية", to: "/admin/ledger", key: "page_finance" as const },
-                  { label: "الموارد البشرية", to: "/admin/hr", key: "page_hr" as const },
-                  { label: "المخزون والمستودعات", to: "/admin/inventory", key: "page_inventory" as const },
-                  {
-                    label: "تدقيق الورديات وسجل العمليات",
-                    to: "/admin?tab=shift_audit",
-                    key: "page_shift_audit" as const,
-                  },
-                  {
-                    label: "خيارات المطور والنسخ الاحتياطي",
-                    to: "/admin/system-update",
-                    key: "page_developer" as const,
-                  },
-                ].map((deptNav) => {
-                  const isDeptChecked = editedPermissions
-                    ? !!editedPermissions[deptNav.key]
-                    : false;
-                  const catObj = PERMISSION_CATEGORIES.find(
-                    (c) => c.mainPageKey === deptNav.key,
-                  );
-                  return (
-                    <div
-                      key={deptNav.key}
-                      className={`inline-flex items-center rounded-xl border overflow-hidden text-xs font-bold transition ${
-                        isDeptChecked
-                          ? "bg-emerald-500/10 border-emerald-500/40 text-foreground"
-                          : "bg-muted/40 border-border text-muted-foreground opacity-65"
-                      }`}
-                    >
-                      <label className="inline-flex items-center px-2 py-1.5 cursor-pointer hover:bg-muted/50 border-l border-border/50">
-                        <input
-                          type="checkbox"
-                          checked={isDeptChecked}
-                          onChange={() => togglePermission(deptNav.key, catObj)}
-                          className="h-4 w-4 rounded border-input text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                        />
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => navigatePermStudioIframe(deptNav.to)}
-                        className="px-2.5 py-1.5 hover:bg-muted/60 transition cursor-pointer font-black"
-                      >
-                        {deptNav.label}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Live Interactive Application Canvas (Just like Developer Studio) */}
-              <div className="bg-card border-2 border-primary/30 rounded-2xl overflow-hidden shadow-md">
-                <iframe
-                  id="live-perm-studio-iframe"
-                  title="استوديو تحديد الصلاحيات المباشر"
-                  src={permStudioUrl}
-                  onLoad={(e) => {
-                    const win = e.currentTarget.contentWindow;
-                    if (win && editedPermissions) {
-                      win.postMessage(
-                        {
-                          type: "PERM_STUDIO_SYNC",
-                          permissions: editedPermissions,
-                        },
-                        window.location.origin,
-                      );
-                    }
-                  }}
-                  className="w-full h-[76vh] border-0 bg-background"
-                />
-              </div>
-            </div>
-          ) : (
-            /* Clean Checkboxes Grid Mode (All explanatory texts removed!) */
-            <div className="space-y-4">
-              <div className="flex flex-col sm:flex-row items-center gap-3">
-                <div className="relative w-full sm:flex-1">
+          {/* User Selector Strip when opened from HR -> الصلاحيات */}
+          {isStandalonePermissionsMode && (
+            <div className="bg-card border border-border rounded-2xl p-4 shadow-xs space-y-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2.5">
+                  <div className="h-9 w-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
+                    <ShieldCheck size={19} />
+                  </div>
+                  <h1 className="text-lg sm:text-xl font-black text-foreground">
+                    إدارة الصلاحيات ({localUsers.length} مستخدم)
+                  </h1>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
                   <Input
-                    placeholder="ابحث باسم القسم أو الصفحة أو الزر..."
-                    value={permSearch}
-                    onChange={(e) => setPermSearch(e.target.value)}
-                    className="h-9 text-xs pr-3 rounded-xl border-border"
+                    placeholder="ابحث عن مستخدم..."
+                    value={userPickerSearch}
+                    onChange={(e) => setUserPickerSearch(e.target.value)}
+                    className="h-8 w-52 text-xs rounded-xl"
                   />
-                </div>
-                <div className="w-full sm:w-72">
-                  <select
-                    value={categoryFilter}
-                    onChange={(e) => setCategoryFilter(e.target.value)}
-                    className="w-full h-9 rounded-xl border border-input bg-background px-3 text-xs font-bold"
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-xs font-bold gap-1.5 rounded-xl"
+                    onClick={handleManualCloudSync}
+                    disabled={isSyncingDirectory}
                   >
-                    <option value="ALL">جميع الأقسام الرئيسية</option>
-                    {PERMISSION_CATEGORIES.map((cat) => (
-                      <option key={cat.id} value={cat.id}>
-                        {cat.shortTitle}
-                      </option>
-                    ))}
-                  </select>
+                    <RefreshCw size={13} className={isSyncingDirectory ? "animate-spin" : ""} />
+                    مزامنة
+                  </Button>
                 </div>
               </div>
 
-              <div className="space-y-4">
-                {PERMISSION_CATEGORIES.filter(
-                  (cat) => categoryFilter === "ALL" || categoryFilter === cat.id,
-                ).map((cat) => {
-                  const filteredPerms = cat.permissions.filter((p) => {
-                    if (!permSearch.trim()) return true;
-                    const query = permSearch.toLowerCase();
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                {localUsers
+                  .filter((u) => {
+                    if (!userPickerSearch.trim()) return true;
+                    const q = userPickerSearch.trim().toLowerCase();
                     return (
-                      p.name.toLowerCase().includes(query) ||
-                      String(p.key).toLowerCase().includes(query)
+                      String(u.full_name || "").toLowerCase().includes(q) ||
+                      String(u.username || "").toLowerCase().includes(q) ||
+                      String(u.role || "").toLowerCase().includes(q)
                     );
-                  });
-
-                  if (filteredPerms.length === 0) return null;
-
-                  const subPageItems = filteredPerms.filter((p) => p.kind === "page");
-                  const actionItems = filteredPerms.filter((p) => p.kind === "action");
-                  const isMainEnabled = editedPermissions
-                    ? !!editedPermissions[cat.mainPageKey]
-                    : false;
-
-                  const enabledCount = cat.permissions.filter(
-                    (p) => editedPermissions && !!editedPermissions[p.key],
-                  ).length;
-                  const isAllCategoryChecked = enabledCount === cat.permissions.length;
-
-                  return (
-                    <div
-                      key={cat.id}
-                      className={`bg-card border-2 rounded-2xl overflow-hidden shadow-xs transition ${
-                        isMainEnabled ? "border-border" : "border-dashed border-muted-foreground/30 opacity-65"
-                      }`}
-                    >
-                      {/* Department Header with Direct Checkbox (Zero descriptive text) */}
-                      <div
-                        className={`bg-gradient-to-l ${cat.headerGradient} p-3.5 border-b border-border/60 flex items-center justify-between flex-wrap gap-3`}
+                  })
+                  .map((u) => {
+                    const isSelected = permissionsUser?.id === u.id;
+                    return (
+                      <button
+                        key={u.id}
+                        type="button"
+                        onClick={() => requestSelectPermissionsUser(u)}
+                        className={`shrink-0 flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-right transition cursor-pointer ${
+                          isSelected
+                            ? "bg-primary text-primary-foreground border-primary shadow-sm"
+                            : "bg-muted/30 text-foreground border-border hover:border-primary/40 hover:bg-muted/60"
+                        }`}
                       >
-                        <label
-                          onClick={() => togglePermission(cat.mainPageKey, cat)}
-                          className="flex items-center gap-3 cursor-pointer select-none"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isMainEnabled}
-                            onChange={() => {}}
-                            className="h-5 w-5 rounded border-input text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
-                          />
-                          <span className="font-black text-base text-foreground">
-                            {cat.shortTitle}
-                          </span>
-                        </label>
-
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          className="h-8 px-3 text-xs font-bold rounded-xl"
-                          onClick={() => toggleCategoryPerms(cat, !isAllCategoryChecked)}
-                        >
-                          {isAllCategoryChecked ? "إلغاء تحديد القسم ☐" : "تحديد كامل القسم ☑"}
-                        </Button>
-                      </div>
-
-                      <div className="p-3.5 space-y-3 bg-background/50">
-                        {subPageItems.length > 0 && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                            {subPageItems.map((perm) => {
-                              const isChecked = editedPermissions
-                                ? !!editedPermissions[perm.key]
-                                : false;
-                              return (
-                                <div
-                                  key={perm.key}
-                                  onClick={() => togglePermission(perm.key, cat)}
-                                  className={`flex items-center gap-2.5 p-3 rounded-xl border transition cursor-pointer select-none ${
-                                    isChecked
-                                      ? "bg-primary/5 border-primary/40 shadow-xs ring-1 ring-primary/20"
-                                      : "bg-card border-border/70 hover:bg-muted/20 opacity-65"
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={isChecked}
-                                    onChange={() => {}}
-                                    className="h-4 w-4 rounded border-input text-primary focus:ring-primary cursor-pointer shrink-0"
-                                  />
-                                  <span className="font-bold text-xs text-foreground leading-snug flex-1">
-                                    {perm.name}
-                                  </span>
-                                </div>
-                              );
-                            })}
+                        <div className="text-right">
+                          <div className="text-xs font-black leading-tight">
+                            {u.full_name || u.username}
                           </div>
-                        )}
-
-                        {actionItems.length > 0 && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-border/50">
-                            {actionItems.map((perm) => {
-                              const isChecked = editedPermissions
-                                ? !!editedPermissions[perm.key]
-                                : false;
-                              return (
-                                <div
-                                  key={perm.key}
-                                  onClick={() => togglePermission(perm.key, cat)}
-                                  className={`flex items-center gap-2.5 p-2.5 rounded-xl border transition cursor-pointer select-none ${
-                                    isChecked
-                                      ? "bg-emerald-500/5 border-emerald-500/30"
-                                      : "bg-card border-border/60 hover:bg-muted/20 opacity-65"
-                                  }`}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={isChecked}
-                                    onChange={() => {}}
-                                    className="h-4 w-4 rounded border-input text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
-                                  />
-                                  <span className="font-bold text-xs text-foreground leading-snug flex-1">
-                                    {perm.name}
-                                  </span>
-                                </div>
-                              );
-                            })}
+                          <div
+                            className={`text-[10px] font-mono ${
+                              isSelected ? "text-primary-foreground/80" : "text-muted-foreground"
+                            }`}
+                          >
+                            @{u.username}
                           </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            isSelected
+                              ? "bg-white/20 text-primary-foreground"
+                              : "bg-primary/10 text-primary"
+                          }`}
+                        >
+                          {roleLabels[u.role]?.split(" ")[0] || u.role}
+                        </span>
+                      </button>
+                    );
+                  })}
               </div>
             </div>
+          )}
+
+          {permissionsUser && editedPermissions && (
+            <>
+              {/* Top Studio Header Bar */}
+              <div className="bg-card border border-border rounded-2xl p-4 shadow-xs space-y-3">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <ShieldCheck className="text-primary h-6 w-6 shrink-0" />
+                    <h2 className="text-base sm:text-lg font-black text-foreground">
+                      صلاحيات المستخدم: {permissionsUser.full_name} ({permissionsUser.username})
+                    </h2>
+                    <span className="bg-primary/10 text-primary border border-primary/20 px-3 py-0.5 rounded-full font-bold text-xs">
+                      {roleLabels[permissionsUser.role || "cashier"] || permissionsUser.role}
+                    </span>
+                    <Badge variant="outline" className="text-xs font-bold">
+                      {
+                        PERMISSION_CATEGORIES.flatMap((c) => c.permissions).filter(
+                          (p) => !!editedPermissions[p.key],
+                        ).length
+                      }{" "}
+                      / {PERMISSION_CATEGORIES.flatMap((c) => c.permissions).length} صلاحية مفعلة
+                    </Badge>
+                    {hasUnsavedPermChanges && (
+                      <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/35 text-xs font-black">
+                        {changedPermissionsCount} تعديل غير محفوظ
+                      </Badge>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                      variant="save"
+                      className="h-9 px-5 rounded-xl font-bold gap-2"
+                      onClick={() => setIsConfirmSavePermsOpen(true)}
+                    >
+                      <Save size={16} />
+                      حفظ التعديلات
+                      {hasUnsavedPermChanges && (
+                        <span className="bg-white/20 px-1.5 py-0.2 rounded-md text-[11px] font-black">
+                          {changedPermissionsCount}
+                        </span>
+                      )}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="h-9 px-4 rounded-xl font-bold gap-1.5 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 disabled:opacity-45"
+                      disabled={!hasUnsavedPermChanges}
+                      onClick={() => {
+                        setPendingSwitchUser(null);
+                        setPendingExitToList(false);
+                        setIsConfirmDiscardPermsOpen(true);
+                      }}
+                    >
+                      <RotateCcw size={15} />
+                      تجاهل التعديلات
+                    </Button>
+                    {!isStandalonePermissionsMode && (
+                      <Button
+                        variant="close"
+                        className="h-9 px-4 rounded-xl font-bold gap-1.5"
+                        onClick={() => {
+                          if (hasUnsavedPermChanges) {
+                            setPendingSwitchUser(null);
+                            setPendingExitToList(true);
+                            setIsConfirmDiscardPermsOpen(true);
+                            return;
+                          }
+                          setPermissionsUser(null);
+                          setEditedPermissions(null);
+                          setSavedPermissionsSnapshot(null);
+                          setUserSubView("list");
+                        }}
+                      >
+                        <Undo2 size={15} />
+                        رجوع
+                      </Button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Role Presets + Bulk Check/Uncheck + Studio View Switcher */}
+                <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-border/60">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <Button
+                      variant="save"
+                      size="sm"
+                      className="h-8 text-xs font-bold rounded-lg"
+                      onClick={() => selectAllPerms(true)}
+                    >
+                      تحديد الكل ☑
+                    </Button>
+                    <Button
+                      variant="delete"
+                      size="sm"
+                      className="h-8 text-xs font-bold rounded-lg"
+                      onClick={() => selectAllPerms(false)}
+                    >
+                      إلغاء تحديد الكل ☐
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs font-bold rounded-lg"
+                      onClick={() => applyRolePreset("super_admin")}
+                    >
+                      المدير العام
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs font-bold rounded-lg"
+                      onClick={() => applyRolePreset("manager")}
+                    >
+                      المشرف / المحاسب
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs font-bold rounded-lg"
+                      onClick={() => applyRolePreset("cashier")}
+                    >
+                      الكاشير
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs font-bold rounded-lg"
+                      onClick={() => applyRolePreset("captain")}
+                    >
+                      كابتن الصالة
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs font-bold rounded-lg"
+                      onClick={() => applyRolePreset("kitchen")}
+                    >
+                      المطبخ
+                    </Button>
+                  </div>
+
+                  <div className="inline-flex items-center gap-1 rounded-xl bg-muted/60 p-1 border border-border">
+                    <button
+                      type="button"
+                      onClick={() => setPermStudioMode("cards")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
+                        permStudioMode === "cards"
+                          ? "bg-primary text-primary-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      جميع مربعات الأقسام والتقارير ☑️
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPermStudioMode("live")}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-black transition cursor-pointer ${
+                        permStudioMode === "live"
+                          ? "bg-primary text-primary-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      البرنامج التفاعلي الحي ☑️
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              {permStudioMode === "live" ? (
+                <div className="space-y-3">
+                  {/* Quick Department Navigator Bar with Direct Checkboxes */}
+                  <div className="bg-card border border-border rounded-2xl p-2.5 flex items-center gap-1.5 flex-wrap shadow-2xs">
+                    <button
+                      type="button"
+                      onClick={() => navigatePermStudioIframe("/admin")}
+                      className="px-3 py-1.5 rounded-xl bg-primary/10 text-primary border border-primary/25 text-xs font-black hover:bg-primary/20 transition cursor-pointer"
+                    >
+                      🏠 الشاشة الرئيسية للأقسام
+                    </button>
+                    {PERMISSION_CATEGORIES.map((catObj) => {
+                      const isDeptChecked = !!editedPermissions[catObj.mainPageKey];
+                      return (
+                        <div
+                          key={catObj.mainPageKey}
+                          className={`inline-flex items-center rounded-xl border overflow-hidden text-xs font-bold transition ${
+                            isDeptChecked
+                              ? "bg-emerald-500/10 border-emerald-500/40 text-foreground"
+                              : "bg-muted/40 border-border text-muted-foreground opacity-65"
+                          }`}
+                        >
+                          <label className="inline-flex items-center px-2 py-1.5 cursor-pointer hover:bg-muted/50 border-l border-border/50">
+                            <input
+                              type="checkbox"
+                              checked={isDeptChecked}
+                              onChange={() => togglePermission(catObj.mainPageKey, catObj)}
+                              className="h-4 w-4 rounded border-input text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => navigatePermStudioIframe(catObj.routeTo)}
+                            className="px-2.5 py-1.5 hover:bg-muted/60 transition cursor-pointer font-black"
+                          >
+                            {catObj.shortTitle}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Live Interactive Application Canvas */}
+                  <div className="bg-card border-2 border-primary/30 rounded-2xl overflow-hidden shadow-md">
+                    <iframe
+                      id="live-perm-studio-iframe"
+                      title="استوديو تحديد الصلاحيات المباشر"
+                      src={permStudioUrl}
+                      onLoad={(e) => {
+                        const win = e.currentTarget.contentWindow;
+                        if (win && editedPermissions) {
+                          win.postMessage(
+                            {
+                              type: "PERM_STUDIO_SYNC",
+                              permissions: editedPermissions,
+                            },
+                            window.location.origin,
+                          );
+                        }
+                      }}
+                      className="w-full h-[76vh] border-0 bg-background"
+                    />
+                  </div>
+                </div>
+              ) : (
+                /* Complete Structured Checkboxes Grid (All 8 Departments -> Definitions / Operations / Reports / Actions) */
+                <div className="space-y-4">
+                  <div className="flex flex-col sm:flex-row items-center gap-3">
+                    <div className="relative w-full sm:flex-1">
+                      <Input
+                        placeholder="ابحث باسم القسم أو المربع أو التقرير أو الصلاحية..."
+                        value={permSearch}
+                        onChange={(e) => setPermSearch(e.target.value)}
+                        className="h-9 text-xs pr-3 rounded-xl border-border"
+                      />
+                    </div>
+                    <div className="w-full sm:w-72">
+                      <select
+                        value={categoryFilter}
+                        onChange={(e) => setCategoryFilter(e.target.value)}
+                        className="w-full h-9 rounded-xl border border-input bg-background px-3 text-xs font-bold"
+                      >
+                        <option value="ALL">جميع الأقسام الرئيسية ({PERMISSION_CATEGORIES.length})</option>
+                        {PERMISSION_CATEGORIES.map((cat) => (
+                          <option key={cat.id} value={cat.id}>
+                            {cat.title}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-4">
+                    {PERMISSION_CATEGORIES.filter(
+                      (cat) => categoryFilter === "ALL" || categoryFilter === cat.id,
+                    ).map((cat) => {
+                      const query = permSearch.trim().toLowerCase();
+                      const filteredPerms = cat.permissions.filter((p) => {
+                        if (!query) return true;
+                        return (
+                          p.name.toLowerCase().includes(query) ||
+                          String(p.key).toLowerCase().includes(query) ||
+                          cat.shortTitle.toLowerCase().includes(query)
+                        );
+                      });
+
+                      if (filteredPerms.length === 0) return null;
+
+                      const isMainEnabled = !!editedPermissions[cat.mainPageKey];
+                      const enabledCount = cat.permissions.filter(
+                        (p) => !!editedPermissions[p.key],
+                      ).length;
+                      const isAllCategoryChecked = enabledCount === cat.permissions.length;
+
+                      const sectionOrder: Array<Exclude<PermissionSection, "main">> = [
+                        "definitions",
+                        "operations",
+                        "reports",
+                        "actions",
+                      ];
+
+                      return (
+                        <div
+                          key={cat.id}
+                          className={`bg-card border-2 rounded-2xl overflow-hidden shadow-xs transition ${
+                            isMainEnabled
+                              ? "border-border"
+                              : "border-dashed border-muted-foreground/30 opacity-75"
+                          }`}
+                        >
+                          {/* Department Header with Direct Checkbox */}
+                          <div
+                            className={`bg-gradient-to-l ${cat.headerGradient} p-3.5 border-b border-border/60 flex items-center justify-between flex-wrap gap-3`}
+                          >
+                            <label
+                              className="flex items-center gap-3 cursor-pointer select-none"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isMainEnabled}
+                                onChange={() => togglePermission(cat.mainPageKey, cat)}
+                                className="h-5 w-5 rounded border-input text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
+                              />
+                              <span className="font-black text-base text-foreground">
+                                {cat.title}
+                              </span>
+                              <Badge variant="secondary" className="text-[11px] font-bold">
+                                {enabledCount} / {cat.permissions.length}
+                              </Badge>
+                            </label>
+
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-8 px-3 text-xs font-bold rounded-xl"
+                              onClick={() => toggleCategoryPerms(cat, !isAllCategoryChecked)}
+                            >
+                              {isAllCategoryChecked ? "إلغاء تحديد القسم ☐" : "تحديد كامل القسم ☑"}
+                            </Button>
+                          </div>
+
+                          <div className="p-3.5 space-y-4 bg-background/50">
+                            {sectionOrder.map((secKey) => {
+                              const secItems = filteredPerms.filter((p) => p.section === secKey);
+                              if (secItems.length === 0) return null;
+                              const meta = PERMISSION_SECTION_META[secKey];
+                              const secEnabled = secItems.filter(
+                                (p) => !!editedPermissions[p.key],
+                              ).length;
+                              const allSecChecked = secEnabled === secItems.length;
+
+                              return (
+                                <div key={secKey} className="space-y-2">
+                                  <div className="flex items-center justify-between gap-2 pb-1 border-b border-border/40">
+                                    <div className="flex items-center gap-2">
+                                      <span
+                                        className={`inline-flex items-center px-2.5 py-0.5 rounded-lg border text-[11px] font-black ${meta.badgeClass}`}
+                                      >
+                                        {meta.labelAr}
+                                      </span>
+                                      <span className="text-[11px] font-bold text-muted-foreground">
+                                        ({secEnabled}/{secItems.length})
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        toggleSectionPerms(cat, secKey, !allSecChecked)
+                                      }
+                                      className="text-[11px] font-bold text-primary hover:underline cursor-pointer"
+                                    >
+                                      {allSecChecked ? "إلغاء المجموعة" : "تحديد المجموعة"}
+                                    </button>
+                                  </div>
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                    {secItems.map((perm) => {
+                                      const isChecked = !!editedPermissions[perm.key];
+                                      return (
+                                        <div
+                                          key={perm.key}
+                                          onClick={() => togglePermission(perm.key, cat)}
+                                          className={`flex items-center gap-2.5 p-2.5 rounded-xl border transition cursor-pointer select-none ${
+                                            isChecked
+                                              ? secKey === "actions"
+                                                ? "bg-emerald-500/5 border-emerald-500/35"
+                                                : "bg-primary/5 border-primary/40 shadow-2xs ring-1 ring-primary/15"
+                                              : "bg-card border-border/70 hover:bg-muted/20 opacity-70"
+                                          }`}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={isChecked}
+                                            onChange={() => {}}
+                                            className="h-4 w-4 rounded border-input text-primary focus:ring-primary cursor-pointer shrink-0"
+                                          />
+                                          <span className="font-bold text-xs text-foreground leading-snug flex-1">
+                                            {perm.name}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Sticky Bottom Save / Discard Action Bar */}
+              {hasUnsavedPermChanges && (
+                <div className="sticky bottom-3 z-30 bg-card/95 backdrop-blur-md border-2 border-primary/35 rounded-2xl p-3 sm:p-3.5 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 text-right">
+                    <AlertCircle className="h-5 w-5 text-amber-500 shrink-0" />
+                    <div className="text-xs sm:text-sm font-black text-foreground">
+                      يوجد {changedPermissionsCount} تعديل غير محفوظ على صلاحيات{" "}
+                      <span className="text-primary">
+                        {permissionsUser.full_name || permissionsUser.username}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto justify-end">
+                    <Button
+                      variant="save"
+                      className="h-9 px-4 sm:px-5 rounded-xl font-bold gap-2 flex-1 sm:flex-none"
+                      onClick={() => setIsConfirmSavePermsOpen(true)}
+                    >
+                      <Save size={16} />
+                      حفظ التعديلات
+                    </Button>
+                    <Button
+                      variant="outline"
+                      className="h-9 px-4 rounded-xl font-bold gap-1.5 border-rose-500/40 text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 flex-1 sm:flex-none"
+                      onClick={() => {
+                        setPendingSwitchUser(null);
+                        setPendingExitToList(false);
+                        setIsConfirmDiscardPermsOpen(true);
+                      }}
+                    >
+                      <RotateCcw size={15} />
+                      تجاهل التعديلات
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -3383,10 +2792,12 @@ export function UsersPage() {
           <AlertDialogHeader className="text-right">
             <AlertDialogTitle className="flex items-center gap-2 text-foreground">
               <ShieldCheck className="text-emerald-500" size={20} />
-              تأكيد حفظ الصلاحيات
+              تأكيد حفظ تعديلات الصلاحيات
             </AlertDialogTitle>
             <AlertDialogDescription>
-              هل أنت متأكد من حفظ التعديلات الجديدة على صلاحيات المستخدم؟
+              {hasUnsavedPermChanges
+                ? `هل أنت متأكد من حفظ (${changedPermissionsCount}) تعديل جديد على صلاحيات المستخدم "${permissionsUser?.full_name || permissionsUser?.username || ""}" وتطبيقها فوراً؟`
+                : `هل أنت متأكد من حفظ واعتماد الصلاحيات الحالية للمستخدم "${permissionsUser?.full_name || permissionsUser?.username || ""}"؟`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="mt-6 gap-2">
@@ -3396,6 +2807,49 @@ export function UsersPage() {
               className="bg-emerald-600 hover:bg-emerald-700 text-white"
             >
               تأكيد الحفظ
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={isConfirmDiscardPermsOpen}
+        onOpenChange={(open) => {
+          setIsConfirmDiscardPermsOpen(open);
+          if (!open) {
+            setPendingSwitchUser(null);
+            setPendingExitToList(false);
+          }
+        }}
+      >
+        <AlertDialogContent className="text-right">
+          <AlertDialogHeader className="text-right">
+            <AlertDialogTitle className="flex items-center gap-2 text-foreground">
+              <AlertTriangle className="text-amber-500" size={20} />
+              تأكيد تجاهل التعديلات
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingSwitchUser
+                ? `يوجد (${changedPermissionsCount}) تعديل غير محفوظ على صلاحيات "${permissionsUser?.full_name || permissionsUser?.username || ""}". هل أنت متأكد من تجاهل هذه التعديلات والانتقال إلى صلاحيات "${pendingSwitchUser.full_name || pendingSwitchUser.username}"؟`
+                : pendingExitToList
+                  ? `يوجد (${changedPermissionsCount}) تعديل غير محفوظ على صلاحيات "${permissionsUser?.full_name || permissionsUser?.username || ""}". هل أنت متأكد من تجاهل التعديلات والعودة إلى قائمة المستخدمين؟`
+                  : `هل أنت متأكد من تجاهل (${changedPermissionsCount}) تعديل غير محفوظ على صلاحيات المستخدم "${permissionsUser?.full_name || permissionsUser?.username || ""}" والعودة إلى آخر صلاحيات محفوظة؟`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="mt-6 gap-2">
+            <AlertDialogCancel
+              onClick={() => {
+                setPendingSwitchUser(null);
+                setPendingExitToList(false);
+              }}
+            >
+              تراجع
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleDiscardPermissionChanges}
+              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground"
+            >
+              تأكيد التجاهل
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

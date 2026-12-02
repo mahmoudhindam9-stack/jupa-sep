@@ -18,6 +18,7 @@ import { sanitizeStudioDomEditsMap } from "@/features/developer-studio/models/st
 import { setupVisualPermissionsRuntime } from "../shared/services/visualPermissionsEngine";
 import { supabase } from "@/integrations/supabase/client";
 import { isUrlPasswordRecoveryCallback } from "@/features/auth/services/managedUserValidation";
+import { INLINE_BROWSER_COMPAT_POLYFILL_SCRIPT } from "@/shared/utils/browserCompatPolyfills";
 import appCss from "../styles.css?url";
 
 function NotFoundComponent() {
@@ -188,6 +189,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
     ],
     scripts: [
       {
+        // Runs synchronously before any module script or TanStack Start hydration so older Chrome (87-109) never crashes.
+        children: INLINE_BROWSER_COMPAT_POLYFILL_SCRIPT,
+      },
+      {
         // This runs before the client entry is imported, so it can recover if client.tsx itself fails to load.
         children: String.raw`try{const k="restocash:chunk-recovery-attempted";const recover=(r,ev)=>{const m=String(r||"").toLowerCase();if(!m.includes("failed to fetch dynamically imported module")&&!m.includes("error loading dynamically imported module")&&!m.includes("importing a module script failed")&&!m.includes("loading chunk")&&!m.includes("dynamically imported module"))return;if(ev&&typeof ev.preventDefault==="function"){ev.preventDefault();}try{const now=Date.now();const raw=sessionStorage.getItem(k);let data={count:0,time:0};if(raw){try{data=JSON.parse(raw);}catch(e){}}if(!data.time||(now-data.time>8000)){data={count:0,time:now};}if(data.count<4){data.count++;data.time=now;sessionStorage.setItem(k,JSON.stringify(data));setTimeout(()=>{window.location.reload();},1000);}else{sessionStorage.removeItem(k);}}catch(e){setTimeout(()=>{window.location.reload();},1000);}};window.addEventListener("error",e=>recover(e.message||"",e));window.addEventListener("unhandledrejection",e=>recover(e.reason?.message||String(e.reason||""),e));}catch(e){}`,
       },
@@ -355,9 +360,13 @@ function RootComponent() {
     };
 
     const applyStudioEdits = (edits: Record<string, any>) => {
-      // Never apply published/legacy DOM edits to the Developer Studio workspace itself
+      // Never apply published/legacy DOM edits to the Developer Studio workspace or Auth pages
       const currentPath = window.location.pathname.replace(/\/+$/, "") || "/";
-      if (currentPath.startsWith("/admin/studio")) {
+      if (
+        currentPath.startsWith("/admin/studio") ||
+        currentPath.startsWith("/login") ||
+        currentPath.startsWith("/reset-password")
+      ) {
         resetPublishedStudioEdits();
         return;
       }
@@ -548,7 +557,11 @@ function RootComponent() {
         document.head.appendChild(styleEl);
       }
       const currentPath = window.location.pathname.replace(/\/+$/, "") || "/";
-      if (currentPath.startsWith("/admin/studio")) {
+      if (
+        currentPath.startsWith("/admin/studio") ||
+        currentPath.startsWith("/login") ||
+        currentPath.startsWith("/reset-password")
+      ) {
         styleEl.textContent = "";
         return;
       }

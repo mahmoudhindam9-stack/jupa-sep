@@ -1112,7 +1112,7 @@ function CaptainPage() {
   };
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col font-cairo">
+    <div className="min-h-screen bg-background text-foreground flex flex-col">
       {/* 1. Permanent Fixed Main Top Bar */}
       <AppMainNavbar />
 

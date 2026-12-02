@@ -1,6 +1,7 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import * as XLSX from "xlsx";
 import { erpStore, type Account, type JournalEntry } from "@/shared/services/erpStore";
+import { exportSheetsToXlsx } from "@/shared/utils/financialReportDates";
 import {
   printAccountingDocument,
   printRawHtml,
@@ -51,6 +52,10 @@ export type FinancialReportTabId =
 
 interface AdvancedFinancialReportsSuiteProps {
   initialSection?: FinancialReportTabId;
+  lockedTab?: FinancialReportTabId;
+  statementViewMode?: "all" | "income" | "balance_sheet";
+  externalDateFrom?: string;
+  externalDateTo?: string;
   compactHeader?: boolean;
 }
 
@@ -150,9 +155,13 @@ export interface ComputedAccountDiagnostic {
 
 export function AdvancedFinancialReportsSuite({
   initialSection = "account_status",
+  lockedTab,
+  statementViewMode = "all",
+  externalDateFrom,
+  externalDateTo,
   compactHeader = false,
 }: AdvancedFinancialReportsSuiteProps) {
-  const [activeTab, setActiveTab] = useState<FinancialReportTabId>(initialSection);
+  const [activeTab, setActiveTab] = useState<FinancialReportTabId>(lockedTab || initialSection);
   const [searchQuery, setSearchQuery] = useState("");
   const [levelFilter, setLevelFilter] = useState<string>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -160,9 +169,26 @@ export function AdvancedFinancialReportsSuite({
     "all",
   );
   const [hideZeroBalances, setHideZeroBalances] = useState<boolean>(false);
-  const [dateFrom, setDateFrom] = useState<string>("");
-  const [dateTo, setDateTo] = useState<string>("");
+  const [dateFrom, setDateFrom] = useState<string>(externalDateFrom || "");
+  const [dateTo, setDateTo] = useState<string>(externalDateTo || "");
   const [summaryMode, setSummaryMode] = useState<"groups" | "active_only" | "by_type">("groups");
+  const [, setStoreTick] = useState(0);
+
+  useEffect(() => {
+    if (lockedTab) setActiveTab(lockedTab);
+  }, [lockedTab]);
+
+  useEffect(() => {
+    if (externalDateFrom !== undefined) setDateFrom(externalDateFrom);
+  }, [externalDateFrom]);
+
+  useEffect(() => {
+    if (externalDateTo !== undefined) setDateTo(externalDateTo);
+  }, [externalDateTo]);
+
+  useEffect(() => {
+    return erpStore.subscribe(() => setStoreTick((t) => t + 1));
+  }, []);
 
   // Account Status Detail Modal state
   const [inspectedAccountCode, setInspectedAccountCode] = useState<string | null>(null);
@@ -1242,7 +1268,8 @@ export function AdvancedFinancialReportsSuite({
         </div>
       )}
 
-      {/* Report Type Selector Pills */}
+      {/* Report Type Selector Pills (hidden when locked to a single dedicated report) */}
+      {!lockedTab && (
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 print:hidden">
         {[
           {
@@ -1315,6 +1342,7 @@ export function AdvancedFinancialReportsSuite({
           );
         })}
       </div>
+      )}
 
       {/* Common Date & Account Filter Bar */}
       <Card className="rounded-2xl border-border/80 print:hidden">
@@ -2513,51 +2541,172 @@ export function AdvancedFinancialReportsSuite({
           <div className="flex flex-wrap items-center justify-between gap-3 bg-card p-4 rounded-2xl border">
             <div>
               <h3 className="text-base font-black text-foreground">
-                القوائم المالية الختامية الموحدة (قائمة الدخل • المركز المالي • التدفقات النقدية)
+                {statementViewMode === "income"
+                  ? "قائمة الدخل (الأرباح والخسائر)"
+                  : statementViewMode === "balance_sheet"
+                    ? "قائمة المركز المالي / الميزانية العمومية"
+                    : "القوائم المالية الختامية الموحدة (قائمة الدخل • المركز المالي • التدفقات النقدية)"}
               </h3>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="print"
-                onClick={() => handlePrintFinancialStatements("all")}
-                className="font-bold text-xs rounded-xl gap-1.5"
-              >
-                <Printer size={14} />
-                طباعة كافة القوائم المالية معاً
-              </Button>
-              <Button
-                size="sm"
-                variant="print"
-                onClick={() => handlePrintFinancialStatements("income")}
-                className="font-bold text-xs rounded-xl gap-1.5"
-              >
-                <Printer size={14} />
-                طباعة قائمة الدخل
-              </Button>
-              <Button
-                size="sm"
-                variant="print"
-                onClick={() => handlePrintFinancialStatements("balance_sheet")}
-                className="font-bold text-xs rounded-xl gap-1.5"
-              >
-                <Printer size={14} />
-                طباعة الميزانية العمومية
-              </Button>
-              <Button
-                size="sm"
-                variant="print"
-                onClick={() => handlePrintFinancialStatements("cash_flow")}
-                className="font-bold text-xs rounded-xl gap-1.5"
-              >
-                <Printer size={14} />
-                طباعة التدفقات النقدية
-              </Button>
+              {statementViewMode === "all" && (
+                <Button
+                  size="sm"
+                  variant="print"
+                  onClick={() => handlePrintFinancialStatements("all")}
+                  className="font-bold text-xs rounded-xl gap-1.5"
+                >
+                  <Printer size={14} />
+                  طباعة كافة القوائم المالية معاً
+                </Button>
+              )}
+              {(statementViewMode === "all" || statementViewMode === "income") && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="print"
+                    onClick={() => handlePrintFinancialStatements("income")}
+                    className="font-bold text-xs rounded-xl gap-1.5"
+                  >
+                    <Printer size={14} />
+                    طباعة قائمة الدخل
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="excel"
+                    onClick={() => {
+                      const rows = [
+                        ...statementsData.revenues.map((r) => ({
+                          البند: "الإيرادات",
+                          "كود الحساب": r.code,
+                          "اسم الحساب": r.name,
+                          "المبلغ (USD)": Number(r.closingBalanceAbs.toFixed(2)),
+                        })),
+                        {
+                          البند: "إجمالي الإيرادات",
+                          "كود الحساب": "",
+                          "اسم الحساب": "",
+                          "المبلغ (USD)": Number(statementsData.totalRevenue.toFixed(2)),
+                        },
+                        ...statementsData.expenses.map((e) => ({
+                          البند: "المصروفات",
+                          "كود الحساب": e.code,
+                          "اسم الحساب": e.name,
+                          "المبلغ (USD)": Number(e.closingBalanceAbs.toFixed(2)),
+                        })),
+                        {
+                          البند: "إجمالي المصروفات",
+                          "كود الحساب": "",
+                          "اسم الحساب": "",
+                          "المبلغ (USD)": Number(statementsData.totalExpense.toFixed(2)),
+                        },
+                        {
+                          البند: "صافي الربح / (الخسارة)",
+                          "كود الحساب": "",
+                          "اسم الحساب": "",
+                          "المبلغ (USD)": Number(statementsData.netIncome.toFixed(2)),
+                        },
+                      ];
+                      exportSheetsToXlsx(`قائمة_الدخل_${dateFrom || "all"}_${dateTo || "all"}`, [
+                        { name: "قائمة الدخل", rows },
+                      ]);
+                    }}
+                    className="font-bold text-xs rounded-xl gap-1.5"
+                  >
+                    <FileSpreadsheet size={14} />
+                    تصدير Excel
+                  </Button>
+                </>
+              )}
+              {(statementViewMode === "all" || statementViewMode === "balance_sheet") && (
+                <>
+                  <Button
+                    size="sm"
+                    variant="print"
+                    onClick={() => handlePrintFinancialStatements("balance_sheet")}
+                    className="font-bold text-xs rounded-xl gap-1.5"
+                  >
+                    <Printer size={14} />
+                    طباعة الميزانية العمومية
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="excel"
+                    onClick={() => {
+                      const rows = [
+                        ...statementsData.assets.map((a) => ({
+                          القسم: "الأصول",
+                          "كود الحساب": a.code,
+                          "اسم الحساب": a.name,
+                          "الرصيد (USD)": Number(a.closingBalanceAbs.toFixed(2)),
+                        })),
+                        {
+                          القسم: "إجمالي الأصول",
+                          "كود الحساب": "",
+                          "اسم الحساب": "",
+                          "الرصيد (USD)": Number(statementsData.totalAssets.toFixed(2)),
+                        },
+                        ...statementsData.liabilities.map((l) => ({
+                          القسم: "الالتزامات",
+                          "كود الحساب": l.code,
+                          "اسم الحساب": l.name,
+                          "الرصيد (USD)": Number(l.closingBalanceAbs.toFixed(2)),
+                        })),
+                        ...statementsData.equity.map((eq) => ({
+                          القسم: "حقوق الملكية",
+                          "كود الحساب": eq.code,
+                          "اسم الحساب": eq.name,
+                          "الرصيد (USD)": Number(eq.closingBalanceAbs.toFixed(2)),
+                        })),
+                        {
+                          القسم: "صافي أرباح الفترة",
+                          "كود الحساب": "",
+                          "اسم الحساب": "أرباح / خسائر الفترة",
+                          "الرصيد (USD)": Number(statementsData.netIncome.toFixed(2)),
+                        },
+                        {
+                          القسم: "إجمالي الالتزامات وحقوق الملكية",
+                          "كود الحساب": "",
+                          "اسم الحساب": "",
+                          "الرصيد (USD)": Number(
+                            (
+                              statementsData.totalLiabilities + statementsData.totalEquityWithIncome
+                            ).toFixed(2),
+                          ),
+                        },
+                      ];
+                      exportSheetsToXlsx(`الميزانية_العمومية_${dateFrom || "all"}_${dateTo || "all"}`, [
+                        { name: "الميزانية العمومية", rows },
+                      ]);
+                    }}
+                    className="font-bold text-xs rounded-xl gap-1.5"
+                  >
+                    <FileSpreadsheet size={14} />
+                    تصدير Excel
+                  </Button>
+                </>
+              )}
+              {statementViewMode === "all" && (
+                <Button
+                  size="sm"
+                  variant="print"
+                  onClick={() => handlePrintFinancialStatements("cash_flow")}
+                  className="font-bold text-xs rounded-xl gap-1.5"
+                >
+                  <Printer size={14} />
+                  طباعة التدفقات النقدية
+                </Button>
+              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div
+            className={`grid grid-cols-1 ${
+              statementViewMode === "all" ? "lg:grid-cols-2" : ""
+            } gap-6`}
+          >
             {/* Income Statement Card */}
+            {(statementViewMode === "all" || statementViewMode === "income") && (
             <Card className="rounded-2xl">
               <CardHeader className="pb-3 border-b flex flex-row items-center justify-between">
                 <div>
@@ -2641,8 +2790,10 @@ export function AdvancedFinancialReportsSuite({
                 </div>
               </CardContent>
             </Card>
+            )}
 
             {/* Balance Sheet Card */}
+            {(statementViewMode === "all" || statementViewMode === "balance_sheet") && (
             <Card className="rounded-2xl">
               <CardHeader className="pb-3 border-b flex flex-row items-center justify-between">
                 <div>
@@ -2730,9 +2881,11 @@ export function AdvancedFinancialReportsSuite({
                 </div>
               </CardContent>
             </Card>
+            )}
           </div>
 
           {/* Cash Flow Statement Card */}
+          {statementViewMode === "all" && (
           <Card className="rounded-2xl">
             <CardHeader className="pb-3 border-b flex flex-row items-center justify-between">
               <div>
@@ -2796,6 +2949,7 @@ export function AdvancedFinancialReportsSuite({
               </div>
             </CardContent>
           </Card>
+          )}
         </div>
       )}
 
@@ -2812,35 +2966,59 @@ export function AdvancedFinancialReportsSuite({
                   تقرير حركة العملات والمعادل بالدولار (Multi-Currency Financial Summary)
                 </CardTitle>
               </div>
-              <Button
-                size="sm"
-                variant="print"
-                onClick={() =>
-                  printAccountingDocument({
-                    title: "تقرير حركة العملات والمعادل بالدولار الأمريكي",
-                    subtitle: "ملخص الحركات المالية حسب عملة القيد",
-                    columns: [
-                      { key: "currency", label: "العملة" },
-                      { key: "txCount", label: "عدد الحركات" },
-                      { key: "origDebit", label: "إجمالي المدين (بالعملة)" },
-                      { key: "origCredit", label: "إجمالي الدائن (بالعملة)" },
-                      { key: "usdDebit", label: "المعادل مدين (USD)" },
-                      { key: "usdCredit", label: "المعادل دائن (USD)" },
-                    ],
-                    rows: currencyBreakdown.map((c) => ({
-                      currency: c.currency,
-                      txCount: c.txCount,
-                      origDebit: fmtNum(c.origDebit),
-                      origCredit: fmtNum(c.origCredit),
-                      usdDebit: `$${fmtNum(c.usdDebit)}`,
-                      usdCredit: `$${fmtNum(c.usdCredit)}`,
-                    })),
-                  })
-                }
-                className="font-bold text-xs rounded-xl gap-1.5"
-              >
-                <Printer size={14} /> طباعة تقرير العملات
-              </Button>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="print"
+                  onClick={() =>
+                    printAccountingDocument({
+                      title: "تقرير حركة العملات والمعادل بالدولار الأمريكي",
+                      subtitle: "ملخص الحركات المالية حسب عملة القيد",
+                      columns: [
+                        { key: "currency", label: "العملة" },
+                        { key: "txCount", label: "عدد الحركات" },
+                        { key: "origDebit", label: "إجمالي المدين (بالعملة)" },
+                        { key: "origCredit", label: "إجمالي الدائن (بالعملة)" },
+                        { key: "usdDebit", label: "المعادل مدين (USD)" },
+                        { key: "usdCredit", label: "المعادل دائن (USD)" },
+                      ],
+                      rows: currencyBreakdown.map((c) => ({
+                        currency: c.currency,
+                        txCount: c.txCount,
+                        origDebit: fmtNum(c.origDebit),
+                        origCredit: fmtNum(c.origCredit),
+                        usdDebit: `$${fmtNum(c.usdDebit)}`,
+                        usdCredit: `$${fmtNum(c.usdCredit)}`,
+                      })),
+                    })
+                  }
+                  className="font-bold text-xs rounded-xl gap-1.5"
+                >
+                  <Printer size={14} /> طباعة تقرير العملات
+                </Button>
+                <Button
+                  size="sm"
+                  variant="excel"
+                  onClick={() => {
+                    exportSheetsToXlsx(`التقارير_التحليلية_${dateFrom || "all"}_${dateTo || "all"}`, [
+                      {
+                        name: "حركة العملات",
+                        rows: currencyBreakdown.map((c) => ({
+                          العملة: c.currency,
+                          "عدد الحركات": c.txCount,
+                          "إجمالي المدين (بالعملة)": Number(c.origDebit.toFixed(2)),
+                          "إجمالي الدائن (بالعملة)": Number(c.origCredit.toFixed(2)),
+                          "المعادل مدين (USD)": Number(c.usdDebit.toFixed(2)),
+                          "المعادل دائن (USD)": Number(c.usdCredit.toFixed(2)),
+                        })),
+                      },
+                    ]);
+                  }}
+                  className="font-bold text-xs rounded-xl gap-1.5"
+                >
+                  <FileSpreadsheet size={14} /> تصدير Excel
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="p-0">
               <div className="overflow-x-auto">

@@ -133,7 +133,7 @@ export function ConflictResolutionModal({
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && !isProcessing && onClose()}>
-      <DialogContent className="max-w-xl text-right font-cairo sm:rounded-2xl">
+      <DialogContent className="max-w-xl text-right sm:rounded-2xl">
         <DialogHeader>
           <div className="flex items-center gap-2 justify-end mb-1">
             <Badge variant="destructive" className="font-mono text-xs gap-1">

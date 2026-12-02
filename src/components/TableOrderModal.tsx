@@ -717,7 +717,6 @@ export function TableOrderModal({
     <div
       className="fixed inset-0 z-50 bg-background text-foreground flex flex-col overflow-hidden animate-in fade-in duration-150"
       dir={lang === "ar" ? "rtl" : "ltr"}
-      style={{ fontFamily: '"Tajawal", "Cairo", system-ui, sans-serif' }}
     >
       {/* 1. Compact Header (No explanatory subtitle, no duplicate cart button) */}
       <header className="px-3 sm:px-6 py-2.5 bg-card border-b border-border flex items-center justify-between gap-2 shrink-0">

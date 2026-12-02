@@ -110,6 +110,11 @@ import {
   getShopCustomFieldsDisplayList,
   MallShopCustomFieldsInputs,
 } from "@/components/mall/EditShopDataAdminPanel";
+import {
+  getActiveUserPermissionsSync,
+  hasAnyRequestedPermission,
+  PERMISSIONS_UPDATED_EVENT,
+} from "@/shared/services/userAuthorization";
 
 export const Route = createFileRoute("/admin/mall")({
   head: () => ({ meta: [{ title: "إدارة المول - النظام الشامل" }] }),
@@ -160,6 +165,19 @@ function MallManagementPage() {
   const location = useLocation();
   const tabParam = extractTabParam(location.search, (location as any).searchStr);
   const [viewMode, setViewMode] = useViewMode("mall", "grid");
+  const [activePerms, setActivePerms] = useState<Record<string, boolean>>(() =>
+    getActiveUserPermissionsSync(),
+  );
+
+  useEffect(() => {
+    const refreshPerms = () => setActivePerms(getActiveUserPermissionsSync());
+    window.addEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+    const unsub = erpStore.subscribe(refreshPerms);
+    return () => {
+      window.removeEventListener(PERMISSIONS_UPDATED_EVENT, refreshPerms);
+      unsub();
+    };
+  }, []);
 
   const openMallSubpage = (tabKey: string) => {
     navigate({
@@ -1648,44 +1666,50 @@ function MallManagementPage() {
               : "space-y-3 animate-in fade-in duration-200"
           }
         >
-          <Card
-            onClick={() => openMallSubpage("shops")}
-            className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-primary/50 hover:shadow-md transition flex items-center justify-between gap-4"
-          >
-            <div className="flex items-center gap-3.5">
-              <div className="rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 p-3">
-                <Building2 size={22} />
-              </div>
-              <h3 className="font-black text-base text-foreground group-hover:text-primary transition-colors">
-                دليل المحلات والوحدات التجارية
-              </h3>
-            </div>
-            <Badge variant="secondary" className="font-bold">
-              {totalShops} وحدة
-            </Badge>
-          </Card>
-
-          <Card
-            onClick={() => openMallSubpage("edit_shops")}
-            className="group cursor-pointer rounded-2xl border border-indigo-500/30 bg-card p-5 hover:border-indigo-500 hover:shadow-md transition flex items-center justify-between gap-4"
-          >
-            <div className="flex items-center gap-3.5">
-              <div className="rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 p-3">
-                <Edit size={22} />
-              </div>
-              <div>
-                <h3 className="font-black text-base text-foreground group-hover:text-indigo-600 transition-colors">
-                  تعديل بيانات المحلات والحقول المخصصة
+          {hasAnyRequestedPermission(activePerms, ["page_mall_shops"]) && (
+            <Card
+              data-perm-key="page_mall_shops"
+              onClick={() => openMallSubpage("shops")}
+              className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-primary/50 hover:shadow-md transition flex items-center justify-between gap-4"
+            >
+              <div className="flex items-center gap-3.5">
+                <div className="rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 p-3">
+                  <Building2 size={22} />
+                </div>
+                <h3 className="font-black text-base text-foreground group-hover:text-primary transition-colors">
+                  دليل المحلات والوحدات التجارية
                 </h3>
-                <p className="text-[11px] text-muted-foreground font-semibold mt-0.5">
-                  الأرقام التسلسلية، حالة الإنشاء، المواقع التلقائية، ومنشئ الحقول المخصصة
-                </p>
               </div>
-            </div>
-            <Badge variant="outline" className="font-bold border-indigo-200 text-indigo-700">
-              إدارة شاملة
-            </Badge>
-          </Card>
+              <Badge variant="secondary" className="font-bold">
+                {totalShops} وحدة
+              </Badge>
+            </Card>
+          )}
+
+          {hasAnyRequestedPermission(activePerms, ["page_mall_edit_shops"]) && (
+            <Card
+              data-perm-key="page_mall_edit_shops"
+              onClick={() => openMallSubpage("edit_shops")}
+              className="group cursor-pointer rounded-2xl border border-indigo-500/30 bg-card p-5 hover:border-indigo-500 hover:shadow-md transition flex items-center justify-between gap-4"
+            >
+              <div className="flex items-center gap-3.5">
+                <div className="rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 p-3">
+                  <Edit size={22} />
+                </div>
+                <div>
+                  <h3 className="font-black text-base text-foreground group-hover:text-indigo-600 transition-colors">
+                    تعديل بيانات المحلات والحقول المخصصة
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground font-semibold mt-0.5">
+                    الأرقام التسلسلية، حالة الإنشاء، المواقع التلقائية، ومنشئ الحقول المخصصة
+                  </p>
+                </div>
+              </div>
+              <Badge variant="outline" className="font-bold border-indigo-200 text-indigo-700">
+                إدارة شاملة
+              </Badge>
+            </Card>
+          )}
         </div>
       )}
 
@@ -2000,73 +2024,85 @@ function MallManagementPage() {
                 : "space-y-3"
             }
           >
-            <Card
-              onClick={() => openMallSubpage("contracts")}
-              className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-indigo-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
-            >
-              <div className="flex items-center gap-3.5">
-                <div className="rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 p-3">
-                  <Building2 size={22} />
+            {hasAnyRequestedPermission(activePerms, ["page_mall_contracts"]) && (
+              <Card
+                data-perm-key="page_mall_contracts"
+                onClick={() => openMallSubpage("contracts")}
+                className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-indigo-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="rounded-xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 p-3">
+                    <Building2 size={22} />
+                  </div>
+                  <h3 className="font-black text-base text-foreground group-hover:text-indigo-600 transition-colors underline">
+                    عقود الإيجار السارية والوحدات المشغولة
+                  </h3>
                 </div>
-                <h3 className="font-black text-base text-foreground group-hover:text-indigo-600 transition-colors underline">
-                  عقود الإيجار السارية والوحدات المشغولة
-                </h3>
-              </div>
-              <Badge variant="outline" className="font-bold">
-                {rentedShops} عقد
-              </Badge>
-            </Card>
+                <Badge variant="outline" className="font-bold">
+                  {rentedShops} عقد
+                </Badge>
+              </Card>
+            )}
 
-            <Card
-              onClick={() => setIsContractModalOpen(true)}
-              className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-emerald-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
-            >
-              <div className="flex items-center gap-3.5">
-                <div className="rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 p-3">
-                  <FileText size={22} />
+            {hasAnyRequestedPermission(activePerms, ["page_mall_new_contract"]) && (
+              <Card
+                data-perm-key="page_mall_new_contract"
+                onClick={() => setIsContractModalOpen(true)}
+                className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-emerald-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 p-3">
+                    <FileText size={22} />
+                  </div>
+                  <h3 className="font-black text-base text-foreground group-hover:text-emerald-600 transition-colors underline">
+                    عمل عقد إيجار جديد أو تجديد عقد
+                  </h3>
                 </div>
-                <h3 className="font-black text-base text-foreground group-hover:text-emerald-600 transition-colors underline">
-                  عمل عقد إيجار جديد أو تجديد عقد
-                </h3>
-              </div>
-              <Badge variant="outline" className="font-bold">
-                إبرام عقد
-              </Badge>
-            </Card>
+                <Badge variant="outline" className="font-bold">
+                  إبرام عقد
+                </Badge>
+              </Card>
+            )}
 
-            <Card
-              onClick={() => setIsTerminationModalOpen(true)}
-              className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-rose-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
-            >
-              <div className="flex items-center gap-3.5">
-                <div className="rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 p-3">
-                  <XCircle size={22} />
+            {hasAnyRequestedPermission(activePerms, ["page_mall_terminate_contract"]) && (
+              <Card
+                data-perm-key="page_mall_terminate_contract"
+                onClick={() => setIsTerminationModalOpen(true)}
+                className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-rose-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 p-3">
+                    <XCircle size={22} />
+                  </div>
+                  <h3 className="font-black text-base text-foreground group-hover:text-rose-600 transition-colors underline">
+                    فسخ تعاقد وإخلاء وحدة
+                  </h3>
                 </div>
-                <h3 className="font-black text-base text-foreground group-hover:text-rose-600 transition-colors underline">
-                  فسخ تعاقد وإخلاء وحدة
-                </h3>
-              </div>
-              <Badge variant="outline" className="font-bold">
-                إخلاء
-              </Badge>
-            </Card>
+                <Badge variant="outline" className="font-bold">
+                  إخلاء
+                </Badge>
+              </Card>
+            )}
 
-            <Card
-              onClick={() => setIsArchiveModalOpen(true)}
-              className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-blue-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
-            >
-              <div className="flex items-center gap-3.5">
-                <div className="rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400 p-3">
-                  <Archive size={22} />
+            {hasAnyRequestedPermission(activePerms, ["page_mall_archive"]) && (
+              <Card
+                data-perm-key="page_mall_archive"
+                onClick={() => setIsArchiveModalOpen(true)}
+                className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-blue-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
+              >
+                <div className="flex items-center gap-3.5">
+                  <div className="rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400 p-3">
+                    <Archive size={22} />
+                  </div>
+                  <h3 className="font-black text-base text-foreground group-hover:text-blue-600 transition-colors underline">
+                    أرشيف العقود المفسوخة ({terminatedArchive.length})
+                  </h3>
                 </div>
-                <h3 className="font-black text-base text-foreground group-hover:text-blue-600 transition-colors underline">
-                  أرشيف العقود المفسوخة ({terminatedArchive.length})
-                </h3>
-              </div>
-              <Badge variant="outline" className="font-bold">
-                الأرشيف
-              </Badge>
-            </Card>
+                <Badge variant="outline" className="font-bold">
+                  الأرشيف
+                </Badge>
+              </Card>
+            )}
           </div>
         </div>
       )}
@@ -2231,22 +2267,25 @@ function MallManagementPage() {
               : "space-y-3 animate-in fade-in duration-200"
           }
         >
-          <Card
-            onClick={() => openMallSubpage("rep_occupancy")}
-            className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-emerald-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
-          >
-            <div className="flex items-center gap-3.5">
-              <div className="rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 p-3">
-                <FileSpreadsheet size={22} />
+          {hasAnyRequestedPermission(activePerms, ["page_mall_reports"]) && (
+            <Card
+              data-perm-key="page_mall_reports"
+              onClick={() => openMallSubpage("rep_occupancy")}
+              className="group cursor-pointer rounded-2xl border border-border/80 bg-card p-5 hover:border-emerald-500/50 hover:shadow-md transition flex items-center justify-between gap-4"
+            >
+              <div className="flex items-center gap-3.5">
+                <div className="rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 p-3">
+                  <FileSpreadsheet size={22} />
+                </div>
+                <h3 className="font-black text-base text-foreground group-hover:text-emerald-600 transition-colors underline">
+                  تقرير حالة المول ونسب الإشغال والعقود
+                </h3>
               </div>
-              <h3 className="font-black text-base text-foreground group-hover:text-emerald-600 transition-colors underline">
-                تقرير حالة المول ونسب الإشغال والعقود
-              </h3>
-            </div>
-            <Badge variant="outline" className="font-bold">
-              {totalShops} وحدة
-            </Badge>
-          </Card>
+              <Badge variant="outline" className="font-bold">
+                {totalShops} وحدة
+              </Badge>
+            </Card>
+          )}
         </div>
       )}
 

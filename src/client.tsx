@@ -1,3 +1,7 @@
+import { installBrowserCompatPolyfills } from "./shared/utils/browserCompatPolyfills";
+
+installBrowserCompatPolyfills();
+
 import { createRoot, hydrateRoot } from "react-dom/client";
 import { RouterProvider } from "@tanstack/react-router";
 import { StartClient } from "@tanstack/react-start/client";

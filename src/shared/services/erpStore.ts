@@ -143,10 +143,24 @@ export class ERPStore {
       this.saveState();
       this.saveToIDB(this.state);
     }
+    const isInternalSyncShift = (s: any): boolean => {
+      if (!s || typeof s !== "object") return false;
+      const id = String(s.id || "").trim();
+      const shiftNum = String(s.shift_number || s.auto_shift_number || "").trim().toUpperCase();
+      const cashier = String(s.cashier_name || "").trim().toLowerCase();
+      return (
+        id === "GLOBAL_USERS_DIRECTORY_SYNC_V1" ||
+        id === "all-park-reset" ||
+        shiftNum === "USERS_DIRECTORY_SYNC" ||
+        shiftNum === "GLOBAL_USERS_DIRECTORY_SYNC_V1" ||
+        cashier === "usersdirectorysync"
+      );
+    };
+
     // Clean and validate park shifts: ensure integrity without arbitrary suppression
     if (this.state.parkShifts && this.state.parkShifts.length > 0) {
       const validShifts = this.state.parkShifts.filter((s: any) => {
-        return Boolean(s && s.id && (s.shift_number || s.auto_shift_number));
+        return Boolean(s && s.id && (s.shift_number || s.auto_shift_number) && !isInternalSyncShift(s));
       });
       if (validShifts.length !== this.state.parkShifts.length) {
         shiftAuditService.logShiftAction({
@@ -164,10 +178,24 @@ export class ERPStore {
         const activeExists = this.state.parkShifts.some(
           (s) => s.id === this.state.parkActiveShift?.id,
         );
-        if (!activeExists || this.state.parkActiveShift.status !== "open") {
+        if (!activeExists || this.state.parkActiveShift.status !== "open" || isInternalSyncShift(this.state.parkActiveShift)) {
           this.state.parkActiveShift = null;
         }
       }
+      this.saveState();
+    }
+    if (this.state.restaurantShifts && this.state.restaurantShifts.length > 0) {
+      const validRestShifts = this.state.restaurantShifts.filter((s: any) => !isInternalSyncShift(s));
+      const hadBadActive = isInternalSyncShift(this.state.restaurantActiveShift);
+      if (validRestShifts.length !== this.state.restaurantShifts.length || hadBadActive) {
+        this.state.restaurantShifts = validRestShifts;
+        if (hadBadActive) {
+          this.state.restaurantActiveShift = null;
+        }
+        this.saveState();
+      }
+    } else if (isInternalSyncShift(this.state.restaurantActiveShift)) {
+      this.state.restaurantActiveShift = null;
       this.saveState();
     }
     this.deduplicateSalesTreasuryTransactions(false);
@@ -357,9 +385,25 @@ export class ERPStore {
               const currentUpdated = this.state._updatedAt || 0;
 
               if (idbEntriesCount > currentEntriesCount || idbUpdated > currentUpdated) {
+                const isSyncShift = (s: any) => {
+                  if (!s || typeof s !== "object") return false;
+                  const id = String(s.id || "").trim();
+                  const num = String(s.shift_number || s.auto_shift_number || "").trim().toUpperCase();
+                  const cashier = String(s.cashier_name || "").trim().toLowerCase();
+                  return (
+                    id === "GLOBAL_USERS_DIRECTORY_SYNC_V1" ||
+                    id === "all-park-reset" ||
+                    num === "USERS_DIRECTORY_SYNC" ||
+                    num === "GLOBAL_USERS_DIRECTORY_SYNC_V1" ||
+                    cashier === "usersdirectorysync"
+                  );
+                };
                 const cleanedIdbShifts = (idbState.parkShifts || []).filter((s: any) => {
-                  return Boolean(s && s.id && (s.shift_number || s.auto_shift_number));
+                  return Boolean(s && s.id && (s.shift_number || s.auto_shift_number) && !isSyncShift(s));
                 });
+                const cleanedIdbRestaurantShifts = (idbState.restaurantShifts || []).filter(
+                  (s: any) => !isSyncShift(s),
+                );
                 this.state = {
                   ...this.getDefaultState(),
                   ...idbState,
@@ -385,9 +429,15 @@ export class ERPStore {
                   parkShifts: idbState.park_sales_hard_zero_reset_v4_2026_09_03
                     ? cleanedIdbShifts
                     : [],
-                  parkActiveShift: idbState.park_sales_hard_zero_reset_v4_2026_09_03
-                    ? idbState.parkActiveShift || null
-                    : null,
+                  parkActiveShift:
+                    idbState.park_sales_hard_zero_reset_v4_2026_09_03 &&
+                    !isSyncShift(idbState.parkActiveShift)
+                      ? idbState.parkActiveShift || null
+                      : null,
+                  restaurantShifts: cleanedIdbRestaurantShifts,
+                  restaurantActiveShift: isSyncShift(idbState.restaurantActiveShift)
+                    ? null
+                    : idbState.restaurantActiveShift || null,
                   parkTicketTransactions: idbState.park_sales_hard_zero_reset_v4_2026_09_03
                     ? idbState.parkTicketTransactions || []
                     : [],
@@ -761,17 +811,52 @@ export class ERPStore {
             : [],
           parkShifts: isFreshFinancialStart && parsed.park_sales_hard_zero_reset_v4_2026_09_03
             ? (parsed.parkShifts || []).filter((s: any) => {
-                return Boolean(s && s.id && (s.shift_number || s.auto_shift_number));
+                const id = String(s?.id || "").trim();
+                const num = String(s?.shift_number || s?.auto_shift_number || "").trim().toUpperCase();
+                const cashier = String(s?.cashier_name || "").trim().toLowerCase();
+                return Boolean(
+                  s &&
+                    s.id &&
+                    (s.shift_number || s.auto_shift_number) &&
+                    id !== "GLOBAL_USERS_DIRECTORY_SYNC_V1" &&
+                    id !== "all-park-reset" &&
+                    num !== "USERS_DIRECTORY_SYNC" &&
+                    num !== "GLOBAL_USERS_DIRECTORY_SYNC_V1" &&
+                    cashier !== "usersdirectorysync",
+                );
               })
             : [],
           parkActiveShift: isFreshFinancialStart && parsed.park_sales_hard_zero_reset_v4_2026_09_03
-            ? parsed.parkActiveShift || null
+            ? parsed.parkActiveShift &&
+              String(parsed.parkActiveShift.id || "").trim() !== "GLOBAL_USERS_DIRECTORY_SYNC_V1" &&
+              String(parsed.parkActiveShift.shift_number || "").trim().toUpperCase() !== "USERS_DIRECTORY_SYNC"
+              ? parsed.parkActiveShift
+              : null
             : null,
           park_sales_hard_zero_reset_v4_2026_09_03: true,
           park_shifts_v2_hard_reset_2026_09_03: true,
           park_shifts_cleared_2026_09_03_clean: true,
-          restaurantShifts: isFreshFinancialStart ? parsed.restaurantShifts || [] : [],
-          restaurantActiveShift: isFreshFinancialStart ? parsed.restaurantActiveShift || null : null,
+          restaurantShifts: isFreshFinancialStart
+            ? (parsed.restaurantShifts || []).filter((s: any) => {
+                const id = String(s?.id || "").trim();
+                const num = String(s?.shift_number || "").trim().toUpperCase();
+                const cashier = String(s?.cashier_name || "").trim().toLowerCase();
+                return (
+                  id !== "GLOBAL_USERS_DIRECTORY_SYNC_V1" &&
+                  id !== "all-park-reset" &&
+                  num !== "USERS_DIRECTORY_SYNC" &&
+                  num !== "GLOBAL_USERS_DIRECTORY_SYNC_V1" &&
+                  cashier !== "usersdirectorysync"
+                );
+              })
+            : [],
+          restaurantActiveShift: isFreshFinancialStart
+            ? parsed.restaurantActiveShift &&
+              String(parsed.restaurantActiveShift.id || "").trim() !== "GLOBAL_USERS_DIRECTORY_SYNC_V1" &&
+              String(parsed.restaurantActiveShift.shift_number || "").trim().toUpperCase() !== "USERS_DIRECTORY_SYNC"
+              ? parsed.restaurantActiveShift
+              : null
+            : null,
           restaurantRefundRecords: isFreshFinancialStart ? parsed.restaurantRefundRecords || [] : [],
           orders: isFreshFinancialStart ? parsed.orders || [] : [],
           sales_invoices: isFreshFinancialStart ? parsed.sales_invoices || [] : [],
@@ -1776,13 +1861,73 @@ export class ERPStore {
     return candidate;
   }
 
+  normalizeSupplierCategory(category?: string): "restaurant" | "park" | "maintenance" | "other" {
+    const raw = String(category || "")
+      .trim()
+      .toLowerCase();
+    if (raw === "restaurant" || raw === "المطعم") return "restaurant";
+    if (raw === "park" || raw === "الحديقة" || raw === "garden") return "park";
+    if (raw === "maintenance" || raw === "الصيانة") return "maintenance";
+    return "other";
+  }
+
+  canDeleteSupplier(id: string): {
+    allowed: boolean;
+    reason?: string;
+    transactionCount: number;
+  } {
+    const sup = (this.state.suppliers || []).find((s) => s.id === id);
+    if (!sup) {
+      return { allowed: false, reason: "المورد غير موجود", transactionCount: 0 };
+    }
+    const accCode = String(sup.account_code || "").trim();
+    const linkedVouchers = (this.state.vouchers || []).filter(
+      (v) =>
+        !v.deleted &&
+        (v.supplier_id === id || (accCode && v.supplier_account_code === accCode)),
+    ).length;
+    const linkedPOs = (this.state.purchaseOrders || []).filter(
+      (po) => po.supplier_id === id && po.status !== "cancelled",
+    ).length;
+    const linkedInvDocs = (this.state.inventoryDocuments || []).filter(
+      (doc) => doc.supplier_id === id && doc.status !== "cancelled",
+    ).length;
+    const linkedJournals = accCode
+      ? (this.state.journalEntries || []).filter((je) =>
+          (je.lines || []).some((l) => l.account_code === accCode),
+        ).length
+      : 0;
+    const txCount = linkedVouchers + linkedPOs + linkedInvDocs + linkedJournals;
+    const hasBalance = Math.abs(Number(sup.balance || 0)) > 0.001;
+
+    if (txCount > 0 || hasBalance) {
+      const reasons: string[] = [];
+      if (linkedVouchers > 0) reasons.push(`${linkedVouchers} سند مالي`);
+      if (linkedPOs > 0) reasons.push(`${linkedPOs} أمر شراء`);
+      if (linkedInvDocs > 0) reasons.push(`${linkedInvDocs} مستند مخزني`);
+      if (linkedJournals > 0) reasons.push(`${linkedJournals} قيد يومية`);
+      if (hasBalance) reasons.push(`رصيد قائم (${Number(sup.balance).toLocaleString()})`);
+      return {
+        allowed: false,
+        transactionCount: txCount,
+        reason: `لا يمكن حذف المورد "${sup.name_ar}" حفاظاً على سلامة الحركات التاريخية لوجود: ${reasons.join("، ")}.`,
+      };
+    }
+    return { allowed: true, transactionCount: 0 };
+  }
+
   addSupplier(
     name_ar: string,
     phone?: string,
     openingBalance: number = 0,
     account_code?: string,
     currency: string = "USD",
+    category?: "restaurant" | "park" | "maintenance" | "other",
+    extra?: { email?: string; address?: string; notes?: string },
   ) {
+    const cleanName = String(name_ar || "").trim();
+    if (!cleanName) throw new Error("يرجى إدخال اسم المورد");
+
     this.ensureSupplierParentHierarchy(currency || "USD");
 
     let targetAccountCode = account_code ? String(account_code).trim() : "";
@@ -1796,8 +1941,8 @@ export class ERPStore {
       if (!this.state.accounts.some((a) => a.code === targetAccountCode)) {
         const newAcc: Account = {
           code: targetAccountCode,
-          name_ar: `مورد - ${name_ar}`,
-          name_en: `Supplier - ${name_ar}`,
+          name_ar: `مورد - ${cleanName}`,
+          name_en: `Supplier - ${cleanName}`,
           type: "liability",
           level: 4,
           parent_code: "24010",
@@ -1820,8 +1965,8 @@ export class ERPStore {
               : "24010";
         this.state.accounts.push({
           code: targetAccountCode,
-          name_ar: `مورد - ${name_ar}`,
-          name_en: `Supplier - ${name_ar}`,
+          name_ar: `مورد - ${cleanName}`,
+          name_en: `Supplier - ${cleanName}`,
           type: "liability",
           level: 4,
           parent_code: inferredParent,
@@ -1835,11 +1980,17 @@ export class ERPStore {
       }
     }
 
+    const resolvedCategory = this.normalizeSupplierCategory(category);
     const supplier: Supplier = {
-      id: "sup-" + Date.now(),
-      name_ar,
+      id: "sup-" + Date.now() + "-" + Math.floor(Math.random() * 1000),
+      name_ar: cleanName,
       phone: phone || "",
-      balance: openingBalance,
+      email: extra?.email || "",
+      address: extra?.address || "",
+      notes: extra?.notes || "",
+      category: resolvedCategory,
+      balance: Number(openingBalance) || 0,
+      opening_balance: Number(openingBalance) || 0,
       account_code: targetAccountCode,
       currency: currency || "USD",
       deleted: false,
@@ -1851,36 +2002,56 @@ export class ERPStore {
     this.logAction(
       "ADMIN",
       "إضافة مورد جديد",
-      `تم تسجيل المورد: ${name_ar} وإنشاء/ربط حسابه الشجري رقم (${targetAccountCode}) تحت بند الموردين (24010)`,
+      `تم تسجيل المورد: ${cleanName} (${resolvedCategory}) وإنشاء/ربط حسابه الشجري رقم (${targetAccountCode}) تحت بند الموردين (24010)`,
       "CREATE",
     );
     this.notify();
     return { supplier, account_code: targetAccountCode, isNewAccount };
   }
-  deleteSupplier(id: string) {
+
+  deleteSupplier(id: string, options?: { throwOnHistory?: boolean }) {
     const sup = this.state.suppliers.find((s) => s.id === id);
-    if (sup) {
-      sup.deleted = true;
-      this.saveState();
-      this.logAction("ADMIN", "حذف مورد (حذف مؤقت)", `تم حذف المورد #${id} مؤقتاً`, "DELETE");
-      this.notify();
+    if (!sup) {
+      if (options?.throwOnHistory) throw new Error("المورد غير موجود");
+      return { success: false, blocked: true, reason: "المورد غير موجود" };
     }
+    const check = this.canDeleteSupplier(id);
+    if (!check.allowed) {
+      if (options?.throwOnHistory) {
+        throw new Error(check.reason || "لا يمكن حذف المورد لارتباطه بحركات تاريخية");
+      }
+      return { success: false, blocked: true, reason: check.reason };
+    }
+    sup.deleted = true;
+    this.saveState();
+    this.logAction("ADMIN", "حذف مورد", `تم حذف المورد: ${sup.name_ar} (#${id})`, "DELETE");
+    this.notify();
+    return { success: true, blocked: false };
   }
+
   updateSupplier(id: string, payload: Partial<Supplier>) {
     const sup = this.state.suppliers.find((s) => s.id === id);
     if (sup) {
-      Object.assign(sup, payload);
-      // If account_code changed, sync
-      if (payload.account_code) {
-        const acc = this.state.accounts.find((a) => a.code === payload.account_code);
+      const nextPayload: Partial<Supplier> = { ...payload };
+      if (payload.category !== undefined) {
+        nextPayload.category = this.normalizeSupplierCategory(payload.category);
+      }
+      Object.assign(sup, nextPayload);
+      const targetCode = payload.account_code || sup.account_code;
+      if (targetCode) {
+        const acc = this.state.accounts.find((a) => a.code === targetCode);
         if (acc && payload.name_ar) {
-          acc.name_ar = `مورد - ${payload.name_ar}`;
+          acc.name_ar = `مورد - ${payload.name_ar.trim()}`;
+        }
+        if (acc && payload.currency) {
+          acc.currency = payload.currency;
         }
       }
       this.saveState();
       this.logAction("ADMIN", "تعديل بيانات مورد", `تم تعديل المورد: ${sup.name_ar}`, "UPDATE");
       this.notify();
     }
+    return sup;
   }
   updateSupplierBalance(id: string, amount: number) {
     const sup = this.state.suppliers.find((s) => s.id === id);
@@ -2791,19 +2962,33 @@ export class ERPStore {
         throw new Error("الحساب غير موجود");
       }
     }
-    if (payload.code && payload.code !== code) {
-      if (this.state.accounts.some((a) => a.code === payload.code))
+    if (payload.code && payload.code.trim() !== code) {
+      const nextCode = payload.code.trim();
+      if (!nextCode) throw new Error("كود الحساب الجديد غير صالح");
+      if (this.state.accounts.some((a) => a.code === nextCode))
         throw new Error("كود الحساب الجديد مستخدم بالفعل لحساب آخر");
+      payload = { ...payload, code: nextCode };
       this.state.accounts.forEach((a) => {
-        if (a.parent_code === code) a.parent_code = payload.code;
+        if (a.parent_code === code) a.parent_code = nextCode;
       });
-      this.state.journalEntries.forEach((je) => {
+      (this.state.journalEntries || []).forEach((je) => {
         je.lines?.forEach((l) => {
-          if (l.account_code === code) l.account_code = payload.code!;
+          if (l.account_code === code) l.account_code = nextCode;
         });
       });
-      this.state.suppliers.forEach((s) => {
-        if (s.account_code === code) s.account_code = payload.code!;
+      (this.state.vouchers || []).forEach((v) => {
+        if (v.account_code === code) v.account_code = nextCode;
+        if (v.supplier_account_code === code) v.supplier_account_code = nextCode;
+        if (v.customer_account_code === code) v.customer_account_code = nextCode;
+      });
+      (this.state.treasuries || []).forEach((t) => {
+        if (t.account_code === code) t.account_code = nextCode;
+      });
+      (this.state.suppliers || []).forEach((s) => {
+        if (s.account_code === code) s.account_code = nextCode;
+      });
+      (this.state.parkCustomers || []).forEach((c) => {
+        if (c.account_code === code) c.account_code = nextCode;
       });
     }
     const oldBinding = acc.system_binding;
@@ -2836,34 +3021,107 @@ export class ERPStore {
       this.notify();
     }
   }
-  deleteAccount(code: string, forceDelete: boolean = false) {
+  canDeleteAccount(code: string): {
+    allowed: boolean;
+    hasHistory: boolean;
+    hasChildren: boolean;
+    hasEntityLinks: boolean;
+    reason?: string;
+    counts: {
+      children: number;
+      journals: number;
+      vouchers: number;
+      treasuries: number;
+      suppliers: number;
+      customers: number;
+    };
+  } {
+    const acc = (this.state.accounts || []).find((a) => a.code === code);
+    if (!acc) {
+      return {
+        allowed: false,
+        hasHistory: false,
+        hasChildren: false,
+        hasEntityLinks: false,
+        reason: "الحساب غير موجود في دليل الحسابات",
+        counts: { children: 0, journals: 0, vouchers: 0, treasuries: 0, suppliers: 0, customers: 0 },
+      };
+    }
+    const children = (this.state.accounts || []).filter((a) => a.parent_code === code).length;
+    const journals = (this.state.journalEntries || []).filter((je) =>
+      (je.lines || []).some((l) => l.account_code === code),
+    ).length;
+    const vouchers = (this.state.vouchers || []).filter(
+      (v) =>
+        !v.deleted &&
+        (v.account_code === code ||
+          v.supplier_account_code === code ||
+          v.customer_account_code === code),
+    ).length;
+    const treasuries = (this.state.treasuries || []).filter(
+      (t) => !t.deleted && t.account_code === code,
+    ).length;
+    const suppliers = (this.state.suppliers || []).filter(
+      (s) => !s.deleted && s.account_code === code,
+    ).length;
+    const customers = (this.state.parkCustomers || []).filter(
+      (c) => c.account_code === code,
+    ).length;
+    const hasBalance =
+      Math.abs(Number(acc.balance || 0)) > 0.001 ||
+      Math.abs(Number(acc.initial_balance || 0)) > 0.001;
+
+    const hasChildren = children > 0;
+    const hasHistory = journals > 0 || vouchers > 0 || hasBalance;
+    const hasEntityLinks = treasuries > 0 || suppliers > 0 || customers > 0;
+
+    if (hasChildren || hasHistory || hasEntityLinks) {
+      const parts: string[] = [];
+      if (children > 0) parts.push(`${children} حساب فرعي`);
+      if (journals > 0) parts.push(`${journals} قيد يومية`);
+      if (vouchers > 0) parts.push(`${vouchers} سند مالي`);
+      if (treasuries > 0) parts.push(`${treasuries} خزينة/بنك`);
+      if (suppliers > 0) parts.push(`${suppliers} مورد`);
+      if (customers > 0) parts.push(`${customers} عميل`);
+      if (hasBalance) parts.push(`رصيد غير صفري`);
+      return {
+        allowed: false,
+        hasHistory,
+        hasChildren,
+        hasEntityLinks,
+        reason: `لا يمكن حذف الحساب (${acc.code} - ${acc.name_ar}) حفاظاً على سلامة البيانات التاريخية لوجود: ${parts.join("، ")}.`,
+        counts: { children, journals, vouchers, treasuries, suppliers, customers },
+      };
+    }
+
+    return {
+      allowed: true,
+      hasHistory: false,
+      hasChildren: false,
+      hasEntityLinks: false,
+      counts: { children: 0, journals: 0, vouchers: 0, treasuries: 0, suppliers: 0, customers: 0 },
+    };
+  }
+  deleteAccount(code: string, _forceDelete: boolean = false) {
     const index = this.state.accounts.findIndex((a) => a.code === code);
     if (index === -1) throw new Error("الحساب غير موجود في الدليل القابل للحذف");
     const acc = this.state.accounts[index];
-    const hasChildren = this.state.accounts.some((a) => a.parent_code === code);
-    if (hasChildren && !forceDelete) {
+    const check = this.canDeleteAccount(code);
+
+    if (check.hasChildren) {
       throw new Error(
-        "لا يمكن حذف حساب رئيسي يمتلك حسابات فرعية تحته. قم بحذف أو نقل الحسابات الفرعية أولاً، أو استخدم خيار الحذف القسري.",
+        check.reason ||
+          "لا يمكن حذف حساب رئيسي يمتلك حسابات فرعية تحته. قم بحذف أو نقل الحسابات الفرعية أولاً.",
       );
     }
-    const hasJournals = this.state.journalEntries.some((je) =>
-      je.lines?.some((l) => l.account_code === code),
-    );
-    if (hasJournals && !forceDelete) {
-      acc.status = "inactive";
-      this.saveState();
-      this.logAction(
-        "ADMIN",
-        "تعطيل حساب مرتبط بقيود",
-        `الحساب ${acc.name_ar} (${acc.code}) مرتبط بقيود محاسبية، تم تحويل حالته إلى معطل بدلاً من الحذف الفيزيائي لحفظ الشجرة والنزاهة المالية.`,
-        "UPDATE",
+
+    if (check.hasHistory || check.hasEntityLinks) {
+      throw new Error(
+        check.reason ||
+          "لا يمكن حذف حساب مرتبط بحركات أو قيود محاسبية تاريخية. يمكنك تعطيل الحساب فقط لحفظ النزاهة المالية.",
       );
-      this.notify();
-      return {
-        softDeleted: true,
-        message: "الحساب مرتبط بقيود محاسبية، تم تعطيله بدلاً من الحذف لحفظ النزاهة المالية.",
-      };
     }
+
     this.state.accounts.splice(index, 1);
     this.recalculateAccountBalances();
     this.saveState();
@@ -8722,13 +8980,61 @@ export class ERPStore {
     return this.state.journalEntries || [];
   }
 
+  canDeleteCustomer(id: string): {
+    allowed: boolean;
+    reason?: string;
+    transactionCount: number;
+  } {
+    const customers = this.getParkCustomers();
+    const cust = customers.find((c) => c.id === id);
+    if (!cust) {
+      return { allowed: false, reason: "العميل غير موجود", transactionCount: 0 };
+    }
+    const accCode = String(cust.account_code || "").trim();
+    const linkedVouchers = (this.state.vouchers || []).filter(
+      (v) =>
+        !v.deleted &&
+        (v.customer_id === id || (accCode && v.customer_account_code === accCode)),
+    ).length;
+    const linkedTickets = (this.state.parkTicketTransactions || []).filter(
+      (tx) => tx.customer_id === id,
+    ).length;
+    const linkedJournals = accCode
+      ? (this.state.journalEntries || []).filter((je) =>
+          (je.lines || []).some((l) => l.account_code === accCode),
+        ).length
+      : 0;
+    const linkedAcc = accCode
+      ? (this.state.accounts || []).find((a) => a.code === accCode)
+      : undefined;
+    const hasBalance = Math.abs(Number(linkedAcc?.balance || 0)) > 0.001;
+    const txCount = linkedVouchers + linkedTickets + linkedJournals;
+
+    if (txCount > 0 || hasBalance) {
+      const parts: string[] = [];
+      if (linkedVouchers > 0) parts.push(`${linkedVouchers} سند مالي`);
+      if (linkedTickets > 0) parts.push(`${linkedTickets} فاتورة/تذكرة`);
+      if (linkedJournals > 0) parts.push(`${linkedJournals} قيد يومية`);
+      if (hasBalance) parts.push(`رصيد قائم (${Number(linkedAcc?.balance || 0).toLocaleString()})`);
+      return {
+        allowed: false,
+        transactionCount: txCount,
+        reason: `لا يمكن حذف العميل "${cust.name_ar}" حفاظاً على سلامة الحركات التاريخية لوجود: ${parts.join("، ")}.`,
+      };
+    }
+    return { allowed: true, transactionCount: 0 };
+  }
+
   addParkCustomer(customer: Partial<ParkCustomer>) {
     this.ensureCustomerParentHierarchy();
     const cleanName = (customer.name_ar || "عميل جديد").trim();
+    if (!cleanName) throw new Error("يرجى إدخال اسم العميل");
     const code =
       customer.account_code && /^\d+$/.test(customer.account_code.trim())
         ? customer.account_code.trim()
         : this.getNextCustomerAccountCode();
+    const openingBal = Number(customer.opening_balance || 0);
+    const curr = customer.currency || "USD";
 
     const existingAcc = (this.state.accounts || []).find((a) => a.code === code);
     if (!existingAcc) {
@@ -8736,25 +9042,33 @@ export class ERPStore {
         id: "acc-cust-" + Date.now(),
         code,
         name_ar: `عميل - ${cleanName}`,
+        name_en: `Customer - ${cleanName}`,
         type: "asset",
+        level: 4,
         category: "current_assets",
         parent_code: "13020",
-        balance: 0,
-        initial_balance: 0,
+        balance: openingBal,
+        initial_balance: openingBal,
+        currency: curr,
         status: "active",
         system_binding: "general",
       });
     }
 
     const newCust: ParkCustomer = {
-      id: "cust-park-" + Date.now(),
+      id: "cust-park-" + Date.now() + "-" + Math.floor(Math.random() * 1000),
       name_ar: cleanName,
       phone: customer.phone || "",
+      email: customer.email || "",
+      address: customer.address || "",
       company: customer.company || "",
+      currency: curr,
+      opening_balance: openingBal,
       notes: customer.notes || "",
       account_code: code,
     };
     this.state.parkCustomers = [...this.getParkCustomers(), newCust];
+    this.recalculateAccountBalances();
     this.saveState();
     this.logAction(
       "ADMIN",
@@ -8762,6 +9076,7 @@ export class ERPStore {
       `تم إضافة العميل ${newCust.name_ar} وربطه بالحساب المحاسبي الفرعي (المستوى 4) رقم #${code}`,
       "CREATE",
     );
+    this.notify();
     return newCust;
   }
 
@@ -8770,12 +9085,18 @@ export class ERPStore {
     phone: string = "",
     company: string = "",
     customAccountCode?: string,
+    extra?: { email?: string; address?: string; notes?: string; currency?: string; opening_balance?: number },
   ) {
     const customer = this.addParkCustomer({
       name_ar,
       phone,
       company,
       account_code: customAccountCode,
+      email: extra?.email,
+      address: extra?.address,
+      notes: extra?.notes,
+      currency: extra?.currency,
+      opening_balance: extra?.opening_balance,
     });
     return {
       customer,
@@ -8783,24 +9104,53 @@ export class ERPStore {
     };
   }
 
+  updateCustomer(id: string, updates: Partial<ParkCustomer>) {
+    return this.updateParkCustomer(id, updates);
+  }
+
   updateParkCustomer(id: string, updates: Partial<ParkCustomer>) {
-    this.state.parkCustomers = (this.state.parkCustomers || DEFAULT_PARK_CUSTOMERS).map((c) => {
+    let updatedCust: ParkCustomer | undefined;
+    this.state.parkCustomers = this.getParkCustomers().map((c) => {
       if (c.id !== id) return c;
       const next = { ...c, ...updates };
-      if (updates.name_ar && next.account_code) {
+      updatedCust = next;
+      if (next.account_code) {
         const acc = (this.state.accounts || []).find((a) => a.code === next.account_code);
-        if (acc) acc.name_ar = `عميل - ${updates.name_ar.trim()}`;
+        if (acc) {
+          if (updates.name_ar) acc.name_ar = `عميل - ${updates.name_ar.trim()}`;
+          if (updates.currency) acc.currency = updates.currency;
+        }
       }
       return next;
     });
     this.saveState();
+    if (updatedCust) {
+      this.logAction("ADMIN", "تعديل بيانات عميل", `تم تعديل بيانات العميل: ${updatedCust.name_ar}`, "UPDATE");
+    }
+    this.notify();
+    return updatedCust;
   }
 
-  deleteParkCustomer(id: string) {
-    this.state.parkCustomers = (this.state.parkCustomers || DEFAULT_PARK_CUSTOMERS).filter(
-      (c) => c.id !== id,
-    );
+  deleteCustomer(id: string, options?: { throwOnHistory?: boolean }) {
+    return this.deleteParkCustomer(id, options);
+  }
+
+  deleteParkCustomer(id: string, options?: { throwOnHistory?: boolean }) {
+    const check = this.canDeleteCustomer(id);
+    if (!check.allowed) {
+      if (options?.throwOnHistory) {
+        throw new Error(check.reason || "لا يمكن حذف العميل لارتباطه بحركات تاريخية");
+      }
+      return { success: false, blocked: true, reason: check.reason };
+    }
+    const existing = this.getParkCustomers().find((c) => c.id === id);
+    this.state.parkCustomers = this.getParkCustomers().filter((c) => c.id !== id);
     this.saveState();
+    if (existing) {
+      this.logAction("ADMIN", "حذف عميل", `تم حذف العميل: ${existing.name_ar} (#${id})`, "DELETE");
+    }
+    this.notify();
+    return { success: true, blocked: false };
   }
 
   getParkOperationalTreasuries(): ParkOperationalTreasury[] {

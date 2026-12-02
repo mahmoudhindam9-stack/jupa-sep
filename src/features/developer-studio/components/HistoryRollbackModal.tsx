@@ -157,7 +157,7 @@ export function HistoryRollbackModal({
   return (
     <aside
       data-testid="studio-history-drawer"
-      className="absolute top-0 left-0 bottom-0 z-40 flex w-[360px] sm:w-[440px] flex-col border-r border-border bg-card/98 backdrop-blur-md shadow-2xl overflow-hidden text-right font-cairo"
+      className="absolute top-0 left-0 bottom-0 z-40 flex w-[360px] sm:w-[440px] flex-col border-r border-border bg-card/98 backdrop-blur-md shadow-2xl overflow-hidden text-right"
     >
       <div className="shrink-0 p-3 pb-2.5 border-b border-border flex items-center justify-between gap-2 bg-muted/20">
         <div className="flex items-center gap-2 min-w-0">

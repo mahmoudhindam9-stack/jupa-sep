@@ -302,16 +302,21 @@ const BUILTIN_COMPONENT_LIBRARY: Array<{
   },
 ];
 
+const EMPTY_STUDIO_EDITS: Record<string, StudioDomEdit> = {};
+const EMPTY_STUDIO_PAGES: Record<string, any> = {};
+const EMPTY_STUDIO_ELEMENTS: Record<string, any> = {};
+const EMPTY_REUSABLE_COMPONENTS: any[] = [];
+
 export function LiveAppPreview({
   route,
   initialEdits,
-  publishedEdits = {},
+  publishedEdits = EMPTY_STUDIO_EDITS,
   publishedRevision = 1,
   designSystem = DEFAULT_STUDIO_DESIGN_SYSTEM,
-  pages = {},
+  pages = EMPTY_STUDIO_PAGES,
   activePageId = "page_dashboard",
-  elements = {},
-  reusableComponents = [],
+  elements = EMPTY_STUDIO_ELEMENTS,
+  reusableComponents = EMPTY_REUSABLE_COMPONENTS,
   onEditsChange,
   onSelectPage,
   onAddPage,
@@ -332,7 +337,7 @@ export function LiveAppPreview({
   onDiscardChanges,
 }: Props) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-  const editsRef = useRef<Record<string, StudioDomEdit>>(initialEdits || {});
+  const editsRef = useRef<Record<string, StudioDomEdit>>(initialEdits || EMPTY_STUDIO_EDITS);
   const lastCommittedEditsRef = useRef<Record<string, StudioDomEdit> | null>(null);
   const selfCommittedSetRef = useRef<WeakSet<object>>(new WeakSet());
   const readyRef = useRef(false);
@@ -875,12 +880,12 @@ export function LiveAppPreview({
   // Keep iframe synchronized with undo/redo, Draft vs Published toggle, and Design System tokens
   // Skip full restore echo when the change originated from this LiveAppPreview instance itself
   useEffect(() => {
-    const snapshot = initialEdits || {};
+    const snapshot = initialEdits || EMPTY_STUDIO_EDITS;
     const isSelfCommit =
       previewSource === "draft" &&
       (snapshot === lastCommittedEditsRef.current || selfCommittedSetRef.current.has(snapshot));
     editsRef.current = snapshot;
-    setEdits(snapshot);
+    setEdits((prev) => (prev === snapshot ? prev : snapshot));
     if (ready && !isSelfCommit) {
       send({
         action: "restore",
@@ -5587,7 +5592,7 @@ export function LiveAppPreview({
 
                     {/* Read-only DOM Selector Info */}
                     <div className="p-2.5 rounded-xl bg-muted/50 border space-y-1 text-[10px] font-mono">
-                      <div className="font-bold text-foreground font-cairo">معلومات العنصر (Read-Only):</div>
+                      <div className="font-bold text-foreground">معلومات العنصر (Read-Only):</div>
                       <div className="break-all">Tag: &lt;{selected.tag}&gt;</div>
                       <div className="break-all">Selector: {selected.selector}</div>
                       <div>

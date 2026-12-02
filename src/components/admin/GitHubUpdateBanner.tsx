@@ -106,7 +106,7 @@ export function GitHubUpdateBanner() {
 
       {/* Release Notes Dialog */}
       <Dialog open={showModal} onOpenChange={setShowModal}>
-        <DialogContent className="font-cairo max-w-lg">
+        <DialogContent className="max-w-lg">
           <DialogHeader className="text-right">
             <DialogTitle className="text-lg font-black flex items-center gap-2">
               <ArrowUpCircle className="text-amber-600" size={22} />
