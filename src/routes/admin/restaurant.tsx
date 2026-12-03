@@ -7,7 +7,6 @@ import {
   ClipboardList,
   Clock,
   Edit,
-  Eye,
   FileSpreadsheet,
   Grid3X3,
   History,
@@ -397,14 +396,6 @@ function RestaurantHubPage() {
       badge: `${openShifts.length} نشطة`,
       onClick: () => setIsLauncherOpen(true),
       permissionKeys: ["restaurant_open_shift", "pos", "pos_access", "orders", "orders_create_custom"],
-    },
-    {
-      title: "معاينة صفحة الكاشير",
-      icon: Eye,
-      color: "from-blue-500/20 to-indigo-500/20 text-blue-600 dark:text-blue-400",
-      badge: "POS",
-      onClick: () => navigate({ to: "/pos" }),
-      permissionKeys: ["pos", "pos_access", "orders", "orders_create_custom"],
     },
     {
       title: "شاشة طلبات العملاء (Captain)",

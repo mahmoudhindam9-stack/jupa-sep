@@ -26,9 +26,18 @@ import {
   KeyRound,
   Copy,
   Mail,
+  Plus,
+  Layers,
 } from "lucide-react";
-import { erpStore, UserPermission, SystemUser } from "@/shared/services/erpStore";
+import { erpStore, UserPermission, SystemUser, type PermissionTier } from "@/shared/services/erpStore";
 import { authService } from "@/features/auth/services/authService";
+import {
+  BASE_SYSTEM_ROLE_OPTIONS,
+  countEnabledCatalogPermissions,
+  normalizeTierPermissions,
+  resolveTierForUser,
+  sanitizeTierBaseRole,
+} from "@/shared/services/permissionTiers";
 import {
   DEFAULT_NEW_USER_PASSWORD,
   inspectManagedUserConditions,
@@ -43,6 +52,7 @@ import {
   getPendingUserError,
   getPendingUserSyncCount,
   hasPendingUserChange,
+  pushUsersDirectorySnapshotToSupabase,
   queueUserChange,
   startUserSync,
   syncPendingUserChanges,
@@ -327,6 +337,9 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
   const { toast } = useToast();
   const [erpState, setErpState] = useState(erpStore.getState());
   const [localUsers, setLocalUsers] = useState<SystemUser[]>(() => localLoginUsers());
+  const [permissionTiers, setPermissionTiers] = useState<PermissionTier[]>(() =>
+    erpStore.getPermissionTiers(),
+  );
   const [activeAuthUser, setActiveAuthUser] = useState("");
   const [actorProfile, setActorProfile] = useState<any>(null);
   const [isCloudSyncActive, setIsCloudSyncActive] = useState<boolean>(false);
@@ -343,6 +356,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         "";
       setActiveAuthUser(active);
       setLocalUsers(localLoginUsers());
+      setPermissionTiers(erpStore.getPermissionTiers());
     }
   }, []);
 
@@ -351,6 +365,14 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
   const [userToDelete, setUserToDelete] = useState<string | null>(null);
 
   // Form State (New users automatically receive default password admin@123456)
+  const defaultNewUserTier = useMemo(() => {
+    return (
+      permissionTiers.find((t) => t.id === "cashier") ||
+      permissionTiers.find((t) => t.baseRole === "cashier") ||
+      permissionTiers[0]
+    );
+  }, [permissionTiers]);
+
   const [form, setForm] = useState(() => ({
     employee_code: erpStore.getNextEmployeeCode(),
     full_name: "",
@@ -360,13 +382,29 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
     password: DEFAULT_NEW_USER_PASSWORD,
     confirmPassword: DEFAULT_NEW_USER_PASSWORD,
     role: "cashier",
+    permission_tier_id: "cashier",
   }));
   const [editing, setEditing] = useState<SystemUser | null>(null);
   const [isConfirmUpsertOpen, setIsConfirmUpsertOpen] = useState(false);
   const [sendingResetForUserId, setSendingResetForUserId] = useState<string | null>(null);
   const [copiedSupabaseResetUrl, setCopiedSupabaseResetUrl] = useState(false);
 
-  // Permissions Modal State
+  // Permissions Studio State (Tier Mode in Permissions Page + Per-User override from Users Directory)
+  const [selectedTier, setSelectedTier] = useState<PermissionTier | null>(null);
+  const [tierPickerSearch, setTierPickerSearch] = useState<string>("");
+  const [pendingSwitchTier, setPendingSwitchTier] = useState<PermissionTier | null>(null);
+  const [isTierModalOpen, setIsTierModalOpen] = useState(false);
+  const [editingTierMeta, setEditingTierMeta] = useState<PermissionTier | null>(null);
+  const [tierForm, setTierForm] = useState({
+    nameAr: "",
+    nameEn: "",
+    descriptionAr: "",
+    baseRole: "cashier" as string,
+    copyFromTierId: "cashier" as string,
+  });
+  const [isConfirmDeleteTierOpen, setIsConfirmDeleteTierOpen] = useState(false);
+  const [tierToDelete, setTierToDelete] = useState<PermissionTier | null>(null);
+
   const [permissionsUser, setPermissionsUser] = useState<SystemUser | null>(null);
   const [editedPermissions, setEditedPermissions] = useState<UserPermission | null>(null);
   const [savedPermissionsSnapshot, setSavedPermissionsSnapshot] = useState<Record<string, boolean> | null>(null);
@@ -504,15 +542,16 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       }
       setIsCloudSyncActive(true);
       setLocalUsers(localLoginUsers());
+      setPermissionTiers(erpStore.getPermissionTiers());
       setErpState({ ...erpStore.getState() });
       setPendingSyncCount(getPendingUserSyncCount());
       notifyPermissionsUpdated();
       toast({
-        title: "تمت مزامنة المستخدمين مع قاعدة البيانات ✓",
+        title: "تمت مزامنة المستخدمين وطبقات الصلاحيات ✓",
         description:
           summary.syncedCount > 0
             ? `تمت مزامنة ${summary.syncedCount} حساب/تعديل مع قاعدة البيانات بنجاح.`
-            : `جميع المستخدمين (${localLoginUsers().length}) وجداول الصلاحيات متطابقون مع قاعدة البيانات (Supabase).`,
+            : `جميع المستخدمين (${localLoginUsers().length}) وطبقات الصلاحيات (${erpStore.getPermissionTiers().length}) متطابقون مع قاعدة البيانات.`,
       });
     } catch (err: any) {
       toast({
@@ -535,6 +574,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       if (!mounted) return;
       setErpState({ ...erpStore.getState() });
       setLocalUsers(localLoginUsers());
+      setPermissionTiers(erpStore.getPermissionTiers());
       setPendingSyncCount(getPendingUserSyncCount());
     };
 
@@ -570,6 +610,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
 
         setIsCloudSyncActive(result.connected);
         setLocalUsers(localLoginUsers());
+        setPermissionTiers(erpStore.getPermissionTiers());
         setErpState(erpStore.getState());
         setPendingSyncCount(getPendingUserSyncCount());
         setUserDirectoryStatus("ready");
@@ -650,13 +691,19 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       return;
     }
 
+    const selectedFormTier =
+      permissionTiers.find((t) => t.id === form.permission_tier_id) || undefined;
+    const effectiveRole = sanitizeTierBaseRole(selectedFormTier?.baseRole || form.role);
+
     if (
       !canGrantElevatedPermissions(erpState, actorProfile) &&
-      (form.role === "admin" || form.role === "super_admin")
+      (effectiveRole === "admin" ||
+        effectiveRole === "super_admin" ||
+        selectedFormTier?.id === "super_admin")
     ) {
       toast({
-        title: "لا يمكن منح دور مدير",
-        description: "لا يمكن إلا للمدير الأعلى إنشاء حساب مدير أو منحه صلاحيات كاملة.",
+        title: "لا يمكن منح طبقة مدير عام",
+        description: "لا يمكن إلا للمدير الأعلى إنشاء حساب مدير أو منحه طبقة الصلاحيات الكاملة.",
         variant: "destructive",
       });
       return;
@@ -671,7 +718,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         phone: form.phone,
         password: form.password,
         passwordConfirmation: form.confirmPassword,
-        role: form.role,
+        role: effectiveRole,
         hosted: true,
         requireEmail: true,
         requirePassword: !editing || hasPasswordInput,
@@ -698,18 +745,54 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       }
 
       if (editing) {
-        const permissions =
-          validatedForm.role !== editing.role
-            ? limitPermissionsToActor(
-                defaultPermissionsForRole(validatedForm.role),
-                actorPermissions,
-              )
-            : editing.permissions ||
-              erpState.userPermissions[editing.username] ||
-              defaultPermissionsForRole(form.role);
-        assertNoPrivilegeEscalation(permissions as any, validatedForm.role, actorPermissions);
+        const tierChanged =
+          Boolean(selectedFormTier) &&
+          selectedFormTier?.id !== editing.permission_tier_id;
+        const roleChanged = validatedForm.role !== editing.role;
 
-        // 1. Save locally first (Local-First)
+        let resolvedEditPermissions: UserPermission;
+        if (selectedFormTier && (tierChanged || roleChanged)) {
+          resolvedEditPermissions = limitPermissionsToActor(
+            normalizeTierPermissions(
+              selectedFormTier.permissions,
+              validatedForm.role,
+              selectedFormTier.id,
+            ),
+            actorPermissions,
+          ) as UserPermission;
+        } else {
+          resolvedEditPermissions =
+            editing.permissions ||
+            erpState.userPermissions[editing.username] ||
+            (selectedFormTier
+              ? normalizeTierPermissions(
+                  selectedFormTier.permissions,
+                  validatedForm.role,
+                  selectedFormTier.id,
+                )
+              : defaultPermissionsForRole(validatedForm.role));
+        }
+
+        // Always protect root/admin account from losing login/HR access during user update
+        const editUname = String(validatedForm.username || "").trim().toLowerCase();
+        if (editUname === "admin") {
+          resolvedEditPermissions = {
+            ...resolvedEditPermissions,
+            super_admin_full_access: true,
+            users_roles: true,
+            system_manage_users: true,
+            page_hr: true,
+            page_hr_permissions: true,
+          };
+        }
+
+        assertNoPrivilegeEscalation(
+          resolvedEditPermissions as any,
+          validatedForm.role,
+          actorPermissions,
+        );
+
+        // 1. Save locally first (Local-First) while preserving password unless explicitly updated
         const updatedMustChangePassword = hasPasswordInput
           ? isDefaultTemporaryPassword(validatedForm.password)
           : editing.must_change_password;
@@ -721,8 +804,9 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
           username: validatedForm.username,
           email: validatedForm.email || editing.email || `${validatedForm.username}@restocash.com`,
           phone: validatedForm.phone,
-          role: validatedForm.role as any,
-          permissions,
+          role: editUname === "admin" ? "super_admin" : (validatedForm.role as any),
+          permission_tier_id: selectedFormTier?.id || editing.permission_tier_id,
+          permissions: resolvedEditPermissions,
           must_change_password: updatedMustChangePassword,
           ...(hasPasswordInput ? { password: validatedForm.password } : {}),
         };
@@ -736,7 +820,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         }
 
         erpStore.upsertUser(updatedLocalUser);
-        erpStore.updateUserPermission(updatedLocalUser.username, permissions);
+        erpStore.updateUserPermission(updatedLocalUser.username, resolvedEditPermissions);
         setLocalUsers(localLoginUsers());
         setErpState(erpStore.getState());
         notifyPermissionsUpdated();
@@ -755,7 +839,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
             full_name: updatedLocalUser.full_name,
             phone: updatedLocalUser.phone,
             role: updatedLocalUser.role,
-            permissions,
+            permissions: resolvedEditPermissions,
           },
         });
 
@@ -773,7 +857,8 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
           phone: "",
           password: DEFAULT_NEW_USER_PASSWORD,
           confirmPassword: DEFAULT_NEW_USER_PASSWORD,
-          role: "cashier",
+          role: defaultNewUserTier?.baseRole || "cashier",
+          permission_tier_id: defaultNewUserTier?.id || "cashier",
         });
         setIsConfirmUpsertOpen(false);
         setUserSubView("list");
@@ -782,16 +867,21 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
             ? "تم حفظ التعديلات محلياً ومزامنتها مع قاعدة البيانات ✓"
             : "تم حفظ التعديلات محلياً وجارٍ المزامنة مع قاعدة البيانات",
           description: syncResult.synced
-            ? `تم تحديث حساب (${updatedLocalUser.username}) برقم وظيفي (#${updatedLocalUser.employee_code}) وصلاحياته بنجاح.`
+            ? `تم تحديث حساب (${updatedLocalUser.username}) وطبقة صلاحياته (${selectedFormTier?.nameAr || updatedLocalUser.role}) بنجاح.`
             : `تم حفظ حساب (${updatedLocalUser.username}) محلياً وسيتم إكمال المزامنة السحابية تلقائياً.`,
         });
         return;
       }
 
-      const permissions = limitPermissionsToActor(
-        defaultPermissionsForRole(validatedForm.role),
-        actorPermissions,
-      );
+      const rawTierPermissions = selectedFormTier
+        ? normalizeTierPermissions(
+            selectedFormTier.permissions,
+            validatedForm.role,
+            selectedFormTier.id,
+          )
+        : defaultPermissionsForRole(validatedForm.role);
+
+      const permissions = limitPermissionsToActor(rawTierPermissions, actorPermissions);
       assertNoPrivilegeEscalation(permissions as any, validatedForm.role, actorPermissions);
 
       const emailToUse = validatedForm.email || `${validatedForm.username}@restocash.com`;
@@ -807,6 +897,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         email: emailToUse,
         phone: validatedForm.phone,
         role: validatedForm.role as any,
+        permission_tier_id: selectedFormTier?.id || validatedForm.role,
         password: initialPassword,
         must_change_password: requiresFirstLoginReset,
         permissions,
@@ -851,10 +942,12 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
           captain: { title: "كابتن صالة", dept: "الصالة والتوصيل" },
           kitchen: { title: "شيف مطبخ", dept: "المطبخ" },
         };
-        const mappedJob = roleJobTitleMap[validatedForm.role] || {
-          title: "موظف",
-          dept: "الصالة والتوصيل",
-        };
+        const mappedJob = selectedFormTier
+          ? { title: selectedFormTier.nameAr, dept: roleJobTitleMap[validatedForm.role]?.dept || "الإدارة" }
+          : roleJobTitleMap[validatedForm.role] || {
+              title: "موظف",
+              dept: "الصالة والتوصيل",
+            };
         try {
           erpStore.addEmployee({
             employee_code: requestedCode,
@@ -908,15 +1001,16 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         phone: "",
         password: DEFAULT_NEW_USER_PASSWORD,
         confirmPassword: DEFAULT_NEW_USER_PASSWORD,
-        role: "cashier",
+        role: defaultNewUserTier?.baseRole || "cashier",
+        permission_tier_id: defaultNewUserTier?.id || "cashier",
       });
       setIsConfirmUpsertOpen(false);
       setUserSubView("list");
       toast({
         title: syncResult.synced
-          ? "تم حفظ المستخدم الجديد ومزامنته مع قاعدة البيانات ✓"
-          : "تم حفظ المستخدم الجديد وتفعيل صلاحياته بنجاح ✓",
-        description: `تم إنشاء الحساب (${validatedForm.username}) وتفعيله في دليل المستخدمين والشات. سيُطلب من المستخدم إدخال بريده الشخصي وتعيين كلمة مرور جديدة عند أول تسجيل دخول.`,
+          ? "تم حفظ المستخدم الجديد وتفعيل طبقة صلاحياته ✓"
+          : "تم حفظ المستخدم الجديد وتفعيل طبقة صلاحياته محلياً ✓",
+        description: `تم إنشاء (${validatedForm.username}) وإسناد طبقة "${selectedFormTier?.nameAr || validatedForm.role}" كاملةً تلقائياً دون الحاجة لفتح صفحة الصلاحيات.`,
       });
     } catch (error: any) {
       toast({
@@ -993,6 +1087,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
 
   const startCreateNewUser = () => {
     setEditing(null);
+    const defaultTier = defaultNewUserTier;
     setForm({
       employee_code: erpStore.getNextEmployeeCode(),
       full_name: "",
@@ -1001,7 +1096,8 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       phone: "",
       password: DEFAULT_NEW_USER_PASSWORD,
       confirmPassword: DEFAULT_NEW_USER_PASSWORD,
-      role: "cashier",
+      role: defaultTier?.baseRole || "cashier",
+      permission_tier_id: defaultTier?.id || "cashier",
     });
     setUserSubView("create");
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1052,6 +1148,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
 
   const startEdit = (p: SystemUser) => {
     setEditing(p);
+    const resolvedTier = resolveTierForUser(p, permissionTiers);
     setForm({
       employee_code: p.employee_code || erpStore.getNextEmployeeCode(),
       full_name: p.full_name ?? "",
@@ -1060,19 +1157,14 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       phone: p.phone ?? "",
       password: "",
       confirmPassword: "",
-      role: p.role,
+      role: resolvedTier?.baseRole || p.role,
+      permission_tier_id: resolvedTier?.id || "",
     });
     setUserSubView("edit");
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const openPermissionsForUser = (user: SystemUser) => {
-    setPermissionsUser(user);
-    const statePermissions = erpState.userPermissions[user.username];
-    const profilePermissions =
-      user.permissions && Object.keys(user.permissions).length > 0 ? user.permissions : null;
-    const rawCurrent =
-      profilePermissions || statePermissions || defaultPermissionsForRole(user.role);
+  const buildExplicitPermissionsMap = (rawCurrent: Record<string, any>): Record<string, boolean> => {
     const hydrated = hydratePagePermissions(rawCurrent as any);
     const explicitPermissions: Record<string, boolean> = {};
     PERMISSION_CATEGORIES.forEach((cat) => {
@@ -1080,7 +1172,6 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         explicitPermissions[p.key] = !!hydrated[p.key];
       });
     });
-    // Preserve any granular UI element checkboxes (`ui_item:...`)
     if (rawCurrent && typeof rawCurrent === "object") {
       Object.entries(rawCurrent).forEach(([k, v]) => {
         if (k.startsWith("ui_item:") && typeof v === "boolean") {
@@ -1088,34 +1179,185 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         }
       });
     }
+    return explicitPermissions;
+  };
+
+  const openPermissionsForTier = (tier: PermissionTier) => {
+    setPermissionsUser(null);
+    setSelectedTier(tier);
+    const normalized = normalizeTierPermissions(tier.permissions, tier.baseRole, tier.id);
+    const explicitPermissions = buildExplicitPermissionsMap(normalized as any);
     setEditedPermissions(explicitPermissions as UserPermission);
     setSavedPermissionsSnapshot({ ...explicitPermissions });
     setPendingSwitchUser(null);
+    setPendingSwitchTier(null);
+    setPendingExitToList(false);
+    setPermStudioUrl("/admin?__perm_studio=1");
+    setUserSubView("permissions");
+  };
+
+  const openPermissionsForUser = (user: SystemUser) => {
+    setSelectedTier(null);
+    setPermissionsUser(user);
+    const statePermissions = erpState.userPermissions[user.username];
+    const profilePermissions =
+      user.permissions && Object.keys(user.permissions).length > 0 ? user.permissions : null;
+    const rawCurrent =
+      profilePermissions || statePermissions || defaultPermissionsForRole(user.role);
+    const explicitPermissions = buildExplicitPermissionsMap(rawCurrent as any);
+    setEditedPermissions(explicitPermissions as UserPermission);
+    setSavedPermissionsSnapshot({ ...explicitPermissions });
+    setPendingSwitchUser(null);
+    setPendingSwitchTier(null);
     setPendingExitToList(false);
     setPermStudioUrl("/admin?__perm_studio=1");
     setUserSubView("permissions");
     if (typeof window !== "undefined") window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const requestSelectPermissionsUser = (user: SystemUser) => {
-    if (permissionsUser?.id === user.id) return;
+  const requestSelectPermissionTier = (tier: PermissionTier) => {
+    if (selectedTier?.id === tier.id) return;
     if (hasUnsavedPermChanges) {
       setPendingExitToList(false);
-      setPendingSwitchUser(user);
+      setPendingSwitchUser(null);
+      setPendingSwitchTier(tier);
       setIsConfirmDiscardPermsOpen(true);
       return;
     }
-    openPermissionsForUser(user);
+    openPermissionsForTier(tier);
+  };
+
+  const handleOpenCreateTierModal = () => {
+    const fallbackTemplate = selectedTier || permissionTiers.find((t) => t.id === "cashier") || permissionTiers[0];
+    setEditingTierMeta(null);
+    setTierForm({
+      nameAr: "",
+      nameEn: "",
+      descriptionAr: "",
+      baseRole: fallbackTemplate?.baseRole || "cashier",
+      copyFromTierId: fallbackTemplate?.id || "",
+    });
+    setIsTierModalOpen(true);
+  };
+
+  const handleOpenEditTierModal = (tier: PermissionTier) => {
+    setEditingTierMeta(tier);
+    setTierForm({
+      nameAr: tier.nameAr,
+      nameEn: tier.nameEn || "",
+      descriptionAr: tier.descriptionAr || "",
+      baseRole: tier.baseRole,
+      copyFromTierId: "",
+    });
+    setIsTierModalOpen(true);
+  };
+
+  const handleSubmitTierModal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = tierForm.nameAr.trim();
+    if (!cleanName) {
+      toast({
+        title: "أدخل اسم طبقة الصلاحية",
+        description: "الاسم العربي للطبقة مطلوب.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const baseRole = editingTierMeta?.id === "super_admin"
+      ? "super_admin"
+      : sanitizeTierBaseRole(tierForm.baseRole);
+
+    let initialPermissions: UserPermission;
+    if (editingTierMeta) {
+      initialPermissions = editingTierMeta.permissions;
+    } else {
+      const templateTier = permissionTiers.find((t) => t.id === tierForm.copyFromTierId);
+      initialPermissions = templateTier
+        ? normalizeTierPermissions(templateTier.permissions, baseRole)
+        : normalizeTierPermissions(defaultPermissionsForRole(baseRole), baseRole);
+    }
+
+    const nextTierId = editingTierMeta?.id || `tier_${Date.now()}`;
+    const { savedTier } = erpStore.upsertPermissionTier(
+      {
+        id: nextTierId,
+        nameAr: cleanName,
+        nameEn: tierForm.nameEn.trim() || undefined,
+        descriptionAr: tierForm.descriptionAr.trim() || undefined,
+        baseRole,
+        permissions: initialPermissions,
+        isSystem: editingTierMeta?.isSystem || false,
+      },
+      { syncLinkedUsers: Boolean(editingTierMeta) },
+    );
+
+    const updatedList = erpStore.getPermissionTiers();
+    setPermissionTiers(updatedList);
+    setErpState({ ...erpStore.getState() });
+    openPermissionsForTier(savedTier);
+    setIsTierModalOpen(false);
+    setEditingTierMeta(null);
+
+    void pushUsersDirectorySnapshotToSupabase(
+      erpStore.getUsers(),
+      erpStore.getState().userPermissions,
+    ).catch(() => false);
+
+    toast({
+      title: editingTierMeta ? "تم تحديث بيانات الطبقة ✓" : "تم إنشاء طبقة صلاحية جديدة ✓",
+      description: `طبقة "${savedTier.nameAr}" جاهزة الآن ويمكن تخصيص صلاحياتها أو إسنادها مباشرة للمستخدمين.`,
+    });
+  };
+
+  const handleConfirmDeleteTier = async () => {
+    if (!tierToDelete || tierToDelete.id === "super_admin") {
+      setIsConfirmDeleteTierOpen(false);
+      setTierToDelete(null);
+      return;
+    }
+    const removedName = tierToDelete.nameAr;
+    const removedId = tierToDelete.id;
+    erpStore.deletePermissionTier(removedId);
+    const updatedList = erpStore.getPermissionTiers();
+    setPermissionTiers(updatedList);
+    setLocalUsers(localLoginUsers());
+    setErpState({ ...erpStore.getState() });
+    setIsConfirmDeleteTierOpen(false);
+    setTierToDelete(null);
+
+    if (selectedTier?.id === removedId) {
+      const next = updatedList[0];
+      if (next) {
+        openPermissionsForTier(next);
+      } else {
+        setSelectedTier(null);
+        setEditedPermissions(null);
+        setSavedPermissionsSnapshot(null);
+      }
+    }
+
+    void pushUsersDirectorySnapshotToSupabase(
+      erpStore.getUsers(),
+      erpStore.getState().userPermissions,
+    ).catch(() => false);
+
+    toast({
+      title: "تم حذف طبقة الصلاحية ✓",
+      description: `تم حذف طبقة "${removedName}" بأمان مع الحفاظ على بيانات وحسابات المستخدمين الحالية.`,
+    });
   };
 
   const handleDiscardPermissionChanges = () => {
     const nextUser = pendingSwitchUser;
+    const nextTier = pendingSwitchTier;
     const exitToList = pendingExitToList;
     setPendingSwitchUser(null);
+    setPendingSwitchTier(null);
     setPendingExitToList(false);
     setIsConfirmDiscardPermsOpen(false);
 
     if (exitToList) {
+      setSelectedTier(null);
       setPermissionsUser(null);
       setEditedPermissions(null);
       setSavedPermissionsSnapshot(null);
@@ -1123,6 +1365,15 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       toast({
         title: "تم تجاهل التعديلات",
         description: "تم إلغاء جميع التعديلات غير المحفوظة والعودة إلى قائمة المستخدمين.",
+      });
+      return;
+    }
+
+    if (nextTier) {
+      openPermissionsForTier(nextTier);
+      toast({
+        title: "تم تجاهل التعديلات السابقة",
+        description: `تم التبديل إلى طبقة "${nextTier.nameAr}".`,
       });
       return;
     }
@@ -1140,19 +1391,23 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       setEditedPermissions({ ...savedPermissionsSnapshot } as UserPermission);
       toast({
         title: "تم تجاهل التعديلات",
-        description: `تمت استعادة آخر صلاحيات محفوظة للمستخدم ${permissionsUser?.full_name || permissionsUser?.username || ""}.`,
+        description: `تمت استعادة آخر صلاحيات محفوظة ${
+          selectedTier
+            ? `لطبقة "${selectedTier.nameAr}"`
+            : `للمستخدم ${permissionsUser?.full_name || permissionsUser?.username || ""}`
+        }.`,
       });
     }
   };
 
-  // In standalone HR Permissions mode, auto-select the first available user if none is selected
+  // In standalone HR Permissions mode (بدون مستخدمين), auto-select the first available Permission Tier
   useEffect(() => {
     if (!isStandalonePermissionsMode) return;
     setUserSubView((prev) => (prev === "permissions" ? prev : "permissions"));
-    if (!permissionsUser && localUsers.length > 0) {
-      openPermissionsForUser(localUsers[0]);
+    if (permissionTiers.length > 0 && (!selectedTier || !permissionTiers.some((t) => t.id === selectedTier.id))) {
+      openPermissionsForTier(permissionTiers[0]);
     }
-  }, [isStandalonePermissionsMode, localUsers, permissionsUser]);
+  }, [isStandalonePermissionsMode, permissionTiers, selectedTier]);
 
   // Synchronize editedPermissions with the Live App Permissions Studio iframe
   useEffect(() => {
@@ -1182,6 +1437,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
           const nextValue = !isCurrentlyChecked;
           const updated: any = { ...prev, [key]: nextValue };
           const isProtectedAdminTarget =
+            selectedTier?.id === "super_admin" ||
             String(permissionsUser?.username || "").trim().toLowerCase() === "admin" ||
             (actorProfile?.id && permissionsUser?.id && String(actorProfile.id) === String(permissionsUser.id));
           if (key !== "super_admin_full_access" && !isProtectedAdminTarget) {
@@ -1216,20 +1472,18 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [userSubView, permissionsUser, actorProfile]);
+  }, [userSubView, permissionsUser, selectedTier, actorProfile]);
 
   const handleSavePermissions = async () => {
-    if (!permissionsUser || !editedPermissions) return;
+    if ((!selectedTier && !permissionsUser) || !editedPermissions) return;
     try {
       if (userDirectoryStatus !== "ready") {
-        throw new Error(userDirectoryError || "دليل المستخدمين غير جاهز.");
+        throw new Error(userDirectoryError || "دليل الصلاحيات غير جاهز.");
       }
 
-      assertNoPrivilegeEscalation(
-        editedPermissions as any,
-        permissionsUser.role,
-        currentActorPermissions(erpStore.getState(), actorProfile),
-      );
+      const actorPerms = currentActorPermissions(erpStore.getState(), actorProfile);
+      const targetRoleForCheck = selectedTier ? selectedTier.baseRole : permissionsUser!.role;
+      assertNoPrivilegeEscalation(editedPermissions as any, targetRoleForCheck, actorPerms);
 
       // Ensure all keys across all main section boxes + granular UI items are explicitly boolean
       const normalizedToSave: Record<string, boolean> = {};
@@ -1244,15 +1498,79 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         }
       });
 
-      // Keep root/current super-admin login & user-management access intact so saving permissions never locks the admin out
-      const targetUsernameNorm = String(permissionsUser.username || "").trim().toLowerCase();
-      const targetRoleNorm = String(permissionsUser.role || "").trim().toLowerCase();
+      // CASE A: Saving a Permission Tier from Standalone Permissions Page
+      if (selectedTier) {
+        if (selectedTier.id === "super_admin") {
+          normalizedToSave.super_admin_full_access = true;
+          normalizedToSave.users_roles = true;
+          normalizedToSave.system_manage_users = true;
+          normalizedToSave.page_hr = true;
+          normalizedToSave.page_hr_permissions = true;
+        }
+
+        const { savedTier, updatedUsers } = erpStore.upsertPermissionTier(
+          {
+            ...selectedTier,
+            permissions: normalizedToSave as UserPermission,
+          },
+          { syncLinkedUsers: true },
+        );
+
+        // Safely push updated permissions for linked users to Supabase without touching passwords/emails
+        for (const u of updatedUsers) {
+          await queueUserChange({
+            kind: "upsert",
+            userId: u.id,
+            username: u.username,
+            profile: {
+              id: u.id,
+              username: u.username,
+              full_name: u.full_name,
+              phone: u.phone,
+              role: u.role,
+              permissions: u.permissions || normalizedToSave,
+            },
+          });
+        }
+
+        const snapshotSynced = await pushUsersDirectorySnapshotToSupabase(
+          erpStore.getUsers(),
+          erpStore.getState().userPermissions,
+        ).catch(() => false);
+
+        setPermissionTiers(erpStore.getPermissionTiers());
+        setLocalUsers(localLoginUsers());
+        setErpState({ ...erpStore.getState() });
+        setPendingSyncCount(getPendingUserSyncCount());
+        notifyPermissionsUpdated();
+        setIsConfirmSavePermsOpen(false);
+        setSelectedTier(savedTier);
+        const savedExplicit = buildExplicitPermissionsMap(savedTier.permissions as any);
+        setEditedPermissions(savedExplicit as UserPermission);
+        setSavedPermissionsSnapshot({ ...savedExplicit });
+
+        toast({
+          title: snapshotSynced
+            ? `تم حفظ صلاحيات طبقة "${savedTier.nameAr}" ومزامنتها ✓`
+            : `تم حفظ صلاحيات طبقة "${savedTier.nameAr}" وتفعيلها بنجاح ✓`,
+          description:
+            updatedUsers.length > 0
+              ? `تم تحديث الطبقة وتطبيق الصلاحيات تلقائياً على (${updatedUsers.length}) حساب مرتبط بها دون المساس بكلمات المرور.`
+              : "تم حفظ خصائص الطبقة بنجاح، وستُمنح تلقائياً لأي مستخدم يُنشأ بهذه الطبقة.",
+        });
+        return;
+      }
+
+      // CASE B: Saving per-user permissions opened from Users Directory
+      const activeTargetUser = permissionsUser!;
+      const targetUsernameNorm = String(activeTargetUser.username || "").trim().toLowerCase();
+      const targetRoleNorm = String(activeTargetUser.role || "").trim().toLowerCase();
       const isRootOrSelfAdmin =
         targetUsernameNorm === "admin" ||
         ((targetRoleNorm === "admin" || targetRoleNorm === "super_admin") &&
           Boolean(
             actorProfile?.id &&
-              String(actorProfile.id) === String(permissionsUser.id),
+              String(actorProfile.id) === String(activeTargetUser.id),
           ));
       if (isRootOrSelfAdmin) {
         normalizedToSave.super_admin_full_access = true;
@@ -1267,11 +1585,11 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         .getUsers()
         .find(
           (u) =>
-            String(u.id) === String(permissionsUser.id) ||
+            String(u.id) === String(activeTargetUser.id) ||
             String(u.username || "").trim().toLowerCase() === targetUsernameNorm,
         );
       const { password: _ignoredStalePassword, ...baseUserWithoutStalePassword } =
-        (latestStoredUser || permissionsUser) as SystemUser;
+        (latestStoredUser || activeTargetUser) as SystemUser;
       const updatedUser: SystemUser = {
         ...baseUserWithoutStalePassword,
         permissions: normalizedToSave as UserPermission,
@@ -1302,16 +1620,10 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       setPendingSyncCount(getPendingUserSyncCount());
       notifyPermissionsUpdated();
       setIsConfirmSavePermsOpen(false);
-      if (isStandalonePermissionsMode) {
-        setPermissionsUser(updatedUser);
-        setEditedPermissions(normalizedToSave as UserPermission);
-        setSavedPermissionsSnapshot({ ...normalizedToSave });
-      } else {
-        setPermissionsUser(null);
-        setEditedPermissions(null);
-        setSavedPermissionsSnapshot(null);
-        setUserSubView("list");
-      }
+      setPermissionsUser(null);
+      setEditedPermissions(null);
+      setSavedPermissionsSnapshot(null);
+      setUserSubView("list");
       toast({
         title: syncResult.synced
           ? "تم حفظ الصلاحيات محلياً ومزامنتها مع قاعدة البيانات ✓"
@@ -1333,6 +1645,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
     const nextValue = !editedPermissions[key];
     const updated: any = { ...editedPermissions, [key]: nextValue };
     const isProtectedAdminTarget =
+      selectedTier?.id === "super_admin" ||
       String(permissionsUser?.username || "").trim().toLowerCase() === "admin" ||
       Boolean(
         actorProfile?.id &&
@@ -1387,7 +1700,12 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
     category.permissions.forEach((p) => {
       updated[p.key] = targetValue;
     });
-    updated.super_admin_full_access = false;
+    const isProtectedAdminTarget =
+      selectedTier?.id === "super_admin" ||
+      String(permissionsUser?.username || "").trim().toLowerCase() === "admin";
+    if (!isProtectedAdminTarget) {
+      updated.super_admin_full_access = false;
+    }
     setEditedPermissions(updated);
   };
 
@@ -1408,7 +1726,17 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
     if (targetValue) {
       updated[category.mainPageKey] = true;
     }
-    updated.super_admin_full_access = false;
+    const isProtectedAdminTarget =
+      selectedTier?.id === "super_admin" ||
+      String(permissionsUser?.username || "").trim().toLowerCase() === "admin" ||
+      Boolean(
+        actorProfile?.id &&
+          permissionsUser?.id &&
+          String(actorProfile.id) === String(permissionsUser.id),
+      );
+    if (!isProtectedAdminTarget) {
+      updated.super_admin_full_access = false;
+    }
     setEditedPermissions(updated);
   };
 
@@ -1420,6 +1748,16 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         updated[p.key] = value;
       });
     });
+    const isProtectedAdminTarget =
+      selectedTier?.id === "super_admin" ||
+      String(permissionsUser?.username || "").trim().toLowerCase() === "admin";
+    if (isProtectedAdminTarget && !value) {
+      updated.super_admin_full_access = true;
+      updated.users_roles = true;
+      updated.system_manage_users = true;
+      updated.page_hr = true;
+      updated.page_hr_permissions = true;
+    }
     setEditedPermissions(updated);
   };
 
@@ -1643,18 +1981,44 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
               />
             </div>
             <div className="md:col-span-2 lg:col-span-2">
-              <Label className="text-xs font-bold">الدور الوظيفي الأساسي *</Label>
+              <Label className="text-xs font-bold">طبقة الصلاحية الجاهزة *</Label>
               <select
                 className="w-full h-9 rounded-md border border-input bg-background px-3 text-xs font-bold mt-1"
-                value={form.role}
-                onChange={(e) => setForm((s) => ({ ...s, role: e.target.value }))}
+                value={form.permission_tier_id || ""}
+                onChange={(e) => {
+                  const chosenId = e.target.value;
+                  const chosen = permissionTiers.find((t) => t.id === chosenId);
+                  if (chosen) {
+                    setForm((s) => ({
+                      ...s,
+                      permission_tier_id: chosen.id,
+                      role: chosen.baseRole,
+                    }));
+                  } else {
+                    setForm((s) => ({
+                      ...s,
+                      permission_tier_id: "",
+                      role: chosenId || "cashier",
+                    }));
+                  }
+                }}
               >
-                {Object.entries(roleLabels).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
+                {permissionTiers.map((tier) => (
+                  <option key={tier.id} value={tier.id}>
+                    {tier.nameAr} ({countEnabledCatalogPermissions(tier.permissions)} صلاحية)
                   </option>
                 ))}
               </select>
+              {(() => {
+                const chosen = permissionTiers.find((t) => t.id === form.permission_tier_id);
+                if (!chosen) return null;
+                return (
+                  <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 mt-1">
+                    ✓ سيُمنح تلقائياً ({countEnabledCatalogPermissions(chosen.permissions)}) صلاحية
+                    تابعة لطبقة «{chosen.nameAr}» دون الحاجة لصفحة الصلاحيات
+                  </p>
+                );
+              })()}
             </div>
 
             {/* Live Database Requirements Indicator */}
@@ -1778,25 +2142,39 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       {/* ===================================================================== */}
       {userSubView === "permissions" && (
         <div className="space-y-4">
-          {/* User Selector Strip when opened from HR -> الصلاحيات */}
+          {/* Permission Tiers Manager Strip when opened from HR -> الصلاحيات (WITHOUT any users listed) */}
           {isStandalonePermissionsMode && (
             <div className="bg-card border border-border rounded-2xl p-4 shadow-xs space-y-3">
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 <div className="flex items-center gap-2.5">
                   <div className="h-9 w-9 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary shrink-0">
-                    <ShieldCheck size={19} />
+                    <Layers size={19} />
                   </div>
-                  <h1 className="text-lg sm:text-xl font-black text-foreground">
-                    إدارة الصلاحيات ({localUsers.length} مستخدم)
-                  </h1>
+                  <div>
+                    <h1 className="text-lg sm:text-xl font-black text-foreground">
+                      طبقات الصلاحيات ({permissionTiers.length} طبقة)
+                    </h1>
+                    <p className="text-[11px] text-muted-foreground font-semibold">
+                      حدّد طبقات الصلاحية وخصائصها وأضف أو عدّل أو احذف الطبقات؛ ثم اسندها مباشرة عند إنشاء المستخدمين.
+                    </p>
+                  </div>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <Input
-                    placeholder="ابحث عن مستخدم..."
-                    value={userPickerSearch}
-                    onChange={(e) => setUserPickerSearch(e.target.value)}
-                    className="h-8 w-52 text-xs rounded-xl"
+                    placeholder="ابحث عن طبقة صلاحية..."
+                    value={tierPickerSearch}
+                    onChange={(e) => setTierPickerSearch(e.target.value)}
+                    className="h-8 w-48 text-xs rounded-xl"
                   />
+                  <Button
+                    variant="save"
+                    size="sm"
+                    className="h-8 text-xs font-bold gap-1.5 rounded-xl"
+                    onClick={handleOpenCreateTierModal}
+                  >
+                    <Plus size={14} />
+                    إضافة طبقة جديدة
+                  </Button>
                   <Button
                     variant="outline"
                     size="sm"
@@ -1811,23 +2189,25 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
               </div>
 
               <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                {localUsers
-                  .filter((u) => {
-                    if (!userPickerSearch.trim()) return true;
-                    const q = userPickerSearch.trim().toLowerCase();
+                {permissionTiers
+                  .filter((tier) => {
+                    if (!tierPickerSearch.trim()) return true;
+                    const q = tierPickerSearch.trim().toLowerCase();
                     return (
-                      String(u.full_name || "").toLowerCase().includes(q) ||
-                      String(u.username || "").toLowerCase().includes(q) ||
-                      String(u.role || "").toLowerCase().includes(q)
+                      tier.nameAr.toLowerCase().includes(q) ||
+                      String(tier.nameEn || "").toLowerCase().includes(q) ||
+                      String(tier.descriptionAr || "").toLowerCase().includes(q) ||
+                      tier.baseRole.toLowerCase().includes(q)
                     );
                   })
-                  .map((u) => {
-                    const isSelected = permissionsUser?.id === u.id;
+                  .map((tier) => {
+                    const isSelected = selectedTier?.id === tier.id;
+                    const enabledPerms = countEnabledCatalogPermissions(tier.permissions);
                     return (
                       <button
-                        key={u.id}
+                        key={tier.id}
                         type="button"
-                        onClick={() => requestSelectPermissionsUser(u)}
+                        onClick={() => requestSelectPermissionTier(tier)}
                         className={`shrink-0 flex items-center gap-2.5 px-3.5 py-2 rounded-xl border text-right transition cursor-pointer ${
                           isSelected
                             ? "bg-primary text-primary-foreground border-primary shadow-sm"
@@ -1836,14 +2216,14 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                       >
                         <div className="text-right">
                           <div className="text-xs font-black leading-tight">
-                            {u.full_name || u.username}
+                            {tier.nameAr}
                           </div>
                           <div
-                            className={`text-[10px] font-mono ${
+                            className={`text-[10px] font-semibold ${
                               isSelected ? "text-primary-foreground/80" : "text-muted-foreground"
                             }`}
                           >
-                            @{u.username}
+                            {tier.baseRole}
                           </div>
                         </div>
                         <span
@@ -1853,7 +2233,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                               : "bg-primary/10 text-primary"
                           }`}
                         >
-                          {roleLabels[u.role]?.split(" ")[0] || u.role}
+                          {enabledPerms} صلاحية
                         </span>
                       </button>
                     );
@@ -1862,7 +2242,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
             </div>
           )}
 
-          {permissionsUser && editedPermissions && (
+          {(selectedTier || permissionsUser) && editedPermissions && (
             <>
               {/* Top Studio Header Bar */}
               <div className="bg-card border border-border rounded-2xl p-4 shadow-xs space-y-3">
@@ -1870,10 +2250,15 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <ShieldCheck className="text-primary h-6 w-6 shrink-0" />
                     <h2 className="text-base sm:text-lg font-black text-foreground">
-                      صلاحيات المستخدم: {permissionsUser.full_name} ({permissionsUser.username})
+                      {selectedTier
+                        ? `صلاحيات الطبقة: ${selectedTier.nameAr}`
+                        : `صلاحيات المستخدم: ${permissionsUser?.full_name} (${permissionsUser?.username})`}
                     </h2>
                     <span className="bg-primary/10 text-primary border border-primary/20 px-3 py-0.5 rounded-full font-bold text-xs">
-                      {roleLabels[permissionsUser.role || "cashier"] || permissionsUser.role}
+                      {selectedTier
+                        ? BASE_SYSTEM_ROLE_OPTIONS.find((r) => r.value === selectedTier.baseRole)
+                            ?.labelAr || selectedTier.baseRole
+                        : roleLabels[permissionsUser?.role || "cashier"] || permissionsUser?.role}
                     </span>
                     <Badge variant="outline" className="text-xs font-bold">
                       {
@@ -1890,6 +2275,37 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                     )}
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
+                    {selectedTier && (
+                      <>
+                        <Button
+                          variant="edit"
+                          size="sm"
+                          className="h-9 px-3 rounded-xl font-bold gap-1.5 text-xs"
+                          onClick={() => handleOpenEditTierModal(selectedTier)}
+                        >
+                          <Pencil size={14} />
+                          تعديل الطبقة
+                        </Button>
+                        <Button
+                          variant="delete"
+                          size="sm"
+                          className="h-9 px-3 rounded-xl font-bold gap-1.5 text-xs disabled:opacity-45"
+                          disabled={selectedTier.id === "super_admin"}
+                          onClick={() => {
+                            setTierToDelete(selectedTier);
+                            setIsConfirmDeleteTierOpen(true);
+                          }}
+                          title={
+                            selectedTier.id === "super_admin"
+                              ? "لا يمكن حذف طبقة المدير العام الأساسية حمايةً لتسجيل الدخول"
+                              : "حذف هذه الطبقة"
+                          }
+                        >
+                          <Trash2 size={14} />
+                          حذف الطبقة
+                        </Button>
+                      </>
+                    )}
                     <Button
                       variant="save"
                       className="h-9 px-5 rounded-xl font-bold gap-2"
@@ -1909,6 +2325,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                       disabled={!hasUnsavedPermChanges}
                       onClick={() => {
                         setPendingSwitchUser(null);
+                        setPendingSwitchTier(null);
                         setPendingExitToList(false);
                         setIsConfirmDiscardPermsOpen(true);
                       }}
@@ -1923,10 +2340,12 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                         onClick={() => {
                           if (hasUnsavedPermChanges) {
                             setPendingSwitchUser(null);
+                            setPendingSwitchTier(null);
                             setPendingExitToList(true);
                             setIsConfirmDiscardPermsOpen(true);
                             return;
                           }
+                          setSelectedTier(null);
                           setPermissionsUser(null);
                           setEditedPermissions(null);
                           setSavedPermissionsSnapshot(null);
@@ -1940,7 +2359,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                   </div>
                 </div>
 
-                {/* Role Presets + Bulk Check/Uncheck + Studio View Switcher */}
+                {/* Bulk Check/Uncheck + Studio View Switcher */}
                 <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-border/60">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <Button
@@ -1959,46 +2378,50 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                     >
                       إلغاء تحديد الكل ☐
                     </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 text-xs font-bold rounded-lg"
-                      onClick={() => applyRolePreset("super_admin")}
-                    >
-                      المدير العام
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 text-xs font-bold rounded-lg"
-                      onClick={() => applyRolePreset("manager")}
-                    >
-                      المشرف / المحاسب
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 text-xs font-bold rounded-lg"
-                      onClick={() => applyRolePreset("cashier")}
-                    >
-                      الكاشير
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 text-xs font-bold rounded-lg"
-                      onClick={() => applyRolePreset("captain")}
-                    >
-                      كابتن الصالة
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 text-xs font-bold rounded-lg"
-                      onClick={() => applyRolePreset("kitchen")}
-                    >
-                      المطبخ
-                    </Button>
+                    {!selectedTier && (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs font-bold rounded-lg"
+                          onClick={() => applyRolePreset("super_admin")}
+                        >
+                          المدير العام
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs font-bold rounded-lg"
+                          onClick={() => applyRolePreset("manager")}
+                        >
+                          المشرف / المحاسب
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs font-bold rounded-lg"
+                          onClick={() => applyRolePreset("cashier")}
+                        >
+                          الكاشير
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs font-bold rounded-lg"
+                          onClick={() => applyRolePreset("captain")}
+                        >
+                          كابتن الصالة
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-8 text-xs font-bold rounded-lg"
+                          onClick={() => applyRolePreset("kitchen")}
+                        >
+                          المطبخ
+                        </Button>
+                      </>
+                    )}
                   </div>
 
                   <div className="inline-flex items-center gap-1 rounded-xl bg-muted/60 p-1 border border-border">
@@ -2270,7 +2693,9 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                     <div className="text-xs sm:text-sm font-black text-foreground">
                       يوجد {changedPermissionsCount} تعديل غير محفوظ على صلاحيات{" "}
                       <span className="text-primary">
-                        {permissionsUser.full_name || permissionsUser.username}
+                        {selectedTier
+                          ? `طبقة "${selectedTier.nameAr}"`
+                          : permissionsUser?.full_name || permissionsUser?.username || ""}
                       </span>
                     </div>
                   </div>
@@ -2401,7 +2826,9 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                           #{displayCode}
                         </span>
                         <span className="bg-primary/10 text-primary border border-primary/20 px-2.5 py-0.5 rounded-full font-black text-[10px]">
-                          {roleLabels[u.role] ?? u.role}
+                          {resolveTierForUser(u, permissionTiers)?.nameAr ||
+                            roleLabels[u.role] ||
+                            u.role}
                         </span>
                       </div>
                       <div>
@@ -2515,7 +2942,9 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                           <td className="p-3 font-mono">{u.phone || "-"}</td>
                           <td className="p-3">
                             <span className="bg-primary/10 text-primary border border-primary/20 px-2.5 py-0.5 rounded-full font-black text-[10px]">
-                              {roleLabels[u.role] ?? u.role}
+                              {resolveTierForUser(u, permissionTiers)?.nameAr ||
+                                roleLabels[u.role] ||
+                                u.role}
                             </span>
                           </td>
                           <td className="p-3">
@@ -2795,9 +3224,13 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
               تأكيد حفظ تعديلات الصلاحيات
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {hasUnsavedPermChanges
-                ? `هل أنت متأكد من حفظ (${changedPermissionsCount}) تعديل جديد على صلاحيات المستخدم "${permissionsUser?.full_name || permissionsUser?.username || ""}" وتطبيقها فوراً؟`
-                : `هل أنت متأكد من حفظ واعتماد الصلاحيات الحالية للمستخدم "${permissionsUser?.full_name || permissionsUser?.username || ""}"؟`}
+              {selectedTier
+                ? hasUnsavedPermChanges
+                  ? `هل أنت متأكد من حفظ (${changedPermissionsCount}) تعديل جديد على طبقة الصلاحية "${selectedTier.nameAr}" وتحديثها لجميع الحسابات المرتبطة بها؟`
+                  : `هل أنت متأكد من حفظ واعتماد الصلاحيات الحالية لطبقة "${selectedTier.nameAr}"؟`
+                : hasUnsavedPermChanges
+                  ? `هل أنت متأكد من حفظ (${changedPermissionsCount}) تعديل جديد على صلاحيات المستخدم "${permissionsUser?.full_name || permissionsUser?.username || ""}" وتطبيقها فوراً؟`
+                  : `هل أنت متأكد من حفظ واعتماد الصلاحيات الحالية للمستخدم "${permissionsUser?.full_name || permissionsUser?.username || ""}"؟`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="mt-6 gap-2">
@@ -2818,6 +3251,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
           setIsConfirmDiscardPermsOpen(open);
           if (!open) {
             setPendingSwitchUser(null);
+            setPendingSwitchTier(null);
             setPendingExitToList(false);
           }
         }}
@@ -2829,17 +3263,24 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
               تأكيد تجاهل التعديلات
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {pendingSwitchUser
-                ? `يوجد (${changedPermissionsCount}) تعديل غير محفوظ على صلاحيات "${permissionsUser?.full_name || permissionsUser?.username || ""}". هل أنت متأكد من تجاهل هذه التعديلات والانتقال إلى صلاحيات "${pendingSwitchUser.full_name || pendingSwitchUser.username}"؟`
-                : pendingExitToList
-                  ? `يوجد (${changedPermissionsCount}) تعديل غير محفوظ على صلاحيات "${permissionsUser?.full_name || permissionsUser?.username || ""}". هل أنت متأكد من تجاهل التعديلات والعودة إلى قائمة المستخدمين؟`
-                  : `هل أنت متأكد من تجاهل (${changedPermissionsCount}) تعديل غير محفوظ على صلاحيات المستخدم "${permissionsUser?.full_name || permissionsUser?.username || ""}" والعودة إلى آخر صلاحيات محفوظة؟`}
+              {pendingSwitchTier
+                ? `يوجد (${changedPermissionsCount}) تعديل غير محفوظ على طبقة "${selectedTier?.nameAr || ""}". هل أنت متأكد من تجاهل هذه التعديلات والانتقال إلى طبقة "${pendingSwitchTier.nameAr}"؟`
+                : pendingSwitchUser
+                  ? `يوجد (${changedPermissionsCount}) تعديل غير محفوظ على صلاحيات "${permissionsUser?.full_name || permissionsUser?.username || ""}". هل أنت متأكد من تجاهل هذه التعديلات والانتقال إلى صلاحيات "${pendingSwitchUser.full_name || pendingSwitchUser.username}"؟`
+                  : pendingExitToList
+                    ? `يوجد (${changedPermissionsCount}) تعديل غير محفوظ على صلاحيات "${permissionsUser?.full_name || permissionsUser?.username || ""}". هل أنت متأكد من تجاهل التعديلات والعودة إلى قائمة المستخدمين؟`
+                    : `هل أنت متأكد من تجاهل (${changedPermissionsCount}) تعديل غير محفوظ على صلاحيات ${
+                        selectedTier
+                          ? `طبقة "${selectedTier.nameAr}"`
+                          : `المستخدم "${permissionsUser?.full_name || permissionsUser?.username || ""}"`
+                      } والعودة إلى آخر صلاحيات محفوظة؟`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className="mt-6 gap-2">
             <AlertDialogCancel
               onClick={() => {
                 setPendingSwitchUser(null);
+                setPendingSwitchTier(null);
                 setPendingExitToList(false);
               }}
             >
@@ -2850,6 +3291,135 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
               className="bg-destructive hover:bg-destructive/90 text-destructive-foreground"
             >
               تأكيد التجاهل
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Add / Edit Permission Tier Modal */}
+      <Dialog open={isTierModalOpen} onOpenChange={setIsTierModalOpen}>
+        <DialogContent className="text-right max-w-md rounded-2xl">
+          <DialogHeader className="text-right">
+            <DialogTitle className="flex items-center gap-2 text-base font-black text-foreground">
+              <Layers className="text-primary" size={19} />
+              {editingTierMeta ? "تعديل بيانات طبقة الصلاحية" : "إضافة طبقة صلاحية جديدة"}
+            </DialogTitle>
+            <DialogDescription className="text-right text-xs">
+              {editingTierMeta
+                ? "يمكنك تعديل مسمى الطبقة أو الدور التشغيلي المرتبط بها."
+                : "أدخل اسم الطبقة واختر الدور التشغيلي وقالب الصلاحيات المبدئي لتبدأ تخصيصها فوراً."}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSubmitTierModal} className="space-y-3 mt-2">
+            <div>
+              <Label className="text-xs font-bold">اسم الطبقة (بالعربية) *</Label>
+              <Input
+                className="h-9 rounded-xl text-xs mt-1"
+                placeholder="مثال: مشرف صالة مسائي"
+                value={tierForm.nameAr}
+                onChange={(e) => setTierForm((s) => ({ ...s, nameAr: e.target.value }))}
+                required
+              />
+            </div>
+            <div>
+              <Label className="text-xs font-bold">الاسم بالإنجليزية (اختياري)</Label>
+              <Input
+                className="h-9 rounded-xl text-xs mt-1 font-mono"
+                dir="ltr"
+                placeholder="e.g. Evening Floor Supervisor"
+                value={tierForm.nameEn}
+                onChange={(e) => setTierForm((s) => ({ ...s, nameEn: e.target.value }))}
+              />
+            </div>
+            <div>
+              <Label className="text-xs font-bold">وصف موجز لنطاق الطبقة (اختياري)</Label>
+              <Input
+                className="h-9 rounded-xl text-xs mt-1"
+                placeholder="مثال: متابعة الصالة والطلبات والتقارير اليومية"
+                value={tierForm.descriptionAr}
+                onChange={(e) => setTierForm((s) => ({ ...s, descriptionAr: e.target.value }))}
+              />
+            </div>
+            <div>
+              <Label className="text-xs font-bold">الدور التشغيلي بالنظام *</Label>
+              <select
+                className="w-full h-9 rounded-xl border border-input bg-background px-3 text-xs font-bold mt-1"
+                value={tierForm.baseRole}
+                disabled={editingTierMeta?.id === "super_admin"}
+                onChange={(e) => setTierForm((s) => ({ ...s, baseRole: e.target.value }))}
+              >
+                {BASE_SYSTEM_ROLE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.labelAr}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {!editingTierMeta && (
+              <div>
+                <Label className="text-xs font-bold">نسخ الصلاحيات المبدئية من طبقة حالية</Label>
+                <select
+                  className="w-full h-9 rounded-xl border border-input bg-background px-3 text-xs font-bold mt-1"
+                  value={tierForm.copyFromTierId}
+                  onChange={(e) => setTierForm((s) => ({ ...s, copyFromTierId: e.target.value }))}
+                >
+                  <option value="">-- بدون نسخ (حسب الدور الافتراضي) --</option>
+                  {permissionTiers.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.nameAr} ({countEnabledCatalogPermissions(t.permissions)} صلاحية)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-3 border-t border-border">
+              <Button
+                type="button"
+                variant="close"
+                className="h-9 px-4 rounded-xl text-xs font-bold"
+                onClick={() => setIsTierModalOpen(false)}
+              >
+                إلغاء
+              </Button>
+              <Button
+                type="submit"
+                variant="save"
+                className="h-9 px-5 rounded-xl text-xs font-bold gap-1.5"
+              >
+                <Save size={14} />
+                {editingTierMeta ? "حفظ تعديل الطبقة" : "إنشاء الطبقة"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirm Delete Permission Tier */}
+      <AlertDialog
+        open={isConfirmDeleteTierOpen}
+        onOpenChange={(open) => {
+          setIsConfirmDeleteTierOpen(open);
+          if (!open) setTierToDelete(null);
+        }}
+      >
+        <AlertDialogContent className="text-right">
+          <AlertDialogHeader className="text-right">
+            <AlertDialogTitle className="flex items-center gap-2 text-foreground">
+              <AlertTriangle className="text-destructive" size={20} />
+              تأكيد حذف طبقة الصلاحية
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              هل أنت متأكد من حذف طبقة «{tierToDelete?.nameAr || ""}»؟ لن يتأثر تسجيل دخول
+              المستخدمين الحاليين، وستُزال فقط من قائمة طبقات الصلاحيات الجاهزة.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="mt-6 gap-2">
+            <AlertDialogCancel onClick={() => setTierToDelete(null)}>تراجع</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmDeleteTier}
+              className="bg-destructive hover:bg-destructive/90 text-destructive-foreground"
+            >
+              تأكيد الحذف
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

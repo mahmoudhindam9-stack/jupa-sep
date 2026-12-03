@@ -72,9 +72,13 @@ export async function pushUsersDirectorySnapshotToSupabase(
     });
     const state = erpStore.getState();
     const userPermissions = customPermissions || state.userPermissions || {};
+    const permissionTiers = erpStore.getPermissionTiers();
+    const deletedPermissionTierIds = (state as any).deletedPermissionTierIds || [];
     const snapshotMetadata = {
       users: safeUsers,
       userPermissions,
+      permissionTiers,
+      deletedPermissionTierIds,
       deletedUsernames,
       employees: state.employees || [],
       deletedEmployeeIds: (state as any).deletedEmployeeIds || [],
@@ -127,6 +131,8 @@ export async function pushUsersDirectorySnapshotToSupabase(
 export async function pullUsersDirectorySnapshotFromSupabase(): Promise<{
   users: SystemUser[];
   userPermissions: Record<string, any>;
+  permissionTiers?: any[];
+  deletedPermissionTierIds?: string[];
   deletedUsernames: string[];
   employees?: any[];
   deletedEmployeeIds?: string[];
@@ -208,6 +214,10 @@ export async function pullUsersDirectorySnapshotFromSupabase(): Promise<{
         return safeUser as SystemUser;
       }),
       userPermissions: (meta.userPermissions || {}) as Record<string, any>,
+      permissionTiers: Array.isArray(meta.permissionTiers) ? meta.permissionTiers : undefined,
+      deletedPermissionTierIds: Array.isArray(meta.deletedPermissionTierIds)
+        ? meta.deletedPermissionTierIds
+        : undefined,
       deletedUsernames: remoteDeleted,
       employees: Array.isArray(meta.employees) ? meta.employees : undefined,
       deletedEmployeeIds: Array.isArray(meta.deletedEmployeeIds) ? meta.deletedEmployeeIds : undefined,
@@ -906,6 +916,24 @@ export async function syncUsersDirectoryWithDatabase(): Promise<{
           },
         });
       }
+    }
+
+    // Merge remote permission tiers with local tiers cleanly (without losing local edits)
+    if (snapshot && (Array.isArray(snapshot.permissionTiers) || Array.isArray(snapshot.deletedPermissionTierIds))) {
+      const currentDeletedTiers = Array.from(
+        new Set([
+          ...((erpStore.state as any).deletedPermissionTierIds || []),
+          ...(snapshot.deletedPermissionTierIds || []),
+        ]),
+      ).filter((id) => id !== "super_admin");
+      const currentTiers = erpStore.getPermissionTiers();
+      const mergedTiers = (await import("@/shared/services/permissionTiers")).mergePermissionTiers(
+        currentTiers,
+        snapshot.permissionTiers,
+        currentDeletedTiers,
+      );
+      erpStore.state.deletedPermissionTierIds = currentDeletedTiers;
+      erpStore.state.permissionTiers = mergedTiers;
     }
 
     if (byUsername.size > 0) {

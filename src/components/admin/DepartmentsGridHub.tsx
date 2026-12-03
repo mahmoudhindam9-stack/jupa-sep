@@ -36,6 +36,10 @@ import {
   Search,
   Layers,
   X,
+  GraduationCap,
+  Presentation,
+  Film,
+  Image as ImageIcon,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -622,6 +626,54 @@ const DEPARTMENTS: DepartmentCardItem[] = [
       },
     ],
   },
+  {
+    id: "training",
+    code: "MOD-09",
+    title: "التدريب",
+    to: "/admin/training",
+    icon: GraduationCap,
+    permissionKeys: ["page_training"],
+    colorScheme: {
+      bgLight: "bg-violet-500/5",
+      border: "border-border/80",
+      iconBg: "bg-violet-500/12 text-violet-600 dark:text-violet-400 border-violet-500/25",
+      iconText: "text-violet-600 dark:text-violet-400",
+      hoverBorder: "hover:border-violet-500/45",
+      badgeBg: "bg-violet-500/10 text-violet-700 dark:text-violet-300 border border-violet-500/20",
+      accentGlow: "from-violet-500 via-purple-400/50 to-transparent",
+      dotColor: "bg-violet-500",
+    },
+    subSections: [
+      {
+        title: "الاختبارات العملية",
+        to: "/admin/training",
+        search: { tab: "exams" },
+        icon: ClipboardList,
+        permissionKeys: ["page_training_exams", "page_training"],
+      },
+      {
+        title: "الشرائح التفاعلية",
+        to: "/admin/training",
+        search: { tab: "slides" },
+        icon: Presentation,
+        permissionKeys: ["page_training"],
+      },
+      {
+        title: "الكتيبات والعروض",
+        to: "/admin/training",
+        search: { tab: "documents" },
+        icon: FileText,
+        permissionKeys: ["page_training"],
+      },
+      {
+        title: "فيديوهات ولقطات",
+        to: "/admin/training",
+        search: { tab: "videos" },
+        icon: Film,
+        permissionKeys: ["page_training"],
+      },
+    ],
+  },
 ];
 
 export function DepartmentsGridHub({
@@ -793,7 +845,10 @@ export function DepartmentsGridHub({
                   </div>
 
                   <div
-                    className="mt-4 pt-4 border-t border-border/70 grid grid-cols-1 sm:grid-cols-3 gap-2"
+                    className={cn(
+                      "mt-4 pt-4 border-t border-border/70 grid grid-cols-1 gap-2",
+                      previewSubs.length === 4 ? "sm:grid-cols-2" : "sm:grid-cols-3",
+                    )}
                     onClick={(e) => e.stopPropagation()}
                   >
                     {previewSubs.map((sub) => {

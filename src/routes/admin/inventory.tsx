@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import * as XLSX from "xlsx";
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { getCachedSupabaseAuthValidation } from "@/features/auth/services/authSessionCache";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -136,7 +137,18 @@ function InventoryPage() {
   // Never synthesize an admin profile or promote the current user from this feature.
   const userProfileQuery = useQuery({
     queryKey: ["current_user_profile"],
+    staleTime: 10 * 60 * 1000,
     queryFn: async () => {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.user?.id) {
+        const cached = getCachedSupabaseAuthValidation(session);
+        if (cached?.profile) {
+          return { user: session.user, profile: cached.profile };
+        }
+      }
+
       const {
         data: { user },
         error: authError,

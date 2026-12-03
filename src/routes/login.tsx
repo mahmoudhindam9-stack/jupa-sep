@@ -31,6 +31,10 @@ import {
   hasAnyEnabledPermission,
   notifyPermissionsUpdated,
 } from "@/shared/services/userAuthorization";
+import {
+  setCachedLocalAuthValidation,
+  setCachedSupabaseAuthValidation,
+} from "@/features/auth/services/authSessionCache";
 
 export const Route = createFileRoute("/login")({
   head: () => ({ meta: [{ title: "تسجيل الدخول" }] }),
@@ -435,6 +439,19 @@ function LoginPage() {
         navigate({ to: "/reset-password" as any, search: { mode: "first-login" } as any });
         return true;
       }
+      setCachedSupabaseAuthValidation({
+        session,
+        activeUser: {
+          id: profile.id,
+          email: session.user.email || profile.email || activeUsername,
+          username: activeUsername,
+          full_name: profile.full_name || activeUsername,
+          role: activeRole,
+          permissions: (resolvedPerms || {}) as Record<string, boolean>,
+          permissionsManaged: true,
+        },
+        profile,
+      });
       navigate({ to: redirectTo as any });
       return true;
     };
@@ -782,6 +799,19 @@ function LoginPage() {
           }
 
           sessionStorage.removeItem(FORCE_PASSWORD_RESET_SESSION_KEY);
+          setCachedSupabaseAuthValidation({
+            session,
+            activeUser: {
+              id: profile.id,
+              email: activeEmail,
+              username: activeUsername,
+              full_name: profile.full_name || activeUsername,
+              role: activeRole,
+              permissions,
+              permissionsManaged: true,
+            },
+            profile,
+          });
           navigate({ to: finalDestination as any });
           return;
         }
@@ -892,6 +922,18 @@ function LoginPage() {
         }
 
         sessionStorage.removeItem(FORCE_PASSWORD_RESET_SESSION_KEY);
+        setCachedLocalAuthValidation({
+          localAuthKey: activeEmail,
+          activeUser: {
+            id: foundUser.id,
+            email: activeEmail,
+            username: activeUsername,
+            full_name: foundUser.full_name || activeUsername,
+            role: activeRole,
+            permissions,
+            permissionsManaged: true,
+          },
+        });
         navigate({ to: finalDestination as any });
         return;
       }
@@ -1184,6 +1226,7 @@ function LoginPage() {
                 type="button"
                 data-testid="login-password-toggle"
                 data-perm-studio-ignore="true"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setShowPassword((prev) => !prev)}
                 className="absolute inset-y-0 left-0 z-30 flex items-center justify-center w-11 text-foreground/75 hover:text-primary focus-visible:outline-none focus-visible:text-primary transition-colors cursor-pointer select-none pointer-events-auto"
                 aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}

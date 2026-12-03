@@ -13,7 +13,7 @@ import {
 import { isSupportedManagedPermissionKey } from "@/features/auth/services/managedUserValidation";
 
 describe("permissionsCatalog completeness and enforcement", () => {
-  it("covers all 8 ERP departments with unique permission keys", () => {
+  it("covers all 9 ERP departments with unique permission keys", () => {
     expect(PERMISSION_CATEGORIES.map((c) => c.id)).toEqual([
       "restaurant",
       "mall",
@@ -23,6 +23,7 @@ describe("permissionsCatalog completeness and enforcement", () => {
       "inventory",
       "shift_audit",
       "developer",
+      "training",
     ]);
 
     const rawKeys = PERMISSION_CATEGORIES.flatMap((c) => c.permissions.map((p) => p.key));

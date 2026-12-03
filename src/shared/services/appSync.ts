@@ -10,6 +10,7 @@ import {
   syncUsersDirectoryWithDatabase,
 } from "@/features/auth/services/userDirectorySync";
 import { notifyPermissionsUpdated } from "./userAuthorization";
+import { mergePermissionTiers } from "./permissionTiers";
 
 const SYNC_EVENT = "restocash-data-sync";
 const SYNC_STORAGE_KEY = "restocash_sync_pulse";
@@ -110,6 +111,8 @@ function buildCompactErpPayload() {
     deletedEmployeeIds: state.deletedEmployeeIds || [],
     users: state.users || [],
     userPermissions: state.userPermissions || {},
+    permissionTiers: erpStore.getPermissionTiers(),
+    deletedPermissionTierIds: state.deletedPermissionTierIds || [],
     deletedUsernames: Array.from(readDeletedUsernames()),
     attendance: state.attendance || [],
     loans: state.loans || [],
@@ -308,6 +311,23 @@ function applyIncomingErpPayload(
       }
     }
 
+    const deletedTierIds = Array.from(
+      new Set([
+        ...(Array.isArray(current.deletedPermissionTierIds)
+          ? current.deletedPermissionTierIds
+          : []),
+        ...(Array.isArray(incoming.deletedPermissionTierIds)
+          ? incoming.deletedPermissionTierIds
+          : []),
+      ]),
+    ).filter((id: string) => id && id !== "super_admin");
+
+    const mergedPermissionTiers = mergePermissionTiers(
+      current.permissionTiers,
+      Array.isArray(incoming.permissionTiers) ? incoming.permissionTiers : undefined,
+      deletedTierIds,
+    );
+
     const nextState = {
       ...current,
       _updatedAt: Math.max(
@@ -318,6 +338,8 @@ function applyIncomingErpPayload(
       deletedEmployeeIds: Array.from(deletedEmpIds),
       users: mergedUsers,
       userPermissions: mergedUserPermissions,
+      permissionTiers: mergedPermissionTiers,
+      deletedPermissionTierIds: deletedTierIds,
       attendance: mergedAttendance,
       loans: mergedLoans,
       payrolls: mergedPayrolls,
@@ -474,6 +496,8 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       applyIncomingErpPayload({
         users: remoteDirSnapshot.users,
         userPermissions: remoteDirSnapshot.userPermissions,
+        permissionTiers: remoteDirSnapshot.permissionTiers,
+        deletedPermissionTierIds: remoteDirSnapshot.deletedPermissionTierIds,
         employees: remoteDirSnapshot.employees,
         deletedUsernames: remoteDirSnapshot.deletedUsernames,
         deletedEmployeeIds: remoteDirSnapshot.deletedEmployeeIds,

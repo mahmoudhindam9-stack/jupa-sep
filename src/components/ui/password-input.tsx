@@ -62,6 +62,9 @@ const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
           type="button"
           disabled={disabled}
           data-perm-studio-ignore="true"
+          onMouseDown={(e) => {
+            e.preventDefault();
+          }}
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();

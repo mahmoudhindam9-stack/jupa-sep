@@ -35,6 +35,7 @@ import {
   type ParkTicketItem,
   type ParkTicketTransaction,
   type PayrollRecord,
+  type PermissionTier,
   type PurchaseOrder,
   type RestaurantRefundRecord,
   type RestaurantShift,
@@ -49,6 +50,12 @@ import {
   type UserPermission,
   type Voucher,
 } from "./erpTypes";
+import {
+  buildDefaultPermissionTiers,
+  mergePermissionTiers,
+  normalizeTierPermissions,
+  sanitizeTierBaseRole,
+} from "./permissionTiers";
 import {
   DEFAULT_ACCOUNTS,
   DEFAULT_BRANCHES,
@@ -762,6 +769,14 @@ export class ERPStore {
             : [],
           reconciliations: loadedReconciliations,
           userPermissions: parsed.userPermissions || DEFAULT_PERMISSIONS,
+          permissionTiers: mergePermissionTiers(
+            parsed.permissionTiers,
+            null,
+            parsed.deletedPermissionTierIds,
+          ),
+          deletedPermissionTierIds: Array.isArray(parsed.deletedPermissionTierIds)
+            ? parsed.deletedPermissionTierIds
+            : [],
           currentUser: parsed.currentUser || "",
           users: ensureCurrentManagedUsers(
             parsed.users,
@@ -1013,6 +1028,8 @@ export class ERPStore {
       inventoryDocuments: [],
       reconciliations: [],
       userPermissions: DEFAULT_PERMISSIONS,
+      permissionTiers: buildDefaultPermissionTiers(),
+      deletedPermissionTierIds: [],
       currentUser: "",
       users: [ROOT_DEFAULT_ADMIN],
       fiscalYearStatus: "open",
@@ -1247,6 +1264,7 @@ export class ERPStore {
         return {
           ...matchedLocal,
           ...user,
+          permission_tier_id: user.permission_tier_id ?? matchedLocal?.permission_tier_id,
           employee_code: user.employee_code || matchedLocal?.employee_code,
           username: normalizedUsername,
           email: normalizedEmail,
@@ -1351,6 +1369,7 @@ export class ERPStore {
     const nextUser: SystemUser = {
       ...existingUser,
       ...user,
+      permission_tier_id: user.permission_tier_id ?? existingUser?.permission_tier_id,
       employee_code: resolvedEmployeeCode,
       username: normalizedUsername,
       email: normalizedEmail,
@@ -1392,6 +1411,123 @@ export class ERPStore {
       this.state.userPermissions[normalizedEmail] = { ...mergedPermissions };
     }
     this.saveState();
+  }
+  getPermissionTiers(): PermissionTier[] {
+    const merged = mergePermissionTiers(
+      this.state.permissionTiers,
+      null,
+      this.state.deletedPermissionTierIds,
+    );
+    if (!Array.isArray(this.state.permissionTiers) || this.state.permissionTiers.length === 0) {
+      this.state.permissionTiers = merged;
+    }
+    return merged;
+  }
+  getPermissionTierById(id: string): PermissionTier | undefined {
+    const target = String(id || "").trim();
+    if (!target) return undefined;
+    return this.getPermissionTiers().find((t) => t.id === target);
+  }
+  upsertPermissionTier(
+    tier: PermissionTier,
+    options?: { syncLinkedUsers?: boolean },
+  ): { savedTier: PermissionTier; updatedUsers: SystemUser[] } {
+    const tiers = this.getPermissionTiers();
+    const id = String(tier.id || `tier_${Date.now()}`).trim();
+    const isProtectedSuper = id === "super_admin";
+    const baseRole = isProtectedSuper ? "super_admin" : sanitizeTierBaseRole(tier.baseRole);
+    const normalizedPerms = normalizeTierPermissions(tier.permissions, baseRole, id);
+    const savedTier: PermissionTier = {
+      id,
+      nameAr: String(tier.nameAr || id).trim(),
+      nameEn: tier.nameEn ? String(tier.nameEn).trim() : undefined,
+      descriptionAr: tier.descriptionAr ? String(tier.descriptionAr).trim() : undefined,
+      baseRole,
+      permissions: normalizedPerms,
+      isSystem: Boolean(tier.isSystem || isProtectedSuper),
+      updated_at: new Date().toISOString(),
+    };
+
+    const nextTiers = tiers.some((t) => t.id === id)
+      ? tiers.map((t) => (t.id === id ? savedTier : t))
+      : [...tiers, savedTier];
+
+    this.state.permissionTiers = nextTiers;
+    if (Array.isArray(this.state.deletedPermissionTierIds)) {
+      this.state.deletedPermissionTierIds = this.state.deletedPermissionTierIds.filter(
+        (deletedId) => deletedId !== id,
+      );
+    }
+
+    const updatedUsers: SystemUser[] = [];
+    if (options?.syncLinkedUsers !== false && Array.isArray(this.state.users)) {
+      if (!this.state.userPermissions) this.state.userPermissions = {};
+      for (let i = 0; i < this.state.users.length; i++) {
+        const u = this.state.users[i];
+        if (!u || u.permission_tier_id !== id) continue;
+        const uname = String(u.username || "").trim().toLowerCase();
+        const uemail = String(u.email || "").trim().toLowerCase();
+        const nextUserPerms = { ...normalizedPerms } as UserPermission;
+        if (uname === "admin" || isProtectedSuper) {
+          nextUserPerms.super_admin_full_access = true;
+          nextUserPerms.users_roles = true;
+          nextUserPerms.system_manage_users = true;
+          nextUserPerms.page_hr = true;
+          nextUserPerms.page_hr_permissions = true;
+        }
+        // Strictly preserve id, username, email, password, must_change_password, employee_code
+        const nextUser: SystemUser = {
+          ...u,
+          role: uname === "admin" ? "super_admin" : baseRole,
+          permission_tier_id: id,
+          permissions: nextUserPerms,
+        };
+        this.state.users[i] = nextUser;
+        if (uname) this.state.userPermissions[uname] = { ...nextUserPerms };
+        if (uemail) this.state.userPermissions[uemail] = { ...nextUserPerms };
+        updatedUsers.push(nextUser);
+      }
+
+      if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+        try {
+          localStorage.setItem("local_system_users", JSON.stringify(this.state.users));
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    this.saveState();
+    return { savedTier, updatedUsers };
+  }
+  deletePermissionTier(tierId: string): boolean {
+    const id = String(tierId || "").trim();
+    if (!id || id === "super_admin") {
+      return false;
+    }
+    const tiers = this.getPermissionTiers();
+    const nextTiers = tiers.filter((t) => t.id !== id);
+    this.state.permissionTiers = nextTiers;
+    const deletedSet = new Set(this.state.deletedPermissionTierIds || []);
+    deletedSet.add(id);
+    this.state.deletedPermissionTierIds = Array.from(deletedSet);
+
+    // Detach tier ID from users safely without touching their existing role, permissions, email, or password
+    if (Array.isArray(this.state.users)) {
+      this.state.users = this.state.users.map((u) =>
+        u.permission_tier_id === id ? { ...u, permission_tier_id: undefined } : u,
+      );
+      if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+        try {
+          localStorage.setItem("local_system_users", JSON.stringify(this.state.users));
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    this.saveState();
+    return true;
   }
   deleteUser(id: string) {
     if (!this.state.users) return;

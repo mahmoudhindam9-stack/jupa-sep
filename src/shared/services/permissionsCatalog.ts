@@ -1064,6 +1064,79 @@ export const PERMISSION_CATEGORIES: PermissionCatalogCategory[] = [
       },
     ],
   },
+  {
+    id: "training",
+    title: "9. التدريب والاختبارات",
+    shortTitle: "التدريب والاختبارات",
+    mainPageKey: "page_training",
+    headerGradient: "from-violet-500/10 to-purple-500/5",
+    routeTo: "/admin/training",
+    permissions: [
+      {
+        key: "page_training",
+        name: "دخول قسم التدريب والاختبارات بالكامل",
+        kind: "main",
+        section: "main",
+        aliases: ["التدريب", "مركز التدريب وتأهيل الموظفين"],
+      },
+      {
+        key: "page_training_exams",
+        name: "صفحة الاختبارات العملية (محاكاة التطبيق)",
+        kind: "page",
+        section: "operations",
+        aliases: ["الاختبارات العملية", "الاختبارات", "بدء اختبار جديد"],
+      },
+      {
+        key: "training_exams_view_results",
+        name: "عرض نتائج اختبارات جميع الموظفين وتقارير الأداء (للمديرين)",
+        kind: "page",
+        section: "reports",
+        aliases: ["نتائج الاختبارات", "سجل نتائج اختبارات الموظفين"],
+      },
+      {
+        key: "training_exams_take_all",
+        name: "بدء واجتياز اختبارات كافة التخصصات (للمديرين)",
+        kind: "action",
+        section: "actions",
+      },
+      {
+        key: "training_exam_manager",
+        name: "اختبار محاكاة المدير العام وإدارة النظام",
+        kind: "action",
+        section: "actions",
+      },
+      {
+        key: "training_exam_cashier",
+        name: "اختبار محاكاة الكاشير (المطعم والحديقة)",
+        kind: "action",
+        section: "actions",
+      },
+      {
+        key: "training_exam_captain",
+        name: "اختبار محاكاة كابتن الصالة والطاولات",
+        kind: "action",
+        section: "actions",
+      },
+      {
+        key: "training_exam_accountant",
+        name: "اختبار محاكاة المحاسب والإدارة المالية",
+        kind: "action",
+        section: "actions",
+      },
+      {
+        key: "training_exam_kitchen",
+        name: "اختبار محاكاة المطبخ والفرن (KDS)",
+        kind: "action",
+        section: "actions",
+      },
+      {
+        key: "training_exam_inventory",
+        name: "اختبار محاكاة المخزون والمستودعات",
+        kind: "action",
+        section: "actions",
+      },
+    ],
+  },
 ];
 
 export const ALL_CATALOG_PERMISSION_KEYS: string[] = Array.from(

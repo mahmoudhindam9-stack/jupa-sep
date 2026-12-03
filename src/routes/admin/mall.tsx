@@ -115,6 +115,12 @@ import {
   hasAnyRequestedPermission,
   PERMISSIONS_UPDATED_EVENT,
 } from "@/shared/services/userAuthorization";
+import { BulkWhatsAppModal } from "@/components/mall/BulkWhatsAppModal";
+import {
+  normalizeMallWhatsAppPhone,
+  openWhatsAppConversation,
+  selectBulkWhatsAppRecipients,
+} from "@/shared/utils/mallWhatsApp";
 
 export const Route = createFileRoute("/admin/mall")({
   head: () => ({ meta: [{ title: "إدارة المول - النظام الشامل" }] }),
@@ -320,6 +326,7 @@ function MallManagementPage() {
 
   // Modal states for Contract & Print
   const [isContractModalOpen, setIsContractModalOpen] = useState(false);
+  const [isBulkWhatsAppOpen, setIsBulkWhatsAppOpen] = useState(false);
   const [isStatusReportModalOpen, setIsStatusReportModalOpen] = useState(false);
   const [reportShopId, setReportShopId] = useState("all");
   const [reportDate, setReportDate] = useState(() => {
@@ -423,23 +430,10 @@ function MallManagementPage() {
   };
 
   const handleSendWhatsApp = (shop: MallShop, type: string) => {
-    if (!shop.phone || shop.phone === "-") {
-      toast.error("لا يوجد رقم هاتف مسجل للمستأجر.");
+    const cleanPhone = normalizeMallWhatsAppPhone(shop.phone);
+    if (!cleanPhone) {
+      toast.error("لا يوجد رقم هاتف صالح مسجل للمستأجر.");
       return;
-    }
-
-    let cleanPhone = shop.phone.replace(/\D/g, "");
-    if (
-      !cleanPhone.startsWith("211") &&
-      !cleanPhone.startsWith("20") &&
-      !cleanPhone.startsWith("249")
-    ) {
-      // Just a naive check, you might want to add country code prefix if not present, e.g. +211 for South Sudan
-      // assuming standard numbers if no code is present. For now we will just use it as is if it has a code or append a default if needed.
-      // If it starts with 0, remove 0 and add 211
-      if (cleanPhone.startsWith("0")) {
-        cleanPhone = "211" + cleanPhone.substring(1);
-      }
     }
 
     let message = "";
@@ -463,12 +457,7 @@ function MallManagementPage() {
         message = `Dear ${tenantName}, \n\nMessage from Mall Management regarding Shop #${shopNum}.`;
     }
 
-    const whatsappUrl = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
-    const anchor = document.createElement("a");
-    anchor.href = whatsappUrl;
-    anchor.target = "_blank";
-    anchor.rel = "noopener noreferrer";
-    anchor.click();
+    openWhatsAppConversation(cleanPhone, message);
   };
 
   const handleSaveTermination = () => {
@@ -2107,156 +2096,267 @@ function MallManagementPage() {
         </div>
       )}
 
-      {activeTab === "operations" && isMallSubpageOpen && (
-        <div className="space-y-6 animate-in fade-in duration-200">
-          {/* Active Contracts List */}
-          <Card className="border border-border/80 bg-card rounded-2xl shadow-xs overflow-hidden">
-            <CardHeader className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-border/60">
-              <CardTitle className="text-base font-black text-foreground">
-                عقود الإيجار السارية والوحدات المشغولة ({rentedShops})
-              </CardTitle>
-              <div className="relative w-full sm:w-72">
-                <Search size={15} className="absolute right-3 top-2.5 text-muted-foreground" />
-                <Input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="بحث برقم المحل أو اسم المستأجر..."
-                  className="pr-9 h-9 text-xs rounded-xl"
-                />
-              </div>
-            </CardHeader>
-            <CardContent className="p-0 overflow-x-auto">
-              <table className="w-full text-right text-xs">
-                <thead className="bg-muted/50 border-b border-border text-muted-foreground font-bold">
-                  <tr>
-                    <th className="p-3">رقم المحل</th>
-                    <th className="p-3">النشاط التجاري</th>
-                    <th className="p-3">المستأجر (اضغط لكشف الحساب)</th>
-                    <th className="p-3">بداية العقد</th>
-                    <th className="p-3">نهاية العقد</th>
-                    <th className="p-3">القيمة التعاقدية</th>
-                    <th className="p-3 text-center">إدارة العقد</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                  {filteredShops.filter((s) => s.status === "rented").length === 0 ? (
-                    <tr>
-                      <td colSpan={7} className="text-center py-10 text-muted-foreground">
-                        لا توجد عقود مطابقة للبحث
-                      </td>
-                    </tr>
+      {activeTab === "operations" && isMallSubpageOpen && (() => {
+        const activeRentedContracts = filteredShops.filter((s) => s.status === "rented");
+        const bulkEligibleCount = selectBulkWhatsAppRecipients(shops).eligible.length;
+
+        const renderContractActions = (shop: MallShop) => (
+          <div className="flex items-center justify-center gap-1.5 flex-wrap">
+            <Button
+              size="sm"
+              variant="edit"
+              className="h-7 px-2.5 text-xs font-bold rounded-lg cursor-pointer"
+              onClick={() => {
+                handleSelectShopForContract(shop.id);
+                setIsContractModalOpen(true);
+              }}
+            >
+              <Edit size={12} className="ml-1" />
+              تعديل / تجديد العقد
+            </Button>
+            <Button
+              size="sm"
+              variant="print"
+              className="h-7 px-2.5 text-xs font-bold rounded-lg cursor-pointer"
+              onClick={() => setViewingContractShop(shop)}
+            >
+              <Eye size={12} className="ml-1" />
+              عرض العقد
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="excel"
+                  className="h-7 px-2 text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  <MessageCircle size={12} className="ml-1" />
+                  واتساب
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent className="w-44 rounded-xl font-bold text-xs">
+                <DropdownMenuItem
+                  className="cursor-pointer"
+                  onClick={() => handleSendWhatsApp(shop, "renewal")}
+                >
+                  تجديد العقد
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className="cursor-pointer"
+                  onClick={() => handleSendWhatsApp(shop, "welcome")}
+                >
+                  رسالة ترحيب
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  className="cursor-pointer text-destructive"
+                  onClick={() => handleSendWhatsApp(shop, "violation")}
+                >
+                  إنذار مخالفة
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button
+              size="sm"
+              variant="delete"
+              className="h-7 px-2.5 text-xs font-bold rounded-lg cursor-pointer"
+              onClick={() => {
+                setTerminationForm({
+                  shop_id: shop.id,
+                  refund_amount: shop.contract?.deposit_amount || 0,
+                  termination_image: "",
+                  notes: "",
+                });
+                setIsTerminationModalOpen(true);
+              }}
+            >
+              <XCircle size={12} className="ml-1" />
+              فسخ
+            </Button>
+          </div>
+        );
+
+        return (
+          <div className="space-y-6 animate-in fade-in duration-200">
+            {/* Active Contracts View (Grid Cards & List Table) */}
+            <Card className="border border-border/80 bg-card rounded-2xl shadow-xs overflow-hidden">
+              <CardHeader className="p-4 space-y-3 border-b border-border/60">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <CardTitle className="text-base font-black text-foreground">
+                    عقود الإيجار السارية والوحدات المشغولة ({rentedShops})
+                  </CardTitle>
+                  <div className="relative w-full sm:w-72">
+                    <Search size={15} className="absolute right-3 top-2.5 text-muted-foreground" />
+                    <Input
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="بحث برقم المحل أو اسم المستأجر..."
+                      className="pr-9 h-9 text-xs rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                {/* Right-aligned toolbar: Grid/List Toggle + Bulk WhatsApp Messages */}
+                <div className="flex items-center justify-start gap-2.5 flex-wrap pt-1">
+                  <ViewModeToggle mode={viewMode} onChange={setViewMode} />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="excel"
+                    onClick={() => setIsBulkWhatsAppOpen(true)}
+                    data-testid="bulk-whatsapp-trigger"
+                    className="h-9 px-3.5 text-xs font-black rounded-xl cursor-pointer gap-1.5 shadow-2xs"
+                  >
+                    <MessageCircle size={14} />
+                    <span>رسائل واتساب جماعية</span>
+                    <Badge
+                      variant="secondary"
+                      className="text-[10px] px-1.5 py-0 font-mono bg-background/80 text-foreground"
+                    >
+                      {bulkEligibleCount}
+                    </Badge>
+                  </Button>
+                </div>
+              </CardHeader>
+
+              {viewMode === "grid" ? (
+                <CardContent className="p-4" data-testid="mall-contracts-grid-view">
+                  {activeRentedContracts.length === 0 ? (
+                    <div className="text-center py-10 text-sm text-muted-foreground">
+                      لا توجد عقود مطابقة للبحث
+                    </div>
                   ) : (
-                    filteredShops
-                      .filter((s) => s.status === "rented")
-                      .map((shop) => (
-                        <tr key={shop.id} className="hover:bg-muted/30 transition">
-                          <td className="p-3 font-black text-foreground">#{shop.shop_number}</td>
-                          <td className="p-3 font-bold text-foreground">{shop.name_ar}</td>
-                          <td className="p-3 font-bold text-foreground">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setReportShopId(shop.id);
-                                setIsStatusReportModalOpen(true);
-                              }}
-                              className="app-link underline font-black text-indigo-600 dark:text-indigo-400 cursor-pointer"
-                              title="اضغط لعرض كشف حساب المستأجر والدفعات"
-                            >
-                              {shop.tenant_name || "غير محدد"} (#{shop.account_number})
-                            </button>
-                          </td>
-                          <td className="p-3 font-mono text-muted-foreground">
-                            {shop.contract?.start_date || "-"}
-                          </td>
-                          <td className="p-3 font-mono text-muted-foreground">
-                            {shop.contract?.end_date || "-"}
-                          </td>
-                          <td className="p-3 font-mono font-black text-primary">
-                            ${shop.monthly_rent.toLocaleString()}
-                          </td>
-                          <td className="p-3 text-center">
-                            <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                              <Button
-                                size="sm"
-                                variant="edit"
-                                className="h-7 px-2.5 text-xs font-bold rounded-lg cursor-pointer"
-                                onClick={() => {
-                                  handleSelectShopForContract(shop.id);
-                                  setIsContractModalOpen(true);
-                                }}
-                              >
-                                <Edit size={12} className="ml-1" />
-                                تعديل / تجديد العقد
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="print"
-                                className="h-7 px-2.5 text-xs font-bold rounded-lg cursor-pointer"
-                                onClick={() => setViewingContractShop(shop)}
-                              >
-                                <Eye size={12} className="ml-1" />
-                                عرض العقد
-                              </Button>
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button
-                                    size="sm"
-                                    variant="excel"
-                                    className="h-7 px-2 text-xs font-bold rounded-lg cursor-pointer"
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {activeRentedContracts.map((shop) => (
+                        <Card
+                          key={shop.id}
+                          className="rounded-2xl border border-border/80 bg-card hover:border-indigo-500/45 hover:shadow-md transition flex flex-col justify-between overflow-hidden"
+                        >
+                          <div className="p-4 space-y-3">
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-600 dark:text-indigo-400 font-black text-xs border border-indigo-500/20">
+                                  #{shop.shop_number}
+                                </div>
+                                <div className="min-w-0">
+                                  <h3 className="font-black text-sm text-foreground truncate">
+                                    {shop.name_ar}
+                                  </h3>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReportShopId(shop.id);
+                                      setIsStatusReportModalOpen(true);
+                                    }}
+                                    className="app-link underline font-bold text-xs text-indigo-600 dark:text-indigo-400 cursor-pointer text-right block truncate max-w-full"
+                                    title="اضغط لعرض كشف حساب المستأجر والدفعات"
                                   >
-                                    <MessageCircle size={12} className="ml-1" />
-                                    واتساب
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent className="w-44 rounded-xl font-bold text-xs">
-                                  <DropdownMenuItem
-                                    className="cursor-pointer"
-                                    onClick={() => handleSendWhatsApp(shop, "renewal")}
-                                  >
-                                    تجديد العقد
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    className="cursor-pointer"
-                                    onClick={() => handleSendWhatsApp(shop, "welcome")}
-                                  >
-                                    رسالة ترحيب
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    className="cursor-pointer text-destructive"
-                                    onClick={() => handleSendWhatsApp(shop, "violation")}
-                                  >
-                                    إنذار مخالفة
-                                  </DropdownMenuItem>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                              <Button
-                                size="sm"
-                                variant="delete"
-                                className="h-7 px-2.5 text-xs font-bold rounded-lg cursor-pointer"
-                                onClick={() => {
-                                  setTerminationForm({
-                                    shop_id: shop.id,
-                                    refund_amount: shop.contract?.deposit_amount || 0,
-                                    termination_image: "",
-                                    notes: "",
-                                  });
-                                  setIsTerminationModalOpen(true);
-                                }}
-                              >
-                                <XCircle size={12} className="ml-1" />
-                                فسخ
-                              </Button>
+                                    {shop.tenant_name || "غير محدد"} (#{shop.account_number})
+                                  </button>
+                                </div>
+                              </div>
+                              <Badge className="bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 font-mono font-black text-xs shrink-0">
+                                ${shop.monthly_rent.toLocaleString()}
+                              </Badge>
                             </div>
+
+                            <div className="grid grid-cols-2 gap-2 rounded-xl bg-muted/40 border border-border/60 p-2.5 text-[11px]">
+                              <div>
+                                <span className="text-muted-foreground block font-semibold">
+                                  بداية العقد
+                                </span>
+                                <span className="font-mono font-bold text-foreground">
+                                  {shop.contract?.start_date || "-"}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-muted-foreground block font-semibold">
+                                  نهاية العقد
+                                </span>
+                                <span className="font-mono font-bold text-foreground">
+                                  {shop.contract?.end_date || "-"}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between text-[11px] text-muted-foreground px-0.5">
+                              <span className="inline-flex items-center gap-1 font-mono">
+                                <Phone size={12} className="text-emerald-600" />
+                                <span dir="ltr">{shop.phone && shop.phone !== "-" ? shop.phone : "لا يوجد هاتف"}</span>
+                              </span>
+                              <Badge variant="outline" className="text-[10px] font-bold">
+                                عقد سارٍ
+                              </Badge>
+                            </div>
+                          </div>
+
+                          <div className="p-3 bg-muted/25 border-t border-border/60">
+                            {renderContractActions(shop)}
+                          </div>
+                        </Card>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              ) : (
+                <CardContent className="p-0 overflow-x-auto" data-testid="mall-contracts-list-view">
+                  <table className="w-full text-right text-xs">
+                    <thead className="bg-muted/50 border-b border-border text-muted-foreground font-bold">
+                      <tr>
+                        <th className="p-3">رقم المحل</th>
+                        <th className="p-3">النشاط التجاري</th>
+                        <th className="p-3">المستأجر (اضغط لكشف الحساب)</th>
+                        <th className="p-3">بداية العقد</th>
+                        <th className="p-3">نهاية العقد</th>
+                        <th className="p-3">القيمة التعاقدية</th>
+                        <th className="p-3 text-center">إدارة العقد</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border/60">
+                      {activeRentedContracts.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="text-center py-10 text-muted-foreground">
+                            لا توجد عقود مطابقة للبحث
                           </td>
                         </tr>
-                      ))
-                  )}
-                </tbody>
-              </table>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+                      ) : (
+                        activeRentedContracts.map((shop) => (
+                          <tr key={shop.id} className="hover:bg-muted/30 transition">
+                            <td className="p-3 font-black text-foreground">#{shop.shop_number}</td>
+                            <td className="p-3 font-bold text-foreground">{shop.name_ar}</td>
+                            <td className="p-3 font-bold text-foreground">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReportShopId(shop.id);
+                                  setIsStatusReportModalOpen(true);
+                                }}
+                                className="app-link underline font-black text-indigo-600 dark:text-indigo-400 cursor-pointer"
+                                title="اضغط لعرض كشف حساب المستأجر والدفعات"
+                              >
+                                {shop.tenant_name || "غير محدد"} (#{shop.account_number})
+                              </button>
+                            </td>
+                            <td className="p-3 font-mono text-muted-foreground">
+                              {shop.contract?.start_date || "-"}
+                            </td>
+                            <td className="p-3 font-mono text-muted-foreground">
+                              {shop.contract?.end_date || "-"}
+                            </td>
+                            <td className="p-3 font-mono font-black text-primary">
+                              ${shop.monthly_rent.toLocaleString()}
+                            </td>
+                            <td className="p-3 text-center">{renderContractActions(shop)}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </CardContent>
+              )}
+            </Card>
+          </div>
+        );
+      })()}
 
       {/* SECTION 3: REPORTS (التقارير - تقارير الإشغال وحالة المحلات والعقود) */}
       {activeTab === "reports" && !isMallSubpageOpen && (
@@ -3655,6 +3755,12 @@ function MallManagementPage() {
         setReportDate={setReportDate}
         reportData={reportData}
         handlePrintStatusReport={handlePrintStatusReport}
+      />
+
+      <BulkWhatsAppModal
+        open={isBulkWhatsAppOpen}
+        onOpenChange={setIsBulkWhatsAppOpen}
+        shops={shops}
       />
     </div>
   );

@@ -322,11 +322,23 @@ export interface SystemUser {
   email?: string;
   phone: string;
   role: string;
+  permission_tier_id?: string;
   password?: string;
   must_change_password?: boolean;
   password_changed_at?: string;
   permissions?: UserPermission;
   created_at: string;
+}
+
+export interface PermissionTier {
+  id: string;
+  nameAr: string;
+  nameEn?: string;
+  descriptionAr?: string;
+  baseRole: "super_admin" | "admin" | "manager" | "cashier" | "captain" | "kitchen" | string;
+  permissions: UserPermission;
+  isSystem?: boolean;
+  updated_at?: string;
 }
 
 export interface UserPermission {
@@ -495,6 +507,17 @@ export interface UserPermission {
   page_system_tables_report?: boolean;
   page_system_status?: boolean;
   page_system_sql_preview?: boolean;
+  // Training & Practical Simulation Exams permissions
+  page_training?: boolean;
+  page_training_exams?: boolean;
+  training_exams_view_results?: boolean;
+  training_exams_take_all?: boolean;
+  training_exam_manager?: boolean;
+  training_exam_cashier?: boolean;
+  training_exam_captain?: boolean;
+  training_exam_accountant?: boolean;
+  training_exam_kitchen?: boolean;
+  training_exam_inventory?: boolean;
   // Granular action permissions for Chart of Accounts & Inventory
   acc_create_account?: boolean;
   acc_edit_account?: boolean;
@@ -901,6 +924,8 @@ export interface ERPStoreState {
   inventoryDocuments: InventoryDocument[];
   reconciliations: TreasuryReconciliation[];
   userPermissions: Record<string, UserPermission>;
+  permissionTiers?: PermissionTier[];
+  deletedPermissionTierIds?: string[];
   currentUser: string;
   users: SystemUser[];
   fiscalYearStatus: "open" | "closed";

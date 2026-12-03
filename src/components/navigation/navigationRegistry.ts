@@ -5,9 +5,14 @@ import {
   Building2,
   ClipboardCheck,
   FileBarChart,
+  FileText,
+  Film,
   FolderCog,
+  GraduationCap,
+  Image as ImageIcon,
   Landmark,
   Package,
+  Presentation,
   RefreshCw,
   Trees,
   Users,
@@ -683,6 +688,71 @@ export const NAVIGATION_DEPARTMENTS: NavDepartment[] = [
       },
     ],
   },
+  {
+    id: "training",
+    labelAr: "التدريب",
+    labelEn: "Training",
+    to: "/admin/training",
+    icon: GraduationCap,
+    permissionKeys: ["page_training"],
+    matchDepartment: (pathname) => pathname.startsWith("/admin/training"),
+    children: [
+      {
+        id: "training-slides",
+        labelAr: "الشرائح التفاعلية",
+        labelEn: "Interactive Slides",
+        to: "/admin/training",
+        search: { tab: "slides" },
+        icon: Presentation,
+        matchPath: (p, s) =>
+          p.startsWith("/admin/training") &&
+          (!s.includes("tab=") || s.includes("tab=slides")),
+      },
+      {
+        id: "training-documents",
+        labelAr: "الكتيبات والعروض",
+        labelEn: "PDF & PPTX Guides",
+        to: "/admin/training",
+        search: { tab: "documents" },
+        icon: FileText,
+        matchPath: (p, s) =>
+          p.startsWith("/admin/training") &&
+          (s.includes("tab=documents") || s.includes("tab=pdfs") || s.includes("tab=pptx")),
+      },
+      {
+        id: "training-videos",
+        labelAr: "فيديوهات الشرح",
+        labelEn: "Training Videos",
+        to: "/admin/training",
+        search: { tab: "videos" },
+        icon: Film,
+        matchPath: (p, s) =>
+          p.startsWith("/admin/training") && s.includes("tab=videos"),
+      },
+      {
+        id: "training-screenshots",
+        labelAr: "لقطات الشاشة",
+        labelEn: "Screenshots",
+        to: "/admin/training",
+        search: { tab: "screenshots" },
+        icon: ImageIcon,
+        matchPath: (p, s) =>
+          p.startsWith("/admin/training") &&
+          (s.includes("tab=screenshots") || s.includes("tab=gallery")),
+      },
+      {
+        id: "training-exams",
+        labelAr: "الاختبارات العملية",
+        labelEn: "Practical Exams",
+        to: "/admin/training",
+        search: { tab: "exams" },
+        icon: ClipboardCheck,
+        matchPath: (p, s) =>
+          p.startsWith("/admin/training") &&
+          (s.includes("tab=exams") || s.includes("tab=tests") || s.includes("tab=simulation")),
+      },
+    ],
+  },
 ];
 
 export interface ActiveSubpageInfo {
@@ -841,6 +911,13 @@ const SUBPAGE_REGISTRY: Record<
     status: { labelAr: "حالة النظام والفحص الذاتي", labelEn: "System Health & Diagnostics", parentTab: "reports" },
     tables_report: { labelAr: "تقرير إحصائيات جداول النظام والسجلات", labelEn: "System Tables Report", parentTab: "reports" },
     release_status: { labelAr: "تقرير حالة الإصدارات والربط السحابي", labelEn: "Release & Cloud Status", parentTab: "reports" },
+  },
+  "/admin/training": {
+    slides: { labelAr: "الشرائح التفاعلية", labelEn: "Interactive Slides", parentTab: "operations" },
+    documents: { labelAr: "الكتيبات والعروض (PDF / PPTX)", labelEn: "PDF & PPTX Guides", parentTab: "definitions" },
+    videos: { labelAr: "فيديوهات الشرح", labelEn: "Training Videos", parentTab: "operations" },
+    screenshots: { labelAr: "معرض لقطات الشاشة", labelEn: "Screenshots Gallery", parentTab: "reports" },
+    exams: { labelAr: "الاختبارات العملية (محاكاة التطبيق)", labelEn: "Practical Simulation Exams", parentTab: "operations" },
   },
   "/admin": {
     shift_audit: { labelAr: "تدقيق الورديات وسجل العمليات", labelEn: "Shift Audit & Operations Log", parentTab: "operations" },

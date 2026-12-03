@@ -14,6 +14,7 @@ import {
   validateManagedUserForm,
   userValidationErrorMessage,
 } from "./managedUserValidation";
+import { invalidateAuthSessionCache } from "./authSessionCache";
 
 const DEFAULT_SUPABASE_URL = "https://myqtvbfibvgxkqwxvuru.supabase.co";
 const MYQTV_PROJECT_REF = "myqtvbfibvgxkqwxvuru";
@@ -103,6 +104,7 @@ export const authService = {
   },
 
   async signOut() {
+    invalidateAuthSessionCache("auth_service_sign_out");
     const { error } = await supabase.auth.signOut();
     if (error) throw error;
   },
@@ -178,6 +180,7 @@ export const authService = {
         // Ignore non-fatal email column sync error if schema doesn't expose email update
       }
     }
+    invalidateAuthSessionCache("managed_profile_updated");
     return {
       ...(data as Profile),
       ...(profile.email && !isDefaultPlaceholderEmail(profile.email)
@@ -411,6 +414,7 @@ export const authService = {
     if (!updatedInCloud) {
       throw new Error("لم تؤكد Supabase تحديث كلمة المرور.");
     }
+    invalidateAuthSessionCache("password_reset_completed");
   },
 
   async sendSupabasePasswordResetEmail(email: string): Promise<string> {
@@ -438,6 +442,7 @@ export const authService = {
     });
     if (error) throw new Error(userValidationErrorMessage(error), { cause: error });
     if (data !== true) throw new Error("لم يؤكد Supabase حذف الحساب؛ لم يتم اعتماد العملية.");
+    invalidateAuthSessionCache("managed_user_deleted");
   },
 
   async deleteManagedUser(id: string): Promise<void> {

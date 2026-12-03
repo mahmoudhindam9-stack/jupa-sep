@@ -338,14 +338,6 @@ function ParkManagementPage() {
       permissionKeys: ["park_open_shift"],
       onClick: () => setIsParkShiftLauncherOpen(true),
     },
-    {
-      title: "معاينة صفحة الكاشير",
-      icon: Eye,
-      color: "from-blue-500/20 to-indigo-500/20 text-blue-600 dark:text-blue-400",
-      badge: "POS",
-      permissionKeys: ["page_park_pos"],
-      onClick: () => setIsParkPosOpen(true),
-    },
     ...(!isCashier || canCloseShifts
       ? [
           {

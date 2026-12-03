@@ -182,6 +182,17 @@ export const EXTENDED_APP_PERMISSION_KEYS = new Set([
   "page_system_tables_report",
   "page_system_status",
   "page_system_sql_preview",
+  // Training & Practical Simulation Exams
+  "page_training",
+  "page_training_exams",
+  "training_exams_view_results",
+  "training_exams_take_all",
+  "training_exam_manager",
+  "training_exam_cashier",
+  "training_exam_captain",
+  "training_exam_accountant",
+  "training_exam_kitchen",
+  "training_exam_inventory",
   // Granular action permissions
   "acc_create_account",
   "acc_edit_account",

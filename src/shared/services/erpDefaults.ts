@@ -1710,49 +1710,29 @@ export function ensureCurrentManagedUsers(
     };
   });
 
-  // Enforce keeping ONLY ONE administration account (admin / super_admin):
-  // If multiple admin accounts exist, keep the active logged-in admin or the real non-seed admin
-  // and remove the extra/default admin account.
-  const adminUsers = normalizedList.filter((u) => u.role === "admin" || u.role === "super_admin");
+  // Never delete "admin" or legitimate secondary admin/super_admin accounts when multiple users exist.
+  // Only deduplicate multiple records representing the exact same root "admin" identity (e.g. seed u-admin + cloud admin).
+  const rootAdmins = normalizedList.filter(
+    (u) => String(u.username || "").trim().toLowerCase() === "admin",
+  );
 
   let finalList = normalizedList;
-  if (adminUsers.length > 1) {
-    const activeAuth =
-      typeof window !== "undefined"
-        ? (
-            window.localStorage?.getItem("restocash_auth_user") ||
-            window.sessionStorage?.getItem("restocash_auth_user") ||
-            ""
-          )
-            .trim()
-            .toLowerCase()
-        : "";
-    const activeBase = activeAuth.split("@")[0];
-
-    const keptAdmin =
-      adminUsers.find((u) => {
-        if (!activeAuth) return false;
-        const uname = String(u.username || "")
-          .trim()
-          .toLowerCase();
-        const uemail = String(u.email || "")
-          .trim()
-          .toLowerCase();
-        return (
-          uemail === activeAuth ||
-          uname === activeAuth ||
-          (Boolean(activeBase) && (uname === activeBase || uemail.split("@")[0] === activeBase))
-        );
-      }) ||
-      adminUsers.find((u) => !isSeedAdminRecord(u)) ||
-      adminUsers[0];
-
+  if (rootAdmins.length > 1) {
+    const keptRootAdmin =
+      rootAdmins.find((u) => String(u.id || "").trim() !== "u-admin") || rootAdmins[0];
     finalList = normalizedList.filter(
-      (u) => (u.role !== "admin" && u.role !== "super_admin") || u.id === keptAdmin.id,
+      (u) =>
+        String(u.username || "").trim().toLowerCase() !== "admin" ||
+        u.id === keptRootAdmin.id,
     );
   }
 
-  const hasAnyAdmin = finalList.some((u) => u.role === "admin" || u.role === "super_admin");
+  const hasAnyAdmin = finalList.some(
+    (u) =>
+      String(u.username || "").trim().toLowerCase() === "admin" ||
+      u.role === "admin" ||
+      u.role === "super_admin",
+  );
   if (!hasAnyAdmin) {
     finalList.unshift({
       ...ROOT_DEFAULT_ADMIN,

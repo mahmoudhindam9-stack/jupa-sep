@@ -7,10 +7,16 @@ import {
   clearTempRolePreview,
   getTempRolePreviewPreset,
 } from "@/features/auth/services/tempRolePreview";
+import {
+  getCachedSupabaseAuthValidation,
+  invalidateAuthSessionCache,
+  setCachedSupabaseAuthValidation,
+} from "@/features/auth/services/authSessionCache";
 
 export const PERMISSIONS_UPDATED_EVENT = "restocash:permissions-updated";
 
 export function notifyPermissionsUpdated(): void {
+  invalidateAuthSessionCache("permissions_updated");
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(PERMISSIONS_UPDATED_EVENT));
   }
@@ -69,6 +75,7 @@ export const MAIN_SECTION_FALLBACKS: Record<string, string[]> = {
   ],
   page_audit_logs: ["audit_logs", "system_audit_logs", "page_shift_audit"],
   page_developer: ["system_backup_update", "developer_options", "branch_mgmt"],
+  page_training: ["page_training", "page_training_exams", "training_exams_view_results"],
 };
 
 export const SUB_SECTION_TO_MAIN_PAGE: Record<string, string> = {
@@ -177,6 +184,16 @@ export const SUB_SECTION_TO_MAIN_PAGE: Record<string, string> = {
   page_system_status: "page_developer",
   page_system_sql_preview: "page_developer",
   branch_mgmt: "page_developer",
+  // 9. Training & Practical Simulation Exams
+  page_training_exams: "page_training",
+  training_exams_view_results: "page_training",
+  training_exams_take_all: "page_training",
+  training_exam_manager: "page_training",
+  training_exam_cashier: "page_training",
+  training_exam_captain: "page_training",
+  training_exam_accountant: "page_training",
+  training_exam_kitchen: "page_training",
+  training_exam_inventory: "page_training",
 };
 
 export const SUB_SECTION_FALLBACKS: Record<string, string[]> = {
@@ -285,6 +302,16 @@ export const SUB_SECTION_FALLBACKS: Record<string, string[]> = {
   page_system_status: ["system_backup_update", "developer_options"],
   page_system_sql_preview: ["system_backup_update", "developer_options"],
   branch_mgmt: ["branch_mgmt", "system_backup_update"],
+  // 9. Training & Practical Simulation Exams
+  page_training_exams: ["page_training_exams", "page_training"],
+  training_exams_view_results: ["training_exams_view_results", "super_admin_full_access"],
+  training_exams_take_all: ["training_exams_take_all", "super_admin_full_access"],
+  training_exam_manager: ["training_exam_manager", "training_exams_take_all"],
+  training_exam_cashier: ["training_exam_cashier", "training_exams_take_all", "pos"],
+  training_exam_captain: ["training_exam_captain", "training_exams_take_all", "captain"],
+  training_exam_accountant: ["training_exam_accountant", "training_exams_take_all", "accounting"],
+  training_exam_kitchen: ["training_exam_kitchen", "training_exams_take_all", "kitchen"],
+  training_exam_inventory: ["training_exam_inventory", "training_exams_take_all", "inventory"],
 };
 
 export function hydratePagePermissions(
@@ -402,6 +429,16 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
       inv_manage_suppliers: true,
       inv_manage_waste: true,
       inv_print_smart_count: true,
+      page_training: true,
+      page_training_exams: true,
+      training_exams_view_results: true,
+      training_exams_take_all: true,
+      training_exam_manager: true,
+      training_exam_cashier: true,
+      training_exam_captain: true,
+      training_exam_accountant: true,
+      training_exam_kitchen: true,
+      training_exam_inventory: true,
     });
   }
 
@@ -457,6 +494,16 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
       "page_hr_employees",
       "page_hr_attendance",
       "hr_view_attendance",
+      "page_training",
+      "page_training_exams",
+      "training_exams_view_results",
+      "training_exams_take_all",
+      "training_exam_manager",
+      "training_exam_cashier",
+      "training_exam_captain",
+      "training_exam_accountant",
+      "training_exam_kitchen",
+      "training_exam_inventory",
     ],
     cashier: [
       "page_restaurant",
@@ -482,6 +529,9 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
       "page_park_tickets_log",
       "park_open_shift",
       "park_open_shifts_box",
+      "page_training",
+      "page_training_exams",
+      "training_exam_cashier",
     ],
     captain: [
       "page_restaurant",
@@ -493,6 +543,9 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
       "orders",
       "orders_view",
       "page_restaurant_tables",
+      "page_training",
+      "page_training_exams",
+      "training_exam_captain",
     ],
     waiter: [
       "page_restaurant",
@@ -504,6 +557,9 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
       "orders",
       "orders_view",
       "page_restaurant_tables",
+      "page_training",
+      "page_training_exams",
+      "training_exam_captain",
     ],
     kitchen: [
       "page_restaurant",
@@ -511,6 +567,9 @@ export function getDefaultPermissionsForRole(role: string): Record<string, boole
       "kitchen_view",
       "kitchen_change_status",
       "kitchen_modify_order",
+      "page_training",
+      "page_training_exams",
+      "training_exam_kitchen",
     ],
   };
 
@@ -542,10 +601,20 @@ export function isDepartmentPermitted(
   // 3. If super_admin and not explicitly disabled, allow access
   if (perms.super_admin_full_access === true) return true;
 
-  // 4. If primary page key is explicitly true, allow access
+  // 4. Training center & exams page are available to all authenticated staff unless explicitly disabled above
+  if (
+    (primaryKey === "page_training" && perms.page_training !== false) ||
+    (primaryKey === "page_training_exams" &&
+      perms.page_training !== false &&
+      perms.page_training_exams !== false)
+  ) {
+    return true;
+  }
+
+  // 5. If primary page key is explicitly true, allow access
   if (primaryKey && perms[primaryKey] === true) return true;
 
-  // 5. Fallback: check if ANY requested key is true
+  // 6. Fallback: check if ANY requested key is true
   return dept.permissionKeys.some((k) => perms[k] === true);
 }
 
@@ -578,12 +647,22 @@ export function hasAnyRequestedPermission(
   // 2. If the user has super_admin_full_access and this section was not explicitly set to false, grant access
   if (permissions.super_admin_full_access === true) return true;
 
-  // 3. If the primary page/sub-section key is explicitly true, allow access
+  // 3. Training center & exams page are available to all authenticated staff unless explicitly disabled above
+  if (
+    (pageKey === "page_training" && permissions.page_training !== false) ||
+    (pageKey === "page_training_exams" &&
+      permissions.page_training !== false &&
+      permissions.page_training_exams !== false)
+  ) {
+    return true;
+  }
+
+  // 4. If the primary page/sub-section key is explicitly true, allow access
   if (pageKey && permissions[pageKey] === true) {
     return true;
   }
 
-  // 4. Fallback: check if any of the keys is explicitly true
+  // 5. Fallback: check if any of the keys is explicitly true
   return keys.some((key) => permissions[key] === true);
 }
 
@@ -718,18 +797,38 @@ export async function currentUserHasPermission(keys: string[]): Promise<boolean>
     return hasAnyRequestedPermission(hydratePagePermissions(tempPreset.rawPermissions), keys);
   }
 
-  // 1. Always check Supabase Auth session first on ANY host so database permissions are authoritative
+  // 1. Always check Supabase Auth session first on ANY host so database permissions are authoritative.
+  // Reuse the in-memory validated session cache for the same active Supabase user/token.
   try {
     const {
       data: { session },
     } = await supabase.auth.getSession();
     if (session?.user?.id) {
+      const cached = getCachedSupabaseAuthValidation(session);
+      if (cached?.activeUser?.permissions) {
+        return hasAnyRequestedPermission(cached.activeUser.permissions, keys);
+      }
+
       const profile: any = await authService.getProfile(session.user.id);
       if (!profile?.id || !profile?.username) return false;
 
       const username = String(profile.username).trim().toLowerCase();
+      const role = String(profile.role || "cashier").trim().toLowerCase();
       const permissions = (profile.permissions || {}) as Record<string, boolean>;
       erpStore.updateUserPermission(username, permissions);
+      setCachedSupabaseAuthValidation({
+        session,
+        activeUser: {
+          id: profile.id,
+          email: session.user.email || profile.email || username,
+          username,
+          full_name: profile.full_name || username,
+          role,
+          permissions,
+          permissionsManaged: true,
+        },
+        profile,
+      });
       return hasAnyRequestedPermission(permissions, keys);
     }
   } catch (error) {
@@ -939,6 +1038,7 @@ export function canCurrentUserCloseShift(): boolean {
 export async function signOutCurrentUser(): Promise<void> {
   // TEMP_ROLE_PREVIEW: Always clear temporary role preview on sign-out
   clearTempRolePreview();
+  invalidateAuthSessionCache("sign_out");
   if (typeof window !== "undefined") {
     localStorage.removeItem("restocash_auth_user");
     localStorage.removeItem("restocash_user_role");
@@ -948,6 +1048,174 @@ export async function signOutCurrentUser(): Promise<void> {
   erpStore.setCurrentUser("");
   await supabase.auth.signOut().catch(() => undefined);
 }
+
+export type TrainingExamSpecialtyId =
+  | "01_Manager"
+  | "02_Cashier"
+  | "03_Captain"
+  | "04_Accountant"
+  | "05_Kitchen"
+  | "06_Inventory";
+
+export const TRAINING_EXAM_PERMISSION_BY_COURSE: Record<TrainingExamSpecialtyId, string> = {
+  "01_Manager": "training_exam_manager",
+  "02_Cashier": "training_exam_cashier",
+  "03_Captain": "training_exam_captain",
+  "04_Accountant": "training_exam_accountant",
+  "05_Kitchen": "training_exam_kitchen",
+  "06_Inventory": "training_exam_inventory",
+};
+
+const ALL_TRAINING_EXAM_COURSE_IDS: TrainingExamSpecialtyId[] = [
+  "01_Manager",
+  "02_Cashier",
+  "03_Captain",
+  "04_Accountant",
+  "05_Kitchen",
+  "06_Inventory",
+];
+
+export interface TrainingExamAccessProfile {
+  canAccessExamsPage: boolean;
+  canViewAllResults: boolean;
+  canTakeAllExams: boolean;
+  isManagerLevel: boolean;
+  allowedCourseIds: TrainingExamSpecialtyId[];
+  primaryCourseId: TrainingExamSpecialtyId;
+}
+
+/**
+ * Resolves which practical simulation exams the active user can start and whether
+ * they can view all employee results (managers/admins) vs only their own specialty.
+ */
+export function resolveTrainingExamAccess(
+  identity: { role?: string; username?: string } | null | undefined,
+  permissions: Record<string, boolean | undefined> | null | undefined,
+): TrainingExamAccessProfile {
+  const perms = permissions || {};
+  const roleNorm = String(identity?.role || "cashier").trim().toLowerCase();
+  const usernameNorm = String(identity?.username || "").trim().toLowerCase();
+
+  const canAccessExamsPage =
+    perms.page_training !== false && perms.page_training_exams !== false;
+
+  const isSuperAdmin =
+    roleNorm === "super_admin" ||
+    roleNorm === "admin" ||
+    usernameNorm === "admin" ||
+    perms.super_admin_full_access === true;
+
+  // Distinguish full general managers from specialist roles that share baseRole="manager"
+  // (e.g. accountant or inventory keeper).
+  const isSpecialistAccountant =
+    !isSuperAdmin &&
+    roleNorm === "manager" &&
+    perms.training_exams_take_all !== true &&
+    (perms.training_exam_accountant === true ||
+      (perms.page_finance === true &&
+        perms.page_restaurant !== true &&
+        perms.page_hr !== true &&
+        perms.page_inventory !== true));
+
+  const isSpecialistInventory =
+    !isSuperAdmin &&
+    roleNorm === "manager" &&
+    perms.training_exams_take_all !== true &&
+    (perms.training_exam_inventory === true ||
+      (perms.page_inventory === true &&
+        perms.page_restaurant !== true &&
+        perms.page_finance !== true &&
+        perms.page_hr !== true));
+
+  const isGeneralManager =
+    isSuperAdmin ||
+    (roleNorm === "manager" && !isSpecialistAccountant && !isSpecialistInventory);
+
+  const canViewAllResults =
+    canAccessExamsPage &&
+    perms.training_exams_view_results !== false &&
+    (isGeneralManager || perms.training_exams_view_results === true);
+
+  const canTakeAllExams =
+    canAccessExamsPage &&
+    perms.training_exams_take_all !== false &&
+    (isGeneralManager || perms.training_exams_take_all === true);
+
+  // Determine the user's primary specialty track
+  let primaryCourseId: TrainingExamSpecialtyId = "02_Cashier";
+  if (isGeneralManager) {
+    primaryCourseId = "01_Manager";
+  } else if (roleNorm === "captain" || roleNorm === "waiter") {
+    primaryCourseId = "03_Captain";
+  } else if (roleNorm === "kitchen") {
+    primaryCourseId = "05_Kitchen";
+  } else if (isSpecialistAccountant || roleNorm === "accountant") {
+    primaryCourseId = "04_Accountant";
+  } else if (isSpecialistInventory || roleNorm === "inventory" || roleNorm === "inventory_keeper") {
+    primaryCourseId = "06_Inventory";
+  } else {
+    primaryCourseId = "02_Cashier";
+  }
+
+  if (!canAccessExamsPage) {
+    return {
+      canAccessExamsPage: false,
+      canViewAllResults: false,
+      canTakeAllExams: false,
+      isManagerLevel: isGeneralManager,
+      allowedCourseIds: [],
+      primaryCourseId,
+    };
+  }
+
+  // Managers / Admins with take-all permission can start all 6 tracks (unless individually revoked)
+  if (canTakeAllExams) {
+    const allowed = ALL_TRAINING_EXAM_COURSE_IDS.filter(
+      (cid) => perms[TRAINING_EXAM_PERMISSION_BY_COURSE[cid]] !== false,
+    );
+    return {
+      canAccessExamsPage: true,
+      canViewAllResults,
+      canTakeAllExams: true,
+      isManagerLevel: true,
+      allowedCourseIds: allowed.length > 0 ? allowed : ALL_TRAINING_EXAM_COURSE_IDS,
+      primaryCourseId,
+    };
+  }
+
+  // Regular staff: check explicit granted training_exam_* flags first
+  const explicitlyAllowed = ALL_TRAINING_EXAM_COURSE_IDS.filter(
+    (cid) => perms[TRAINING_EXAM_PERMISSION_BY_COURSE[cid]] === true,
+  );
+
+  if (explicitlyAllowed.length > 0) {
+    return {
+      canAccessExamsPage: true,
+      canViewAllResults,
+      canTakeAllExams: false,
+      isManagerLevel: false,
+      allowedCourseIds: explicitlyAllowed,
+      primaryCourseId: explicitlyAllowed.includes(primaryCourseId)
+        ? primaryCourseId
+        : explicitlyAllowed[0],
+    };
+  }
+
+  // Fallback for existing staff whose saved permissions pre-date the exam keys:
+  // allow strictly their own specialty track unless explicitly set to false.
+  const primaryPermKey = TRAINING_EXAM_PERMISSION_BY_COURSE[primaryCourseId];
+  const allowedCourseIds = perms[primaryPermKey] === false ? [] : [primaryCourseId];
+
+  return {
+    canAccessExamsPage: true,
+    canViewAllResults,
+    canTakeAllExams: false,
+    isManagerLevel: false,
+    allowedCourseIds,
+    primaryCourseId,
+  };
+}
+
 
 
 
