@@ -20,6 +20,11 @@ import {
   MallGardenExpense,
 } from "@/shared/services/erpStore";
 import { printRawHtml } from "@/shared/utils/printAccountingDocument";
+import {
+  buildVoucherWhatsAppMessage,
+  normalizeWhatsAppPhone,
+} from "@/shared/utils/phoneCountryCode";
+import { openWhatsAppConversation } from "@/shared/utils/mallWhatsApp";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -73,6 +78,7 @@ export function MallFinanceSection() {
   const [viewMode, setViewMode] = useViewMode("ledger-mall-finance", "list");
 
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
+  const [autoSendPaymentWhatsApp, setAutoSendPaymentWhatsApp] = useState(true);
   const [paymentForm, setPaymentForm] = useState({
     shop_id: "",
     year: 2026,
@@ -144,14 +150,39 @@ export function MallFinanceSection() {
     setIsPaymentModalOpen(true);
   };
 
+  const triggerMallPaymentWhatsApp = () => {
+    if (!autoSendPaymentWhatsApp) return;
+    const shop = shops.find((s) => s.id === paymentForm.shop_id);
+    if (!shop?.phone) return;
+    const waPhone = normalizeWhatsAppPhone(shop.phone, "211");
+    if (!waPhone) return;
+    const isRefund = Number(paymentForm.amount_paid) < 0;
+    const msg = buildVoucherWhatsAppMessage({
+      voucherType: isRefund ? "payment" : "receipt",
+      referenceNumber: paymentForm.receipt_number,
+      entityTitle: "إدارة المول التجاري",
+      partyName: shop.tenant_name || shop.name_ar || `محل #${shop.shop_number}`,
+      amount: Math.abs(Number(paymentForm.amount_paid || 0)),
+      currency: "USD",
+      category: isRefund
+        ? `رد دفعة إيجار — محل #${shop.shop_number}`
+        : `إيجار شهر ${MONTHS_AR[(paymentForm.month || 1) - 1] || paymentForm.month} ${paymentForm.year} — محل #${shop.shop_number}`,
+      description: paymentForm.notes || undefined,
+      date: paymentForm.payment_date,
+    });
+    openWhatsAppConversation(waPhone, msg);
+  };
+
   const handleSavePayment = () => {
     erpStore.recordMallPayment(paymentForm, paymentForm.treasury_account_id);
+    triggerMallPaymentWhatsApp();
     toast.success("تم تسجيل الدفعة المالية وترحيل القيد المحاسبي بنجاح");
     setIsPaymentModalOpen(false);
   };
 
   const handleSaveAndPrintPayment = () => {
     erpStore.recordMallPayment(paymentForm, paymentForm.treasury_account_id);
+    triggerMallPaymentWhatsApp();
     const shop = shops.find((s) => s.id === paymentForm.shop_id);
     if (shop) {
       const html = `
@@ -620,6 +651,27 @@ export function MallFinanceSection() {
                 />
               </div>
             </div>
+
+            {(() => {
+              const targetShop = shops.find((s) => s.id === paymentForm.shop_id);
+              const waPhone = normalizeWhatsAppPhone(targetShop?.phone, "211");
+              return (
+                <label className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold cursor-pointer">
+                  <span className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
+                    <input
+                      type="checkbox"
+                      checked={autoSendPaymentWhatsApp}
+                      onChange={(e) => setAutoSendPaymentWhatsApp(e.target.checked)}
+                      className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
+                    />
+                    <span>إرسال رسالة واتساب تلقائياً للمستأجر عند حفظ السند</span>
+                  </span>
+                  <span dir="ltr" className="font-mono text-[11px] text-muted-foreground">
+                    {waPhone || "لا يوجد هاتف"}
+                  </span>
+                </label>
+              );
+            })()}
           </div>
 
           <DialogFooter className="gap-2">

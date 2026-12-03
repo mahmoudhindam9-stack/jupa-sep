@@ -6,6 +6,7 @@ import { erpStore, Supplier } from "@/shared/services/erpStore";
 import { printAccountingDocument } from "@/shared/utils/printAccountingDocument";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhoneWithCountryCodeInput } from "@/components/ui/phone-country-input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
@@ -428,13 +429,11 @@ export function SupplierManagement() {
               <div className="space-y-1.5">
                 <Label className="text-xs font-bold flex items-center gap-1">
                   <Phone size={14} className="text-primary" />
-                  رقم الهاتف / للتواصل
+                  كود الدولة ورقم الهاتف / للتواصل
                 </Label>
-                <Input
+                <PhoneWithCountryCodeInput
                   value={form.phone}
-                  onChange={(e) => setForm((s) => ({ ...s, phone: e.target.value }))}
-                  placeholder="09xxxxxxxx / 01xxxxxxxxx"
-                  className="rounded-xl bg-background"
+                  onChange={(combined) => setForm((s) => ({ ...s, phone: combined }))}
                 />
               </div>
 

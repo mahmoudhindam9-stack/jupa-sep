@@ -5,6 +5,7 @@ import { createFileRoute, useLocation, useNavigate, Link } from "@tanstack/react
 import { extractTabParam, useSyncedSubTab } from "@/components/navigation/navigationRegistry";
 import { useState, useMemo, useEffect } from "react";
 import { ViewModeToggle, useViewMode } from "@/components/ui/view-mode-toggle";
+import { PhoneWithCountryCodeInput } from "@/components/ui/phone-country-input";
 import { printRawHtml } from "@/shared/utils/printAccountingDocument";
 import {
   Building2,
@@ -2581,14 +2582,14 @@ function MallManagementPage() {
 
       {/* SHOP ADD/EDIT MODAL */}
       <Dialog open={isShopModalOpen} onOpenChange={setIsShopModalOpen}>
-        <DialogContent className="max-w-md text-right">
-          <DialogHeader className="text-right">
-            <DialogTitle className="text-lg font-black text-foreground">
+        <DialogContent className="flex flex-col max-w-lg max-h-[90dvh] overflow-hidden p-0 gap-0 text-right">
+          <DialogHeader className="shrink-0 border-b border-border px-5 pt-5 pb-3.5 text-right">
+            <DialogTitle className="text-lg font-black text-foreground pe-6">
               {editingShop ? "تعديل بيانات المحل التجاري" : "إضافة محل تجاري جديد"}
             </DialogTitle>
           </DialogHeader>
 
-          <div className="space-y-4 py-2">
+          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-foreground">رقم المحل/الوحدة *</label>
@@ -2620,7 +2621,7 @@ function MallManagementPage() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 gap-3">
               <div className="space-y-1.5">
                 <label className="text-xs font-bold text-foreground">اسم المستأجر</label>
                 <Input
@@ -2631,12 +2632,12 @@ function MallManagementPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-foreground">رقم الهاتف</label>
-                <Input
+                <label className="text-xs font-bold text-foreground">
+                  كود الدولة ورقم الهاتف (واتساب)
+                </label>
+                <PhoneWithCountryCodeInput
                   value={shopForm.phone}
-                  onChange={(e) => setShopForm({ ...shopForm, phone: e.target.value })}
-                  placeholder="رقم الهاتف"
-                  className="rounded-xl"
+                  onChange={(combined) => setShopForm({ ...shopForm, phone: combined })}
                 />
               </div>
             </div>
@@ -2824,8 +2825,8 @@ function MallManagementPage() {
             </div>
           </div>
 
-          <DialogFooter className="gap-2 sm:gap-0 flex sm:justify-end">
-            <div className="flex items-center gap-2">
+          <DialogFooter className="shrink-0 border-t border-border bg-background/95 px-5 py-3.5 gap-2 sm:gap-0 flex sm:justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2 w-full">
               <Button
                 variant="close"
                 className="rounded-xl font-bold"
@@ -3044,13 +3045,13 @@ function MallManagementPage() {
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-xs font-bold text-foreground">
-                    {contractForm.language === "en" ? "Phone Number *" : "رقم الهاتف *"}
+                    {contractForm.language === "en"
+                      ? "Country Code & Phone Number *"
+                      : "كود الدولة ورقم الهاتف *"}
                   </label>
-                  <Input
+                  <PhoneWithCountryCodeInput
                     value={contractForm.phone}
-                    onChange={(e) => setContractForm({ ...contractForm, phone: e.target.value })}
-                    placeholder="01xxxxxxxxx"
-                    className="rounded-xl"
+                    onChange={(combined) => setContractForm({ ...contractForm, phone: combined })}
                   />
                 </div>
                 <div className="space-y-1.5">

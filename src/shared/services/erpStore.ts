@@ -5718,6 +5718,9 @@ export class ERPStore {
     options?: {
       department?: "mall" | "park" | "restaurant" | "admin";
       beneficiary?: string;
+      beneficiary_phone?: string;
+      employee_id?: string;
+      employee_name?: string;
       notes?: string;
       supplier_id?: string;
       supplier_name?: string;
@@ -5858,6 +5861,9 @@ export class ERPStore {
       description,
       beneficiary:
         options?.beneficiary || resolvedSupplierName || resolvedCustomerName,
+      ...(options?.beneficiary_phone ? { beneficiary_phone: options.beneficiary_phone } : {}),
+      ...(options?.employee_id ? { employee_id: options.employee_id } : {}),
+      ...(options?.employee_name ? { employee_name: options.employee_name } : {}),
       notes: options?.notes,
       status: "approved",
       created_at: nowIso,
@@ -6096,6 +6102,9 @@ export class ERPStore {
       description?: string;
       cost_center?: string;
       beneficiary?: string;
+      beneficiary_phone?: string;
+      employee_id?: string;
+      employee_name?: string;
       notes?: string;
       attachment?: string;
       supplier_id?: string;
@@ -6313,6 +6322,15 @@ export class ERPStore {
     voucher.cost_center = nextCostCenter;
     voucher.beneficiary =
       updates.beneficiary !== undefined ? updates.beneficiary : voucher.beneficiary;
+    if (updates.beneficiary_phone !== undefined) {
+      voucher.beneficiary_phone = updates.beneficiary_phone || undefined;
+    }
+    if (updates.employee_id !== undefined) {
+      voucher.employee_id = updates.employee_id || undefined;
+    }
+    if (updates.employee_name !== undefined) {
+      voucher.employee_name = updates.employee_name || undefined;
+    }
     voucher.notes = updates.notes !== undefined ? updates.notes : voucher.notes;
     if (updates.attachment !== undefined) voucher.attachment = updates.attachment;
     voucher.supplier_id = nextSupplierId || undefined;

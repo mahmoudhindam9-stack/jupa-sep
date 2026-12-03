@@ -1,6 +1,7 @@
 // @ts-nocheck
 import React, { useState, useMemo, useEffect } from "react";
 import { toast } from "sonner";
+import { PhoneWithCountryCodeInput } from "@/components/ui/phone-country-input";
 import { printAccountingDocument } from "@/shared/utils/printAccountingDocument";
 import {
   Ticket,
@@ -2126,29 +2127,30 @@ export function ParkCustomersModal({ isOpen, onClose }: { isOpen: boolean; onClo
           </div>
         ) : (
           <div className="space-y-4 py-2 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-muted/40 p-3 rounded-2xl border border-border">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-muted/40 p-3 rounded-2xl border border-border">
               <Input
                 placeholder="اسم العميل (عربي) *"
                 value={nameAr}
                 onChange={(e) => setNameAr(e.target.value)}
-                className="h-8 text-xs font-bold rounded-xl"
-              />
-              <Input
-                placeholder="رقم الهاتف"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                className="h-8 text-xs font-mono rounded-xl"
+                className="h-9 text-xs font-bold rounded-xl"
               />
               <Input
                 placeholder="اسم الشركة / الجهة"
                 value={company}
                 onChange={(e) => setCompany(e.target.value)}
-                className="h-8 text-xs font-bold rounded-xl"
+                className="h-9 text-xs font-bold rounded-xl"
               />
+              <div className="sm:col-span-2">
+                <PhoneWithCountryCodeInput
+                  compact
+                  value={phone}
+                  onChange={setPhone}
+                />
+              </div>
               <Button
                 variant="save"
                 onClick={handleAdd}
-                className="sm:col-span-3 h-8 font-bold rounded-xl gap-1 mt-1"
+                className="sm:col-span-2 h-8 font-bold rounded-xl gap-1 mt-1"
               >
                 <Plus size={14} /> إضافة عميل جديد (مع حساب محاسبي تلقائي)
               </Button>

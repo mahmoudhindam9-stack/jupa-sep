@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useState, useEffect, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhoneWithCountryCodeInput } from "@/components/ui/phone-country-input";
 import { PasswordInput } from "@/components/ui/password-input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
@@ -1924,14 +1925,12 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                 dir="ltr"
               />
             </div>
-            <div className="md:col-span-2 lg:col-span-1">
-              <Label className="text-xs font-bold">رقم الهاتف</Label>
-              <Input
-                className="h-9 rounded-xl border-input bg-background px-3 text-xs mt-1"
-                placeholder="01xxxxxxxxx"
-                maxLength={40}
+            <div className="md:col-span-2 lg:col-span-2">
+              <Label className="text-xs font-bold">كود الدولة ورقم الهاتف (واتساب)</Label>
+              <PhoneWithCountryCodeInput
+                className="mt-1"
                 value={form.phone}
-                onChange={(e) => setForm((s) => ({ ...s, phone: e.target.value }))}
+                onChange={(combined) => setForm((s) => ({ ...s, phone: combined }))}
               />
             </div>
             <div className="md:col-span-2 lg:col-span-2">

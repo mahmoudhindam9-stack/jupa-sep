@@ -30,6 +30,12 @@ import { queueUserChange } from "@/features/auth/services/userDirectorySync";
 import { syncNowWithCloud } from "@/shared/services/appSync";
 import { printRawHtml } from "@/shared/utils/printAccountingDocument";
 import { UsersPage } from "@/components/admin/UsersPageView";
+import { PhoneWithCountryCodeInput } from "@/components/ui/phone-country-input";
+import {
+  buildVoucherWhatsAppMessage,
+  normalizeWhatsAppPhone,
+} from "@/shared/utils/phoneCountryCode";
+import { openWhatsAppConversation } from "@/shared/utils/mallWhatsApp";
 import { sendPrivateSalarySlipMessages } from "@/components/Chatbot";
 import {
   Users,
@@ -276,7 +282,9 @@ function HRPage() {
   const [isAddEmpOpen, setIsAddEmpOpen] = useState(false);
   const [isEditEmpOpen, setIsEditEmpOpen] = useState(false);
   const [isAddLoanOpen, setIsAddLoanOpen] = useState(false);
+  const [autoSendLoanWhatsApp, setAutoSendLoanWhatsApp] = useState(true);
   const [isPaySalaryOpen, setIsPaySalaryOpen] = useState(false);
+  const [autoSendSalaryWhatsApp, setAutoSendSalaryWhatsApp] = useState(true);
   const [isDeleteEmpOpen, setIsDeleteEmpOpen] = useState(false);
   const [isVoucherOpen, setIsVoucherOpen] = useState(false);
   const [voucherData, setVoucherData] = useState<{
@@ -1176,6 +1184,25 @@ function HRPage() {
         description: `تم قيد السلفة بقيمة ${loanForm.amount} ${loan.currency} وصرفها وتوليد المستند المالي التلقائي.`,
       });
 
+      if (autoSendLoanWhatsApp) {
+        const waPhone = normalizeWhatsAppPhone(emp.phone);
+        if (waPhone) {
+          const msg = buildVoucherWhatsAppMessage({
+            voucherType: "payment",
+            referenceNumber: ref,
+            entityTitle: "إدارة الموارد البشرية",
+            partyName: emp.name,
+            amount: Number(loan.amount),
+            currency: loan.currency,
+            category: "سلفة مالية للموظف",
+            treasuryName: tr?.name_ar || "الخزينة الرئيسية",
+            description: loan.notes || `سداد على ${loan.repayment_months} شهر`,
+            date: loan.date,
+          });
+          openWhatsAppConversation(waPhone, msg);
+        }
+      }
+
       setIsAddLoanOpen(false);
       resetLoanForm();
       setIsVoucherOpen(true);
@@ -1290,6 +1317,24 @@ function HRPage() {
       title: "تم صرف الراتب",
       description: "تم صرف الراتب بنجاح، وخصم المبلغ من الخزينة وتسجيل الحركة والسند المالي.",
     });
+
+    if (autoSendSalaryWhatsApp && emp?.phone) {
+      const waPhone = normalizeWhatsAppPhone(emp.phone);
+      if (waPhone) {
+        const msg = buildVoucherWhatsAppMessage({
+          voucherType: "payment",
+          referenceNumber: ref,
+          entityTitle: "إدارة الموارد البشرية والرواتب",
+          partyName: emp.name,
+          amount: Number(selectedPayroll.net_salary),
+          currency: selectedPayroll.currency,
+          category: `صرف راتب شهر ${selectedPayroll.month}`,
+          treasuryName: tr?.name_ar || "خزينة الصرف",
+          description: `الراتب الأساسي: ${selectedPayroll.basic_salary} | الإضافي: ${selectedPayroll.bonuses} | الخصومات: ${selectedPayroll.deductions} | السلف: ${selectedPayroll.loan_deduction}`,
+        });
+        openWhatsAppConversation(waPhone, msg);
+      }
+    }
 
     setIsPaySalaryOpen(false);
     setSelectedPayroll(null);
@@ -3085,14 +3130,13 @@ function HRPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-right">
+            <div className="grid grid-cols-1 gap-3 text-right">
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">رقم الهاتف *</Label>
-                <Input
+                <Label className="font-bold text-xs">كود الدولة ورقم الهاتف *</Label>
+                <PhoneWithCountryCodeInput
                   value={empForm.phone}
-                  onChange={(e) => setEmpForm((prev) => ({ ...prev, phone: e.target.value }))}
-                  placeholder="أدخل رقم الجوال"
-                  className="rounded-xl font-mono text-left"
+                  onChange={(combined) => setEmpForm((prev) => ({ ...prev, phone: combined }))}
+                  required
                 />
               </div>
               <div className="space-y-1.5">
@@ -3399,14 +3443,13 @@ function HRPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-right">
+            <div className="grid grid-cols-1 gap-3 text-right">
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">رقم الهاتف *</Label>
-                <Input
+                <Label className="font-bold text-xs">كود الدولة ورقم الهاتف *</Label>
+                <PhoneWithCountryCodeInput
                   value={empForm.phone}
-                  onChange={(e) => setEmpForm((prev) => ({ ...prev, phone: e.target.value }))}
-                  placeholder="أدخل رقم الجوال"
-                  className="rounded-xl font-mono text-left"
+                  onChange={(combined) => setEmpForm((prev) => ({ ...prev, phone: combined }))}
+                  required
                 />
               </div>
               <div className="space-y-1.5">
@@ -3748,6 +3791,27 @@ function HRPage() {
               />
             </div>
 
+            {(() => {
+              const chosenEmp = employees.find((em) => em.id === loanForm.employee_id);
+              const waPhone = normalizeWhatsAppPhone(chosenEmp?.phone);
+              return (
+                <label className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold cursor-pointer">
+                  <span className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
+                    <input
+                      type="checkbox"
+                      checked={autoSendLoanWhatsApp}
+                      onChange={(e) => setAutoSendLoanWhatsApp(e.target.checked)}
+                      className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
+                    />
+                    <span>إرسال رسالة واتساب تلقائياً للموظف بسند صرف السلفة</span>
+                  </span>
+                  <span dir="ltr" className="font-mono text-[11px] text-muted-foreground">
+                    {waPhone || "لا يوجد هاتف"}
+                  </span>
+                </label>
+              );
+            })()}
+
             <DialogFooter className="gap-2 pt-4">
               <Button
                 type="button"
@@ -3830,6 +3894,29 @@ function HRPage() {
                   ))}
               </select>
             </div>
+
+            {(() => {
+              const targetEmp = selectedPayroll
+                ? employees.find((em) => em.id === selectedPayroll.employee_id)
+                : undefined;
+              const waPhone = normalizeWhatsAppPhone(targetEmp?.phone);
+              return (
+                <label className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-bold cursor-pointer">
+                  <span className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
+                    <input
+                      type="checkbox"
+                      checked={autoSendSalaryWhatsApp}
+                      onChange={(e) => setAutoSendSalaryWhatsApp(e.target.checked)}
+                      className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
+                    />
+                    <span>إرسال رسالة واتساب تلقائياً للموظف بسند صرف الراتب</span>
+                  </span>
+                  <span dir="ltr" className="font-mono text-[11px] text-muted-foreground">
+                    {waPhone || "لا يوجد هاتف"}
+                  </span>
+                </label>
+              );
+            })()}
 
             <DialogFooter className="gap-2 pt-4">
               <Button

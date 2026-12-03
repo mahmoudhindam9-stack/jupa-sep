@@ -6,6 +6,7 @@ import {
   Treasury,
   Supplier,
   ParkCustomer,
+  Employee,
   VoucherPurchaseItem,
   isLevel4Account,
 } from "../../shared/services/erpStore";
@@ -48,10 +49,18 @@ import {
   Utensils,
   Camera,
   Loader2,
+  MessageCircle,
+  Briefcase,
 } from "lucide-react";
 import { toast } from "sonner";
 import { printAccountingDocument } from "../../shared/utils/printAccountingDocument";
 import { ViewModeToggle, useViewMode } from "../ui/view-mode-toggle";
+import { PhoneWithCountryCodeInput } from "../ui/phone-country-input";
+import {
+  buildVoucherWhatsAppMessage,
+  normalizeWhatsAppPhone,
+} from "../../shared/utils/phoneCountryCode";
+import { openWhatsAppConversation } from "../../shared/utils/mallWhatsApp";
 import { postAiEndpoint } from "../../shared/services/aiClient";
 import {
   fileToBase64Payload,
@@ -237,6 +246,7 @@ export function VouchersLedgerSection({
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [customers, setCustomers] = useState<ParkCustomer[]>([]);
+  const [employees, setEmployees] = useState<Employee[]>([]);
   const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
   const [journalEntries, setJournalEntries] = useState<any[]>([]);
   const [exchangeRates, setExchangeRates] = useState<Record<string, number>>({
@@ -280,6 +290,8 @@ export function VouchersLedgerSection({
   const [formTreasuryId, setFormTreasuryId] = useState("");
   const [formDescription, setFormDescription] = useState("");
   const [formBeneficiary, setFormBeneficiary] = useState("");
+  const [formBeneficiaryPhone, setFormBeneficiaryPhone] = useState("");
+  const [autoSendWhatsApp, setAutoSendWhatsApp] = useState(true);
   const [formNotes, setFormNotes] = useState("");
   const [formAttachment, setFormAttachment] = useState("");
 
@@ -288,7 +300,7 @@ export function VouchersLedgerSection({
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryAccountCode, setNewCategoryAccountCode] = useState("");
 
-  // Supplier & Customer Counterparty State (Supports Credit Purchases & Credit Sales)
+  // Supplier, Customer & Employee Counterparty State (Supports Credit Purchases, Sales & WhatsApp)
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>("");
   const [isAddingSupplier, setIsAddingSupplier] = useState(false);
   const [newSupplierName, setNewSupplierName] = useState("");
@@ -298,6 +310,8 @@ export function VouchersLedgerSection({
   const [isAddingCustomer, setIsAddingCustomer] = useState(false);
   const [newCustomerName, setNewCustomerName] = useState("");
   const [newCustomerPhone, setNewCustomerPhone] = useState("");
+
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("");
 
   // Counterparty Account Statement Modal State (Supplier or Customer)
   const [statementTarget, setStatementTarget] = useState<{
@@ -341,8 +355,10 @@ export function VouchersLedgerSection({
       treasury_id: string;
       description: string;
       beneficiary: string;
+      beneficiary_phone?: string;
       supplier_id?: string;
       customer_id?: string;
+      employee_id?: string;
       purchase_items?: VoucherPurchaseItem[];
     }>
   >(() => {
@@ -379,6 +395,7 @@ export function VouchersLedgerSection({
     setTreasuries(activeTreasuries);
     setSuppliers([...(erpStore.getSuppliers() || [])]);
     setCustomers([...(erpStore.getParkCustomers() || [])]);
+    setEmployees([...(state.employees || [])]);
     setAccounts([...(erpStore.getState().accounts || [])]);
     setJournalEntries([...(state.journalEntries || [])]);
     setInventoryItems([...(localWarehouseStore.getInventory() || [])]);
@@ -512,12 +529,15 @@ export function VouchersLedgerSection({
     setUserEditedPaidAmount(false);
     setFormDescription("");
     setFormBeneficiary("");
+    setFormBeneficiaryPhone("");
+    setAutoSendWhatsApp(true);
     setFormNotes("");
     setFormAttachment("");
     setSelectedSupplierId("");
     setIsAddingSupplier(false);
     setSelectedCustomerId("");
     setIsAddingCustomer(false);
+    setSelectedEmployeeId("");
     setPurchaseItems([]);
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
@@ -533,10 +553,13 @@ export function VouchersLedgerSection({
     setUserEditedPaidAmount(false);
     setFormDescription("");
     setFormBeneficiary("");
+    setFormBeneficiaryPhone("");
+    setAutoSendWhatsApp(true);
     setFormNotes("");
     setFormAttachment("");
     setSelectedSupplierId("");
     setSelectedCustomerId("");
+    setSelectedEmployeeId("");
     setPurchaseItems([]);
     setWizardStep("select_dept");
   };
@@ -580,8 +603,11 @@ export function VouchersLedgerSection({
     setFormTreasuryId(draft.treasury_id);
     setFormDescription(draft.description);
     setFormBeneficiary(draft.beneficiary);
+    setFormBeneficiaryPhone(draft.beneficiary_phone || "");
+    setAutoSendWhatsApp(true);
     setSelectedSupplierId(draft.supplier_id || "");
     setSelectedCustomerId(draft.customer_id || "");
+    setSelectedEmployeeId(draft.employee_id || "");
     setPurchaseItems(Array.isArray(draft.purchase_items) ? draft.purchase_items : []);
     setWizardStep("entry_form");
     toast.success("تم استرجاع مسودة السند لاستكمالها");
@@ -620,6 +646,8 @@ export function VouchersLedgerSection({
     setUserEditedPaidAmount(false);
     setFormDescription("");
     setFormBeneficiary("");
+    setFormBeneficiaryPhone("");
+    setAutoSendWhatsApp(true);
     setFormNotes("");
     setFormAttachment("");
 
@@ -635,6 +663,7 @@ export function VouchersLedgerSection({
     setIsAddingSupplier(false);
     setSelectedCustomerId("");
     setIsAddingCustomer(false);
+    setSelectedEmployeeId("");
     setPurchaseItems([]);
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
@@ -681,11 +710,14 @@ export function VouchersLedgerSection({
     setFormExchangeRate(String(v.exchange_rate || exchangeRates[v.currency] || 1));
     setFormTreasuryId(v.treasury_id || treasuries[0]?.id || "");
     setFormDescription(v.description || "");
-    setFormBeneficiary(v.beneficiary || v.supplier_name || v.customer_name || "");
+    setFormBeneficiary(v.beneficiary || v.supplier_name || v.customer_name || v.employee_name || "");
+    setFormBeneficiaryPhone(v.beneficiary_phone || "");
+    setAutoSendWhatsApp(false);
     setFormNotes(v.notes || "");
     setFormAttachment(v.attachment || "");
     setSelectedSupplierId(v.supplier_id || "");
     setSelectedCustomerId(v.customer_id || "");
+    setSelectedEmployeeId(v.employee_id || "");
     setPurchaseItems(
       Array.isArray(v.purchase_items)
         ? v.purchase_items.map((it) => ({ ...it }))
@@ -799,7 +831,11 @@ export function VouchersLedgerSection({
       loadData();
       setSelectedSupplierId(result.supplier.id);
       setSelectedCustomerId("");
+      setSelectedEmployeeId("");
       setFormBeneficiary(result.supplier.name_ar);
+      if (newSupplierPhone.trim()) {
+        setFormBeneficiaryPhone(newSupplierPhone.trim());
+      }
       setNewSupplierName("");
       setNewSupplierPhone("");
       setIsAddingSupplier(false);
@@ -823,7 +859,11 @@ export function VouchersLedgerSection({
       loadData();
       setSelectedCustomerId(result.customer.id);
       setSelectedSupplierId("");
+      setSelectedEmployeeId("");
       setFormBeneficiary(result.customer.name_ar);
+      if (newCustomerPhone.trim()) {
+        setFormBeneficiaryPhone(newCustomerPhone.trim());
+      }
       setNewCustomerName("");
       setNewCustomerPhone("");
       setIsAddingCustomer(false);
@@ -1081,6 +1121,33 @@ export function VouchersLedgerSection({
     [customers, selectedCustomerId],
   );
 
+  const selectedEmployeeObj = useMemo(
+    () => (selectedEmployeeId ? employees.find((e) => e.id === selectedEmployeeId) : undefined),
+    [employees, selectedEmployeeId],
+  );
+
+  // Resolved phone on the voucher (explicit input > selected supplier/customer/employee)
+  const resolvedVoucherRawPhone = useMemo(() => {
+    const explicit = formBeneficiaryPhone.trim();
+    if (explicit) return explicit;
+    return (
+      selectedSupplierObj?.phone ||
+      selectedCustomerObj?.phone ||
+      selectedEmployeeObj?.phone ||
+      ""
+    ).trim();
+  }, [
+    formBeneficiaryPhone,
+    selectedSupplierObj?.phone,
+    selectedCustomerObj?.phone,
+    selectedEmployeeObj?.phone,
+  ]);
+
+  const resolvedVoucherWhatsAppPhone = useMemo(
+    () => normalizeWhatsAppPhone(resolvedVoucherRawPhone),
+    [resolvedVoucherRawPhone],
+  );
+
   // Paid / Received Cash Amount vs Total Invoice Amount (for Credit Purchase / Credit Sale)
   const computedPaidAmount = useMemo(() => {
     if (formAmount === "" && isRestaurantPurchaseMode && !userEditedPaidAmount) {
@@ -1159,8 +1226,10 @@ export function VouchersLedgerSection({
       treasury_id: formTreasuryId,
       description: formDescription.trim(),
       beneficiary: formBeneficiary.trim(),
+      beneficiary_phone: resolvedVoucherRawPhone || undefined,
       supplier_id: selectedSupplierId || undefined,
       customer_id: selectedCustomerId || undefined,
+      employee_id: selectedEmployeeId || undefined,
       purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
     };
 
@@ -1229,10 +1298,43 @@ export function VouchersLedgerSection({
 
     const supplierObj = selectedSupplierObj;
     const customerObj = selectedCustomerObj;
+    const employeeObj = selectedEmployeeObj;
     const preset = DEPARTMENT_PRESETS[formDepartment];
     const trName = getTreasuryName(formTreasuryId);
     const counterpartyLabel =
-      supplierObj?.name_ar || customerObj?.name_ar || formBeneficiary.trim() || formCategory;
+      supplierObj?.name_ar ||
+      customerObj?.name_ar ||
+      employeeObj?.name ||
+      formBeneficiary.trim() ||
+      formCategory;
+    const effectivePhone = resolvedVoucherRawPhone || undefined;
+
+    const triggerVoucherWhatsApp = (savedVoucher: Voucher) => {
+      if (!autoSendWhatsApp) return;
+      const waPhone = normalizeWhatsAppPhone(savedVoucher.beneficiary_phone || effectivePhone);
+      if (!waPhone) return;
+      const msg = buildVoucherWhatsAppMessage({
+        voucherType: savedVoucher.type === "receipt" ? "receipt" : "payment",
+        referenceNumber: savedVoucher.reference_number,
+        entityTitle: preset.entityTitle,
+        partyName:
+          savedVoucher.supplier_name ||
+          savedVoucher.customer_name ||
+          savedVoucher.employee_name ||
+          savedVoucher.beneficiary ||
+          counterpartyLabel,
+        amount: Number(savedVoucher.paid_amount ?? savedVoucher.amount ?? paidAmt),
+        currency: savedVoucher.currency || formCurrency,
+        invoiceTotal: Number(savedVoucher.invoice_total ?? invTotalAmt),
+        remainingCredit: Number(savedVoucher.remaining_credit ?? remCreditAmt),
+        category: savedVoucher.category,
+        treasuryName: trName,
+        description: formDescription.trim() || undefined,
+        date: savedVoucher.created_at,
+      });
+      openWhatsAppConversation(waPhone, msg);
+      toast.info(`تم فتح واتساب لإرسال إشعار السند إلى ${counterpartyLabel} (${waPhone})`);
+    };
 
     const narrativePrefix =
       formType === "payment"
@@ -1265,7 +1367,14 @@ export function VouchersLedgerSection({
           description: autoDescription,
           cost_center: presetCostCenter,
           beneficiary:
-            formBeneficiary.trim() || supplierObj?.name_ar || customerObj?.name_ar || undefined,
+            formBeneficiary.trim() ||
+            supplierObj?.name_ar ||
+            customerObj?.name_ar ||
+            employeeObj?.name ||
+            undefined,
+          beneficiary_phone: effectivePhone,
+          employee_id: selectedEmployeeId || undefined,
+          employee_name: employeeObj?.name || undefined,
           notes: formNotes.trim() || undefined,
           attachment: formAttachment.trim() || undefined,
           supplier_id: selectedSupplierId || undefined,
@@ -1280,6 +1389,7 @@ export function VouchersLedgerSection({
         toast.success(
           `تم تحديث وترحيل السند #${updated.reference_number || updated.id.substring(4, 9)} بنجاح`,
         );
+        triggerVoucherWhatsApp(updated);
         setConfirmAction(null);
         setEditingVoucher(null);
         loadData();
@@ -1304,7 +1414,14 @@ export function VouchersLedgerSection({
           {
             department: formDepartment,
             beneficiary:
-              formBeneficiary.trim() || supplierObj?.name_ar || customerObj?.name_ar || undefined,
+              formBeneficiary.trim() ||
+              supplierObj?.name_ar ||
+              customerObj?.name_ar ||
+              employeeObj?.name ||
+              undefined,
+            beneficiary_phone: effectivePhone,
+            employee_id: selectedEmployeeId || undefined,
+            employee_name: employeeObj?.name || undefined,
             notes: formNotes.trim() || undefined,
             supplier_id: selectedSupplierId || undefined,
             supplier_name: supplierObj?.name_ar || undefined,
@@ -1327,6 +1444,7 @@ export function VouchersLedgerSection({
         toast.success(
           `تم حفظ وترحيل ${formType === "receipt" ? "سند القبض" : "سند الصرف"} #${created.reference_number} بنجاح`,
         );
+        triggerVoucherWhatsApp(created);
         setConfirmAction(null);
         loadData();
         if (shouldPrintAfterSave) {
@@ -2885,8 +3003,12 @@ export function VouchersLedgerSection({
                           setSelectedSupplierId(val);
                           if (val) {
                             setSelectedCustomerId("");
+                            setSelectedEmployeeId("");
                             const sup = suppliers.find((s) => s.id === val);
-                            if (sup) setFormBeneficiary(sup.name_ar);
+                            if (sup) {
+                              setFormBeneficiary(sup.name_ar);
+                              setFormBeneficiaryPhone(sup.phone && sup.phone !== "—" ? sup.phone : "");
+                            }
                           }
                         }}
                         className="w-full h-9 px-2 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
@@ -2899,21 +3021,29 @@ export function VouchersLedgerSection({
                         ))}
                       </select>
                       {isAddingSupplier && (
-                        <div className="flex items-center gap-1 pt-1">
-                          <input
-                            type="text"
-                            value={newSupplierName}
-                            onChange={(e) => setNewSupplierName(e.target.value)}
-                            placeholder="اسم المورد الفوري..."
-                            className="flex-1 h-8 px-2 bg-background border border-input rounded-lg text-xs font-bold"
+                        <div className="space-y-1.5 pt-1 p-2 rounded-xl border border-border bg-muted/30">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={newSupplierName}
+                              onChange={(e) => setNewSupplierName(e.target.value)}
+                              placeholder="اسم المورد الفوري..."
+                              className="flex-1 h-8 px-2 bg-background border border-input rounded-lg text-xs font-bold"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleCreateInlineSupplier}
+                              className="btn-uniform-save h-8 px-2.5 rounded-lg text-xs font-black shrink-0 cursor-pointer"
+                            >
+                              حفظ
+                            </button>
+                          </div>
+                          <PhoneWithCountryCodeInput
+                            compact
+                            showPreview={false}
+                            value={newSupplierPhone}
+                            onChange={setNewSupplierPhone}
                           />
-                          <button
-                            type="button"
-                            onClick={handleCreateInlineSupplier}
-                            className="btn-uniform-save h-8 px-2.5 rounded-lg text-xs font-black shrink-0 cursor-pointer"
-                          >
-                            حفظ
-                          </button>
                         </div>
                       )}
                     </div>
@@ -2953,8 +3083,12 @@ export function VouchersLedgerSection({
                           setSelectedCustomerId(val);
                           if (val) {
                             setSelectedSupplierId("");
+                            setSelectedEmployeeId("");
                             const cust = customers.find((c) => c.id === val);
-                            if (cust) setFormBeneficiary(cust.name_ar);
+                            if (cust) {
+                              setFormBeneficiary(cust.name_ar);
+                              setFormBeneficiaryPhone(cust.phone && cust.phone !== "—" ? cust.phone : "");
+                            }
                           }
                         }}
                         className="w-full h-9 px-2 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
@@ -2967,21 +3101,29 @@ export function VouchersLedgerSection({
                         ))}
                       </select>
                       {isAddingCustomer && (
-                        <div className="flex items-center gap-1 pt-1">
-                          <input
-                            type="text"
-                            value={newCustomerName}
-                            onChange={(e) => setNewCustomerName(e.target.value)}
-                            placeholder="اسم العميل الفوري..."
-                            className="flex-1 h-8 px-2 bg-background border border-input rounded-lg text-xs font-bold"
+                        <div className="space-y-1.5 pt-1 p-2 rounded-xl border border-border bg-muted/30">
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              value={newCustomerName}
+                              onChange={(e) => setNewCustomerName(e.target.value)}
+                              placeholder="اسم العميل الفوري..."
+                              className="flex-1 h-8 px-2 bg-background border border-input rounded-lg text-xs font-bold"
+                            />
+                            <button
+                              type="button"
+                              onClick={handleCreateInlineCustomer}
+                              className="btn-uniform-save h-8 px-2.5 rounded-lg text-xs font-black shrink-0 cursor-pointer"
+                            >
+                              حفظ
+                            </button>
+                          </div>
+                          <PhoneWithCountryCodeInput
+                            compact
+                            showPreview={false}
+                            value={newCustomerPhone}
+                            onChange={setNewCustomerPhone}
                           />
-                          <button
-                            type="button"
-                            onClick={handleCreateInlineCustomer}
-                            className="btn-uniform-save h-8 px-2.5 rounded-lg text-xs font-black shrink-0 cursor-pointer"
-                          >
-                            حفظ
-                          </button>
                         </div>
                       )}
                     </div>
@@ -3269,6 +3411,84 @@ export function VouchersLedgerSection({
                     </div>
                   )}
 
+                  {/* Row 2.5: Employee Selector + Voucher WhatsApp Phone + Auto-Send Check Mark */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start pt-1">
+                    <div className="sm:col-span-4 space-y-1">
+                      <label className="text-[11px] font-black text-foreground flex items-center gap-1">
+                        <Briefcase className="w-3 h-3 text-indigo-600" />
+                        <span>الموظف (سلفة / راتب / عهدة)</span>
+                      </label>
+                      <select
+                        value={selectedEmployeeId}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSelectedEmployeeId(val);
+                          if (val) {
+                            setSelectedSupplierId("");
+                            setSelectedCustomerId("");
+                            const emp = employees.find((em) => em.id === val);
+                            if (emp) {
+                              setFormBeneficiary(emp.name);
+                              setFormBeneficiaryPhone(emp.phone && emp.phone !== "—" ? emp.phone : "");
+                            }
+                          }
+                        }}
+                        className="w-full h-9 px-2 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
+                      >
+                        <option value="">-- بدون موظف / اختر الموظف --</option>
+                        {employees.map((emp) => (
+                          <option key={emp.id} value={emp.id}>
+                            {emp.name} {emp.job_title ? `(${emp.job_title})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="sm:col-span-4 space-y-1">
+                      <label className="text-[11px] font-black text-foreground flex items-center gap-1">
+                        <MessageCircle className="w-3 h-3 text-emerald-600" />
+                        <span>رقم الهاتف في السند (واتساب)</span>
+                      </label>
+                      <PhoneWithCountryCodeInput
+                        compact
+                        showPreview={false}
+                        value={formBeneficiaryPhone}
+                        onChange={setFormBeneficiaryPhone}
+                      />
+                    </div>
+
+                    <div className="sm:col-span-4 space-y-1">
+                      <label className="text-[11px] font-black text-foreground block">
+                        إشعار واتساب التلقائي
+                      </label>
+                      <label
+                        className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer transition ${
+                          autoSendWhatsApp && resolvedVoucherWhatsAppPhone
+                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
+                            : "border-border bg-muted/40 text-muted-foreground"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={autoSendWhatsApp}
+                          onChange={(e) => setAutoSendWhatsApp(e.target.checked)}
+                          className="h-4 w-4 rounded accent-emerald-600 cursor-pointer shrink-0"
+                        />
+                        <div className="min-w-0 leading-tight">
+                          <div className="font-black text-[11px] text-foreground flex items-center gap-1">
+                            <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                            <span>إرسال رسالة واتساب تلقائياً عند الحفظ</span>
+                          </div>
+                          <div className="text-[10px] truncate mt-0.5" dir="ltr">
+                            {resolvedVoucherWhatsAppPhone
+                              ? `wa.me/${resolvedVoucherWhatsAppPhone}`
+                              : "أضف رقم هاتف لتفعيل الإرسال التلقائي"}
+                          </div>
+                        </div>
+                      </label>
+                    </div>
+                  </div>
+
                   {/* Real Voucher Narrative Row 3: Statement ("البيان") + Live Printed Preview Sentence */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center pt-1">
                     <div className="sm:col-span-8 flex items-center gap-2">
@@ -3310,6 +3530,7 @@ export function VouchersLedgerSection({
                         {formType === "payment" ? "لـ" : "من"}{" "}
                         {selectedSupplierObj?.name_ar ||
                           selectedCustomerObj?.name_ar ||
+                          selectedEmployeeObj?.name ||
                           formBeneficiary.trim() ||
                           formCategory}{" "}
                         رقم حساب #
@@ -3467,18 +3688,59 @@ export function VouchersLedgerSection({
                     إصدار سند جديد (العودة للبداية)
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handlePrintSingleVoucher(printedVoucherAfterPost);
-                      resetWizardToStart();
-                      if (mode !== "operations") setIsAddModalOpen(false);
-                    }}
-                    className="btn-uniform-print px-6 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
-                  >
-                    <Printer className="w-4 h-4" />
-                    <span>طباعة السند والبدء بسند جديد</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {normalizeWhatsAppPhone(printedVoucherAfterPost.beneficiary_phone) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const waPhone = normalizeWhatsAppPhone(
+                            printedVoucherAfterPost.beneficiary_phone,
+                          );
+                          if (!waPhone) return;
+                          const msg = buildVoucherWhatsAppMessage({
+                            voucherType:
+                              printedVoucherAfterPost.type === "receipt" ? "receipt" : "payment",
+                            referenceNumber: printedVoucherAfterPost.reference_number,
+                            entityTitle: getVoucherDepartmentPreset(printedVoucherAfterPost).entityTitle,
+                            partyName:
+                              printedVoucherAfterPost.supplier_name ||
+                              printedVoucherAfterPost.customer_name ||
+                              printedVoucherAfterPost.employee_name ||
+                              printedVoucherAfterPost.beneficiary ||
+                              printedVoucherAfterPost.category,
+                            amount: Number(
+                              printedVoucherAfterPost.paid_amount ?? printedVoucherAfterPost.amount,
+                            ),
+                            currency: printedVoucherAfterPost.currency,
+                            invoiceTotal: Number(printedVoucherAfterPost.invoice_total ?? 0),
+                            remainingCredit: Number(printedVoucherAfterPost.remaining_credit ?? 0),
+                            category: printedVoucherAfterPost.category,
+                            treasuryName: getTreasuryName(printedVoucherAfterPost.treasury_id),
+                            description: printedVoucherAfterPost.description,
+                            date: printedVoucherAfterPost.created_at,
+                          });
+                          openWhatsAppConversation(waPhone, msg);
+                        }}
+                        className="px-4 py-2.5 rounded-xl font-black text-xs bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm cursor-pointer"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        <span>إرسال السند عبر واتساب</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handlePrintSingleVoucher(printedVoucherAfterPost);
+                        resetWizardToStart();
+                        if (mode !== "operations") setIsAddModalOpen(false);
+                      }}
+                      className="btn-uniform-print px-6 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>طباعة السند والبدء بسند جديد</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -3570,15 +3832,36 @@ export function VouchersLedgerSection({
                     {getTreasuryName(formTreasuryId)}
                   </span>
                 </div>
-                {(selectedSupplierObj || selectedCustomerObj || formBeneficiary.trim()) && (
+                {(selectedSupplierObj ||
+                  selectedCustomerObj ||
+                  selectedEmployeeObj ||
+                  formBeneficiary.trim()) && (
                   <div className="flex items-center justify-between">
                     <span className="text-muted-foreground font-bold">الطرف المقابل:</span>
                     <span className="font-black text-foreground">
                       {selectedSupplierObj?.name_ar ||
                         selectedCustomerObj?.name_ar ||
+                        selectedEmployeeObj?.name ||
                         formBeneficiary}
                     </span>
                   </div>
+                )}
+                {confirmAction === "post" && resolvedVoucherWhatsAppPhone && (
+                  <label className="flex items-center justify-between gap-2 pt-1.5 border-t border-border cursor-pointer">
+                    <span className="flex items-center gap-1.5 font-black text-emerald-700 dark:text-emerald-400">
+                      <input
+                        type="checkbox"
+                        checked={autoSendWhatsApp}
+                        onChange={(e) => setAutoSendWhatsApp(e.target.checked)}
+                        className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
+                      />
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>إرسال رسالة واتساب تلقائياً</span>
+                    </span>
+                    <span dir="ltr" className="font-mono text-[11px] font-bold text-foreground">
+                      {resolvedVoucherWhatsAppPhone}
+                    </span>
+                  </label>
                 )}
                 {confirmAction === "post" && isExceedingTreasuryBalance && (
                   <div className="p-2 rounded-lg bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300 font-black text-[11px]">

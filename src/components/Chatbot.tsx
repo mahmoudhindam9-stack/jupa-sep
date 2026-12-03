@@ -43,7 +43,6 @@ import {
 } from "lucide-react";
 import {
   erpStore,
-  DEFAULT_EMPLOYEES,
   type Employee,
   type PayrollRecord,
   type SystemUser,
@@ -118,7 +117,39 @@ const MESSENGER_ACTIVE_SENDER_KEY = "restocash_messenger_active_sender_id_v1";
 const MESSENGER_SOUND_MUTED_KEY = "restocash_messenger_sound_muted_v1";
 const MESSENGER_ONLINE_SESSIONS_KEY = "restocash_online_sessions_v2";
 const ONLINE_SESSION_TTL_MS = 45_000;
-const DEFAULT_SEED_EMP_IDS = new Set(["emp-1", "emp-2", "emp-3", "emp-4", "emp-5"]);
+const LEGACY_SEED_CHAT_IDS = new Set([
+  "emp-1",
+  "emp-2",
+  "emp-3",
+  "emp-4",
+  "emp-5",
+  "emp-admin",
+  "u-admin",
+  "u-manager",
+  "u-cashier",
+  "u-owner-mahmoud",
+]);
+
+function isSyntheticSeedUserRecord(u: any): boolean {
+  if (!u) return true;
+  const uid = String(u.id || "").trim().toLowerCase();
+  const uemail = String(u.email || "").trim().toLowerCase();
+  if (
+    uid === "u-admin" ||
+    uid === "u-manager" ||
+    uid === "u-cashier" ||
+    uid === "u-owner-mahmoud"
+  ) {
+    return true;
+  }
+  if (
+    uid.startsWith("u-") &&
+    (uemail === "admin@restocash.com" || uemail === "admin@restocash.local")
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "🔥", "👏", "🙏"];
 
@@ -430,25 +461,27 @@ export async function sendPrivateSalarySlipMessages(
   if (!items || items.length === 0) return 0;
 
   const state = erpStore.getState();
-  const hrEmployees =
-    Array.isArray(state?.employees) && state.employees.length > 0
-      ? state.employees
-      : DEFAULT_EMPLOYEES;
+  const realUsers = Array.isArray(state?.users)
+    ? state.users.filter((u) => !isSyntheticSeedUserRecord(u))
+    : [];
 
-  // Resolve sender (HR Manager / Admin)
+  // Resolve sender strictly from registered system users (never default mock employees)
+  const adminUser = realUsers.find(
+    (u) => u.role === "super_admin" || u.role === "admin" || u.role === "manager",
+  );
   const adminEmp =
     customSender ||
-    hrEmployees.find(
-      (e) =>
-        e.department === "الإدارة" ||
-        e.job_title.includes("مدير") ||
-        e.job_title.includes("محاسب"),
-    ) ||
-    hrEmployees[0] || {
-      id: "emp-hr-admin",
-      name: "إدارة الموارد البشرية والرواتب",
-      job_title: "الإدارة المالية",
-    };
+    (adminUser
+      ? {
+          id: `user-emp-${adminUser.id}`,
+          name: adminUser.full_name || adminUser.username,
+          job_title: adminUser.role === "super_admin" ? "مدير النظام الأعلى" : "الإدارة",
+        }
+      : {
+          id: "emp-hr-admin",
+          name: "إدارة الموارد البشرية والرواتب",
+          job_title: "الإدارة المالية",
+        });
 
   const existing = await loadMessagesFromIDB();
   const createdMessages: MessengerMessage[] = [];
@@ -549,9 +582,6 @@ export async function sendPrivateSalarySlipMessages(
   return createdMessages.length;
 }
 
-function buildSeedMessages(_employees: Employee[]): MessengerMessage[] {
-  return [];
-}
 
 export function Chatbot() {
   const location = useLocation();
@@ -586,9 +616,10 @@ export function Chatbot() {
     }
   }, []);
 
-  // Subscribe to HR Employees & Users/Permissions in erpStore + Live Cloud Profiles
+  // Subscribe to Users table (Supabase profiles + local managed users fallback when offline)
   const [erpState, setErpState] = useState(() => erpStore.getState());
   const [cloudUsers, setCloudUsers] = useState<SystemUser[]>([]);
+  const [cloudUsersLoaded, setCloudUsersLoaded] = useState(false);
   const messengerRtChannelRef = useRef<any>(null);
 
   useEffect(() => {
@@ -607,11 +638,10 @@ export function Chatbot() {
 
     const syncRealUsersFromCloud = async () => {
       try {
-        const authUser = await authService.getCurrentUser().catch(() => null);
         const profiles = await authService.getUsers();
-        if (!mounted || !Array.isArray(profiles) || profiles.length === 0) return;
+        if (!mounted || !Array.isArray(profiles)) return;
 
-        let mapped: SystemUser[] = profiles
+        const mapped: SystemUser[] = profiles
           .filter((p: any) => Boolean(p && (p.id || p.username || p.email)))
           .map((p: any, idx: number) => {
             const email = String(p.email || "").trim().toLowerCase();
@@ -631,30 +661,14 @@ export function Chatbot() {
             };
           });
 
-        // Only deduplicate duplicate default "admin" accounts, never other admin/super_admin users
-        const cloudDefaultAdmins = mapped.filter(
-          (u) => String(u.username || "").trim().toLowerCase() === "admin",
-        );
-        if (cloudDefaultAdmins.length > 1) {
-          const keptAdmin =
-            cloudDefaultAdmins.find((u) => authUser?.id && u.id === authUser.id) ||
-            cloudDefaultAdmins.find((u) => !String(u.id || "").startsWith("u-")) ||
-            cloudDefaultAdmins[0];
-
-          mapped = mapped.filter(
-            (u) =>
-              String(u.username || "").trim().toLowerCase() !== "admin" ||
-              u.id === keptAdmin.id,
-          );
-        }
-
+        setCloudUsers(mapped);
+        setCloudUsersLoaded(true);
         if (mapped.length > 0) {
-          setCloudUsers(mapped);
           erpStore.replaceManagedUsers(mapped);
           setErpState(erpStore.getState());
         }
       } catch {
-        // Fallback seamlessly to local erpStore users when offline
+        // Fallback seamlessly to non-seed local erpStore users when offline
       }
     };
 
@@ -717,14 +731,15 @@ export function Chatbot() {
     }
   };
 
-  // Deduplicated list of actual system users (from Cloud profiles + erpStore users)
-  // Enforces keeping only ONE administration account.
+  // Strictly rely ONLY on actual registered users from the Users table (no default/seed records)
   const syncedSystemUsers: SystemUser[] = useMemo(() => {
     const map = new Map<string, SystemUser>();
-    const rawUsers = [
-      ...(Array.isArray(cloudUsers) ? cloudUsers : []),
-      ...(Array.isArray(erpState?.users) ? erpState.users : []),
-    ];
+    // Once cloud `profiles` table has loaded, use it exclusively (never merge local default seeds)
+    const rawUsers = cloudUsersLoaded
+      ? cloudUsers
+      : (Array.isArray(erpState?.users) ? erpState.users : []).filter(
+          (u) => !isSyntheticSeedUserRecord(u),
+        );
 
     rawUsers.forEach((u: any) => {
       if (!u) return;
@@ -733,54 +748,18 @@ export function Chatbot() {
       const uid = String(u.id || "").trim();
       if (!uname && !uemail && !uid) return;
 
-      const dedupeKey = uname || uemail.split("@")[0] || uid;
-      const existing = map.get(dedupeKey);
-      if (!existing) {
+      const dedupeKey = uid || uname || uemail;
+      if (!map.has(dedupeKey)) {
         map.set(dedupeKey, u);
-      } else {
-        // Prefer record with a clean non-email full_name or cloud id
-        const existingHasCleanName =
-          existing.full_name && !existing.full_name.includes("@");
-        const nextHasCleanName = u.full_name && !String(u.full_name).includes("@");
-        map.set(dedupeKey, {
-          ...existing,
-          ...u,
-          full_name: nextHasCleanName
-            ? u.full_name
-            : existingHasCleanName
-              ? existing.full_name
-              : u.full_name || existing.full_name,
-          employee_code: existing.employee_code || u.employee_code,
-        });
       }
     });
 
-    const allUsers = Array.from(map.values());
-    const defaultAdmins = allUsers.filter(
-      (u) => String(u.username || "").trim().toLowerCase() === "admin",
-    );
-    if (defaultAdmins.length <= 1) return allUsers;
+    return Array.from(map.values());
+  }, [cloudUsersLoaded, cloudUsers, erpState?.users]);
 
-    const keptAdmin =
-      defaultAdmins.find((u) => !String(u.id || "").startsWith("u-")) ||
-      defaultAdmins[0];
-
-    return allUsers.filter(
-      (u) =>
-        String(u.username || "").trim().toLowerCase() !== "admin" ||
-        u.id === keptAdmin.id,
-    );
-  }, [cloudUsers, erpState?.users]);
-
-  // Synchronize Messenger contacts strictly with registered system users in Users & Permissions directory
+  // Chat contacts built 100% strictly from the Users table (never HR defaults or mock employees)
   const hrEmployees: Employee[] = useMemo(() => {
-    const rawHrList: Employee[] = Array.isArray(erpState?.employees)
-      ? erpState.employees
-      : [];
-    const contactsMap = new Map<string, Employee>();
-
-    // Strict source: Registered users from Users & Permissions directory (syncedSystemUsers)
-    syncedSystemUsers.forEach((u: any, idx: number) => {
+    return syncedSystemUsers.map((u: any, idx: number) => {
       const uname = String(u.username || "").trim().toLowerCase();
       const uCode = String(u.employee_code || "").trim();
       const rawFullName = String(u.full_name || "").trim();
@@ -790,46 +769,24 @@ export function Chatbot() {
         u.email,
         u.role,
       );
-
-      // Enrich with linked HR employee record if present
-      const linkedHr = rawHrList.find((emp) => {
-        if (!emp || !emp.name) return false;
-        if (DEFAULT_SEED_EMP_IDS.has(emp.id) && syncedSystemUsers.length > 0) {
-          return false;
-        }
-        const empName = emp.name.trim();
-        return (
-          (uCode && emp.employee_code === uCode) ||
-          empName === cleanName ||
-          (rawFullName && empName === rawFullName)
-        );
-      });
-
-      const contactId = linkedHr?.id || (u.id ? `user-emp-${u.id}` : `user-emp-${uname || idx}`);
-      contactsMap.set(contactId, {
+      const contactId = u.id ? `user-emp-${u.id}` : `user-emp-${uname || idx}`;
+      return {
         id: contactId,
-        employee_code:
-          linkedHr?.employee_code ||
-          uCode ||
-          (uname === "admin" ? "1000" : String(1001 + idx)),
-        name: cleanName || linkedHr?.name || uname,
-        job_title: linkedHr?.job_title || roleTitleAr(u.role),
-        department: linkedHr?.department || roleDepartmentAr(u.role),
-        phone: u.phone || linkedHr?.phone || "",
-        email: u.email || linkedHr?.email || "",
-        hire_date:
-          linkedHr?.hire_date ||
-          (u.created_at || new Date().toISOString()).split("T")[0],
-        salary: linkedHr?.salary || 0,
-        currency: linkedHr?.currency || "EGP",
-        status: linkedHr?.status || "active",
-      });
+        employee_code: uCode || undefined,
+        name: cleanName || uname,
+        job_title: roleTitleAr(u.role),
+        department: roleDepartmentAr(u.role),
+        phone: u.phone || "",
+        email: u.email || "",
+        hire_date: (u.created_at || "").split("T")[0],
+        salary: 0,
+        currency: "EGP",
+        status: "active" as const,
+      };
     });
+  }, [syncedSystemUsers]);
 
-    return Array.from(contactsMap.values());
-  }, [syncedSystemUsers, erpState?.employees]);
-
-  // Automatically resolve the active chat identity from the logged-in user in the Users page
+  // Automatically resolve the active chat identity strictly from the logged-in user in the Users table
   const currentSenderEmployee: Employee = useMemo(() => {
     try {
       const storedAuth =
@@ -853,42 +810,13 @@ export function Chatbot() {
       });
 
       if (matchedUser) {
-        const cleanName = formatCleanUserDisplayName(
-          matchedUser.full_name,
-          matchedUser.username,
-          matchedUser.email,
-          matchedUser.role,
-        );
-        const uCode = String(matchedUser.employee_code || "").trim();
         const expectedId = matchedUser.id
           ? `user-emp-${matchedUser.id}`
           : `user-emp-${String(matchedUser.username || "").toLowerCase()}`;
-
-        const empMatch = hrEmployees.find(
-          (e) =>
-            e.id === expectedId ||
-            (uCode && e.employee_code === uCode) ||
-            e.name.trim() === cleanName,
-        );
-        if (empMatch) {
-          return {
-            ...empMatch,
-            name: cleanName || empMatch.name,
-            employee_code: uCode || empMatch.employee_code,
-          };
+        const matchedContact = hrEmployees.find((e) => e.id === expectedId);
+        if (matchedContact) {
+          return matchedContact;
         }
-        return {
-          id: expectedId,
-          employee_code: uCode || "1000",
-          name: cleanName,
-          job_title: roleTitleAr(matchedUser.role),
-          department: roleDepartmentAr(matchedUser.role),
-          phone: matchedUser.phone || "",
-          hire_date: "",
-          salary: 0,
-          currency: "EGP",
-          status: "active",
-        };
       }
     } catch {
       // ignore
@@ -896,11 +824,11 @@ export function Chatbot() {
 
     return (
       hrEmployees[0] || {
-        id: "emp-admin",
-        employee_code: "1000",
-        name: "المدير العام",
-        job_title: "مدير النظام الأعلى",
-        department: "الإدارة",
+        id: "",
+        employee_code: "",
+        name: "",
+        job_title: "",
+        department: "",
         phone: "",
         hire_date: "",
         salary: 0,
@@ -1197,19 +1125,23 @@ export function Chatbot() {
     return () => clearTimeout(timer);
   }, [incomingToastMsg]);
 
-  // Load persisted messages from IndexedDB on mount (filtering out old demo seed messages)
+  // Load persisted messages from IndexedDB on mount and purge all legacy default/seed messages
   useEffect(() => {
     let mounted = true;
     loadMessagesFromIDB().then((stored) => {
       if (!mounted) return;
       if (stored && stored.length > 0) {
-        const cleaned = stored.filter(
-          (m) =>
-            m &&
-            m.id !== "seed-msg-1" &&
-            m.id !== "seed-msg-2" &&
-            m.id !== "seed-group-1",
-        );
+        const cleaned = stored.filter((m) => {
+          if (!m || !m.id) return false;
+          if (String(m.id).startsWith("seed-")) return false;
+          if (
+            LEGACY_SEED_CHAT_IDS.has(String(m.senderId || "")) ||
+            LEGACY_SEED_CHAT_IDS.has(String(m.receiverId || ""))
+          ) {
+            return false;
+          }
+          return true;
+        });
         setMessages(cleaned);
         if (cleaned.length !== stored.length) {
           saveMessagesToIDB(cleaned);
@@ -1385,8 +1317,9 @@ export function Chatbot() {
     });
   }, [messages, currentSenderEmployee.id, isHrPayrollManager]);
 
-  // Department Group Rooms (Suggestion 2)
+  // Department Group Rooms — generated strictly from real users in the Users table (empty if none)
   const departmentGroups: DepartmentGroupRoom[] = useMemo(() => {
+    if (hrEmployees.length === 0) return [];
     const deptCounts: Record<string, number> = {};
     hrEmployees.forEach((e) => {
       const d = e.department || "عام";
@@ -1396,9 +1329,9 @@ export function Chatbot() {
     const rooms: DepartmentGroupRoom[] = [
       {
         id: "group:ALL",
-        name: "المجموعة العامة للشركة",
+        name: "المجموعة العامة للمستخدمين",
         department: "ALL",
-        subtitle: "جميع موظفي المؤسسة والتعميمات المشتركة",
+        subtitle: "جميع المستخدمين المسجلين في جدول المستخدمين",
         memberCount: hrEmployees.length,
       },
     ];
@@ -1408,7 +1341,7 @@ export function Chatbot() {
         id: `group:${dept}`,
         name: `مجموعة قسم ${dept}`,
         department: dept,
-        subtitle: `غرفة عمل موظفي ${dept}`,
+        subtitle: `مستخدمو قسم ${dept}`,
         memberCount: count,
       });
     });
@@ -1616,6 +1549,7 @@ export function Chatbot() {
     customText?: string,
   ) => {
     if (e) e.preventDefault();
+    if (!currentSenderEmployee.id) return;
     if (!selectedEmployee && !selectedGroupRoom) return;
 
     const textToSend = (customText !== undefined ? customText : inputText).trim();
@@ -1675,7 +1609,7 @@ export function Chatbot() {
   // ============================================================================
   const handleSendBroadcastMessages = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSendBroadcast) return;
+    if (!canSendBroadcast || !currentSenderEmployee.id) return;
 
     const text = broadcastText.trim();
     if (!text && broadcastAttachments.length === 0) return;
@@ -2461,6 +2395,14 @@ export function Chatbot() {
       {/* List Body: Either Department Groups OR Vertical Employee List */}
       <div className="flex-1 overflow-y-auto divide-y divide-slate-100 bg-white">
         {contactListMode === "groups" ? (
+          departmentGroups.length === 0 ? (
+            <div className="py-12 px-4 text-center text-slate-500">
+              <p className="font-bold text-sm text-slate-800">لا توجد مجموعات حالياً</p>
+              <p className="text-xs mt-1">
+                تتم مزامنة المجموعات تلقائياً من المستخدمين المسجلين في جدول المستخدمين
+              </p>
+            </div>
+          ) : (
           departmentGroups.map((grp) => {
             const isSelected = selectedGroupRoomId === grp.id;
             const lastMsg = lastMessageByGroupId[grp.id];
@@ -2522,6 +2464,7 @@ export function Chatbot() {
               </button>
             );
           })
+          )
         ) : filteredEmployees.length === 0 ? (
           <div className="py-12 px-4 text-center text-slate-500">
             <p className="font-bold text-sm text-slate-800">لا يوجد مستخدمون مطابقون للبحث</p>

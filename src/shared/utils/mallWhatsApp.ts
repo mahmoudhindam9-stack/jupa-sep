@@ -74,13 +74,16 @@ export function normalizeMallWhatsAppPhone(rawPhone: string | null | undefined):
     cleanPhone = cleanPhone.slice(2);
   }
 
-  // Match existing Mall Management country code handling (+211 default for local leading 0)
-  if (
-    !cleanPhone.startsWith("211") &&
-    !cleanPhone.startsWith("20") &&
-    !cleanPhone.startsWith("249") &&
-    cleanPhone.startsWith("0")
-  ) {
+  // Strip accidental trunk zero immediately after common country codes (e.g., 2001000000161 -> 201000000161)
+  const knownCodes = ["211", "249", "966", "971", "256", "254", "965", "974", "962", "20"];
+  const matchedCode = knownCodes.find((code) => cleanPhone.startsWith(code));
+  if (matchedCode) {
+    const rest = cleanPhone.slice(matchedCode.length);
+    if (rest.startsWith("0") && rest.length >= 8) {
+      cleanPhone = `${matchedCode}${rest.replace(/^0+/, "")}`;
+    }
+  } else if (cleanPhone.startsWith("0")) {
+    // Match existing Mall Management country code handling (+211 default for local leading 0)
     cleanPhone = "211" + cleanPhone.substring(1);
   }
 

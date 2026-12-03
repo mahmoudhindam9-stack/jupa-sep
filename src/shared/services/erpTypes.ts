@@ -192,6 +192,9 @@ export interface Voucher {
   treasury_id: string;
   description: string;
   beneficiary?: string;
+  beneficiary_phone?: string;
+  employee_id?: string;
+  employee_name?: string;
   notes?: string;
   status: "pending" | "approved" | "rejected";
   created_at: string;

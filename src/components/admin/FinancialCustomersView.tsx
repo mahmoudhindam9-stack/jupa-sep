@@ -6,6 +6,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PhoneWithCountryCodeInput } from "@/components/ui/phone-country-input";
 import { Label } from "@/components/ui/label";
 import {
   Dialog,
@@ -474,13 +475,11 @@ export function FinancialCustomersView() {
                 />
               </div>
 
-              <div className="space-y-1">
-                <Label className="text-xs font-bold">رقم الهاتف</Label>
-                <Input
+              <div className="space-y-1 sm:col-span-2">
+                <Label className="text-xs font-bold">كود الدولة ورقم الهاتف (واتساب)</Label>
+                <PhoneWithCountryCodeInput
                   value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                  placeholder="01xxxxxxxxx"
-                  className="h-9 text-xs rounded-xl font-mono"
+                  onChange={(combined) => setForm({ ...form, phone: combined })}
                 />
               </div>
 
