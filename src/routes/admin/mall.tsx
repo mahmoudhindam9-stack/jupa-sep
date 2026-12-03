@@ -1,5 +1,6 @@
 // @ts-nocheck
 import { toast } from "sonner";
+import { supabase } from "@/integrations/supabase/client";
 import { createFileRoute, useLocation, useNavigate, Link } from "@tanstack/react-router";
 import { extractTabParam, useSyncedSubTab } from "@/components/navigation/navigationRegistry";
 import { useState, useMemo, useEffect } from "react";
@@ -327,6 +328,11 @@ function MallManagementPage() {
   // Modal states for Contract & Print
   const [isContractModalOpen, setIsContractModalOpen] = useState(false);
   const [isBulkWhatsAppOpen, setIsBulkWhatsAppOpen] = useState(false);
+  const [isWhatsAppTestDialogOpen, setIsWhatsAppTestDialogOpen] = useState(false);
+  const [whatsAppTestRecipient, setWhatsAppTestRecipient] = useState("");
+  const [isWhatsAppTestSending, setIsWhatsAppTestSending] = useState(false);
+  const [whatsAppTestMessageId, setWhatsAppTestMessageId] = useState("");
+
   const [isStatusReportModalOpen, setIsStatusReportModalOpen] = useState(false);
   const [reportShopId, setReportShopId] = useState("all");
   const [reportDate, setReportDate] = useState(() => {
@@ -458,6 +464,30 @@ function MallManagementPage() {
     }
 
     openWhatsAppConversation(cleanPhone, message);
+  };
+
+  const handleSendWhatsAppApiTest = async () => {
+    if (!whatsAppTestRecipient.trim()) {
+      toast.error("أدخل رقم المستلم الذي أضفته وفعّلته في قائمة أرقام الاختبار داخل Meta.");
+      return;
+    }
+
+    setIsWhatsAppTestSending(true);
+    setWhatsAppTestMessageId("");
+    try {
+      const { data, error } = await supabase.functions.invoke("whatsapp-send", {
+        body: { action: "test", to: whatsAppTestRecipient.trim() },
+      });
+      if (error) throw error;
+      if (!data?.success) throw new Error(data?.error || "تعذر إرسال رسالة الاختبار.");
+      setWhatsAppTestMessageId(String(data.messageId || ""));
+      toast.success("Meta قبل طلب إرسال رسالة الاختبار. هذا لا يعني تأكيد التسليم.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "تعذر الاتصال بخدمة WhatsApp.";
+      toast.error(message);
+    } finally {
+      setIsWhatsAppTestSending(false);
+    }
   };
 
   const handleSaveTermination = () => {
@@ -2215,6 +2245,17 @@ function MallManagementPage() {
                       {bulkEligibleCount}
                     </Badge>
                   </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setIsWhatsAppTestDialogOpen(true)}
+                    data-testid="whatsapp-api-test-trigger"
+                    className="h-9 px-3 text-xs font-bold rounded-xl cursor-pointer gap-1.5"
+                  >
+                    <MessageCircle size={14} />
+                    اختبار Cloud API
+                  </Button>
                 </div>
               </CardHeader>
 
@@ -3762,6 +3803,49 @@ function MallManagementPage() {
         onOpenChange={setIsBulkWhatsAppOpen}
         shops={shops}
       />
+
+      <Dialog open={isWhatsAppTestDialogOpen} onOpenChange={setIsWhatsAppTestDialogOpen}>
+        <DialogContent className="sm:max-w-md rounded-2xl" dir="rtl">
+          <DialogHeader>
+            <DialogTitle className="font-black">اختبار اتصال WhatsApp Cloud API</DialogTitle>
+            <DialogDescription className="text-sm leading-6">
+              يرسل قالب Meta التجريبي hello_world فقط إلى رقم موجود ومؤكد في قائمة Test Recipients داخل Meta.
+              لن تُرسل أي رسالة إلى مستأجري المول من هذه النافذة.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <label className="text-sm font-bold" htmlFor="whatsapp-test-recipient">رقم المستلم التجريبي بكود الدولة</label>
+            <Input
+              id="whatsapp-test-recipient"
+              type="tel"
+              inputMode="tel"
+              dir="ltr"
+              value={whatsAppTestRecipient}
+              onChange={(event) => setWhatsAppTestRecipient(event.target.value)}
+              placeholder="+20 10xxxxxxxx"
+              className="h-10 rounded-xl text-left"
+            />
+            <p className="text-xs text-muted-foreground">
+              يجب أن يكون الرقم قد أُضيف وتم التحقق منه في Meta API Setup، وأن يكون ضمن WHATSAPP_TEST_RECIPIENTS في Supabase Secrets.
+            </p>
+            {whatsAppTestMessageId && (
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs">
+                <div className="font-bold text-emerald-700 dark:text-emerald-300">قبلت Meta طلب الإرسال</div>
+                <div className="mt-1 break-all font-mono" dir="ltr">Message ID: {whatsAppTestMessageId}</div>
+                <div className="mt-1 text-muted-foreground">هذه ليست حالة تسليم نهائية.</div>
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setIsWhatsAppTestDialogOpen(false)}>
+              إغلاق
+            </Button>
+            <Button type="button" disabled={isWhatsAppTestSending} onClick={handleSendWhatsAppApiTest}>
+              {isWhatsAppTestSending ? "جارٍ الإرسال..." : "إرسال رسالة الاختبار"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
