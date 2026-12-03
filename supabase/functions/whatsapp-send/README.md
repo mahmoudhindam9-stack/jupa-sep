@@ -8,8 +8,8 @@ Set these values in the Supabase Dashboard under Edge Functions → Secrets:
 
 - `WHATSAPP_MODE=test`
 - `WHATSAPP_ACCESS_TOKEN` — a newly generated Meta test token. Never commit it or share it in chat.
-- `WHATSAPP_PHONE_NUMBER_ID=1446627538536338` — Meta's test sender Phone Number ID.
-- `WHATSAPP_BUSINESS_ACCOUNT_ID=1712337006903087` — Meta's test messaging account ID (kept for environment identification; not needed by the send endpoint).
+- `WHATSAPP_PHONE_NUMBER_ID` — optional override; defaults to Meta's test sender Phone Number ID `1446627538536338` so the sender number can be changed later without a code edit.
+- Meta test Messaging Account ID: `1712337006903087` (reference only; the send endpoint does not need it).
 - `WHATSAPP_GRAPH_API_VERSION=v27.0`
 - `WHATSAPP_TEST_RECIPIENTS` — comma-separated numbers already added and verified in Meta's API Setup test recipients, in international format. Example: `2010XXXXXXXXX`.
 
