@@ -67,6 +67,7 @@ describe("permissionTiers & erpStore tier safety", () => {
       permission_tier_id: "evening_cashier_test",
       password: "MySecretPassword!2026",
       permissions: { ...customTier.permissions },
+      created_at: "2026-01-01T00:00:00.000Z",
     };
     erpStore.upsertUser(assignedUser);
 
@@ -118,10 +119,12 @@ describe("permissionTiers & erpStore tier safety", () => {
       username: "omar_temp",
       email: "omar.temp@example.com",
       full_name: "عمر مؤقت",
+      phone: "01009998877",
       role: "cashier",
       permission_tier_id: "temp_tier_delete",
       password: "KeepMyPassword99",
       permissions: { ...cashierBase.permissions },
+      created_at: "2026-01-01T00:00:00.000Z",
     });
 
     expect(erpStore.deletePermissionTier("temp_tier_delete")).toBe(true);
@@ -148,10 +151,12 @@ describe("permissionTiers & erpStore tier safety", () => {
         username: "gm_assistant",
         email: "gm_assistant@restocash.com",
         full_name: "نائب المدير العام",
+        phone: "01008887766",
         role: "super_admin",
         permission_tier_id: "super_admin",
         password: "GmPassword!2026",
         permissions: { ...ROOT_DEFAULT_ADMIN.permissions },
+        created_at: "2026-01-01T00:00:00.000Z",
       },
     ]);
 

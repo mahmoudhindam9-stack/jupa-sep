@@ -13,8 +13,9 @@ function makeShop(overrides: Partial<MallShop>): MallShop {
   return {
     id: overrides.id ?? "shop-1",
     shop_number: overrides.shop_number ?? "101",
-    floor: overrides.floor ?? "Ground",
-    area: overrides.area ?? 45,
+    name_ar: overrides.name_ar ?? "محل 101",
+    account_number: overrides.account_number ?? "120101",
+    space_sqm: overrides.space_sqm ?? 45,
     status: overrides.status ?? "rented",
     tenant_name: overrides.tenant_name ?? "Ahmed Hassan",
     phone: overrides.phone ?? "+211912345678",
@@ -46,11 +47,11 @@ describe("mallWhatsApp helpers", () => {
         tenant_name: "John Doe",
         phone: "+211920001122",
         contract: {
-          contract_number: "C-1",
           start_date: "2026-01-01",
           end_date: "2026-12-31",
-          deposit: 500,
-          grace_period_days: 5,
+          deposit_amount: 500,
+          language: "en",
+          created_at: "2026-01-01T00:00:00.000Z",
         },
       }),
       makeShop({
@@ -60,11 +61,11 @@ describe("mallWhatsApp helpers", () => {
         tenant_name: "Expired Tenant",
         phone: "+211920001133",
         contract: {
-          contract_number: "C-2",
           start_date: "2025-01-01",
           end_date: "2026-05-01",
-          deposit: 500,
-          grace_period_days: 5,
+          deposit_amount: 500,
+          language: "en",
+          created_at: "2025-01-01T00:00:00.000Z",
         },
       }),
       makeShop({
