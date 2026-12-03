@@ -106,7 +106,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const accessToken = Deno.env.get("WHATSAPP_ACCESS_TOKEN");
-    const phoneNumberId = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID");
+    const phoneNumberId = Deno.env.get("WHATSAPP_PHONE_NUMBER_ID") || "1446627538536338";
     const graphVersion = Deno.env.get("WHATSAPP_GRAPH_API_VERSION") || "v27.0";
     if (!/^v\d+\.\d+$/.test(graphVersion)) {
       return jsonResponse({ success: false, error: "Invalid Graph API version configuration." }, 500);
