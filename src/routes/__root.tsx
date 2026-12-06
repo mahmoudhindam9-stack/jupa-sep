@@ -235,15 +235,45 @@ function RootComponent() {
     } catch {
       // ignore
     }
-    // Register offline-first Service Worker for desktop/PWA offline execution
-    if (
-      typeof window !== "undefined" &&
-      "serviceWorker" in navigator &&
-      window.isSecureContext
-    ) {
-      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
-        // Ignore in restricted preview sandboxes
-      });
+    // Register offline-first Service Worker and purge any legacy cache-first buckets (< v7)
+    if (typeof window !== "undefined") {
+      if ("caches" in window) {
+        window.caches
+          .keys()
+          .then(async (keys) => {
+            const stale = keys.filter(
+              (k) => k.startsWith("restocash-erp-offline-") && k !== "restocash-erp-offline-v7",
+            );
+            if (stale.length > 0) {
+              await Promise.all(stale.map((k) => window.caches.delete(k)));
+              const reloadGuardKey = "restocash_sw_v7_purged";
+              if (!window.sessionStorage.getItem(reloadGuardKey)) {
+                window.sessionStorage.setItem(reloadGuardKey, "1");
+                window.location.reload();
+              }
+            }
+          })
+          .catch(() => {});
+      }
+      if ("serviceWorker" in navigator && window.isSecureContext) {
+        navigator.serviceWorker.addEventListener("message", (event) => {
+          if (event.data?.type === "RESTOCASH_SW_PURGED_RELOAD") {
+            const reloadGuardKey = "restocash_sw_v7_purged";
+            if (!window.sessionStorage.getItem(reloadGuardKey)) {
+              window.sessionStorage.setItem(reloadGuardKey, "1");
+              window.location.reload();
+            }
+          }
+        });
+        navigator.serviceWorker
+          .register("/sw.js?v=7", { scope: "/", updateViaCache: "none" })
+          .then((reg) => {
+            reg.update().catch(() => {});
+          })
+          .catch(() => {
+            // Ignore in restricted preview sandboxes
+          });
+      }
     }
     if (
       typeof window !== "undefined" &&

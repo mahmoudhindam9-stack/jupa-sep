@@ -1,4 +1,4 @@
-const CACHE_VERSION = "restocash-erp-offline-v2";
+const CACHE_VERSION = "restocash-erp-offline-v7";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -20,16 +20,25 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((key) => key !== CACHE_VERSION)
-            .map((staleKey) => caches.delete(staleKey)),
-        ),
-      )
-      .then(() => self.clients.claim()),
+    (async () => {
+      const keys = await caches.keys();
+      const staleKeys = keys.filter((key) => key !== CACHE_VERSION);
+      await Promise.all(staleKeys.map((staleKey) => caches.delete(staleKey)));
+      await self.clients.claim();
+      if (staleKeys.length > 0) {
+        const windowClients = await self.clients.matchAll({ type: "window" });
+        for (const client of windowClients) {
+          try {
+            client.postMessage({ type: "RESTOCASH_SW_PURGED_RELOAD" });
+            if (typeof client.navigate === "function" && client.url) {
+              await client.navigate(client.url);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    })(),
   );
 });
 
@@ -70,7 +79,10 @@ self.addEventListener("fetch", (event) => {
         .then((res) => {
           if (res && res.status === 200) {
             const copy = res.clone();
-            caches.open(CACHE_VERSION).then((cache) => cache.put("/", copy)).catch(() => {});
+            caches
+              .open(CACHE_VERSION)
+              .then((cache) => cache.put("/", copy))
+              .catch(() => {});
           }
           return res;
         })
@@ -88,26 +100,30 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Static assets (JS, CSS, fonts, images): Stale-While-Revalidate for instant offline startup
+  // Same-origin & font assets: Network-First so live updates ALWAYS appear immediately when online,
+  // with full cache fallback when offline.
   const isSameOrigin = url.origin === self.location.origin;
   const isGoogleFonts =
     url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com";
 
   if (isSameOrigin || isGoogleFonts) {
     event.respondWith(
-      caches.match(req).then((cached) => {
-        const networkPromise = fetch(req)
-          .then((res) => {
-            if (res && (res.status === 200 || res.type === "opaque")) {
-              const copy = res.clone();
-              caches.open(CACHE_VERSION).then((cache) => cache.put(req, copy)).catch(() => {});
-            }
-            return res;
-          })
-          .catch(() => cached);
-
-        return cached || networkPromise;
-      }),
+      fetch(req)
+        .then((res) => {
+          if (res && (res.status === 200 || res.type === "opaque")) {
+            const copy = res.clone();
+            caches
+              .open(CACHE_VERSION)
+              .then((cache) => cache.put(req, copy))
+              .catch(() => {});
+          }
+          return res;
+        })
+        .catch(async () => {
+          const cached = await caches.match(req);
+          if (cached) return cached;
+          throw new Error("Offline and not in cache");
+        }),
     );
   }
 });

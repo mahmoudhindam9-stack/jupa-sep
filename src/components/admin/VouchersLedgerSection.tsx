@@ -720,6 +720,12 @@ export function VouchersLedgerSection({
     setSelectedSupplierId(v.supplier_id || "");
     setSelectedCustomerId(v.customer_id || "");
     setSelectedEmployeeId(v.employee_id || "");
+    setIsCustodyDisbursement(
+      Boolean(
+        vType === "payment" &&
+          (v.is_custody || v.category === "صرف عهدة موظف" || v.account_code === "15010900"),
+      ),
+    );
     setPurchaseItems(
       Array.isArray(v.purchase_items)
         ? v.purchase_items.map((it) => ({ ...it }))
@@ -735,6 +741,9 @@ export function VouchersLedgerSection({
 
   const handleTypeChange = (newType: "receipt" | "payment") => {
     setFormType(newType);
+    if (newType === "receipt") {
+      setIsCustodyDisbursement(false);
+    }
     const preset = DEPARTMENT_PRESETS[formDepartment] || DEPARTMENT_PRESETS.admin;
     const cats =
       newType === "payment" ? preset.defaultPaymentCategories : preset.defaultReceiptCategories;
@@ -766,6 +775,13 @@ export function VouchersLedgerSection({
 
   const handleCategoryChange = (catName: string) => {
     setFormCategory(catName);
+    if (formType === "payment") {
+      if (catName === "صرف عهدة موظف") {
+        setIsCustodyDisbursement(true);
+      } else if (isCustodyDisbursement) {
+        setIsCustodyDisbursement(false);
+      }
+    }
     const matched = availableCategories.find((c) => c.name === catName);
     if (matched?.account_code) {
       setFormAccountCode(matched.account_code);
@@ -1386,7 +1402,34 @@ export function VouchersLedgerSection({
           customer_name: customerObj?.name_ar || undefined,
           customer_account_code: customerObj?.account_code || undefined,
           purchase_items: isRestaurantPurchaseMode ? purchaseItems : [],
+          is_custody:
+            formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
         });
+
+        if (formType === "payment" && isCustodyDisbursement && selectedEmployeeId && employeeObj) {
+          const existingCustody = erpStore
+            .getEmployeeCustodies()
+            .find((c) => c.disbursement_voucher_id === editingVoucher.id);
+          if (!existingCustody) {
+            const treasuryObj = treasuries.find((t) => t.id === formTreasuryId);
+            erpStore.createEmployeeCustody({
+              voucher_id: updated.id,
+              voucher_reference: updated.reference_number,
+              employee_id: employeeObj.id,
+              employee_name: employeeObj.name,
+              employee_phone: effectivePhone || employeeObj.phone,
+              treasury_id: formTreasuryId,
+              treasury_name: treasuryObj?.name_ar,
+              amount: paidAmt,
+              currency: formCurrency,
+              purpose: autoDescription || `صرف عهدة موظف - ${employeeObj.name}`,
+              cost_center: presetCostCenter,
+              department: formDepartment,
+              custody_account_code: formAccountCode || "15010900",
+              notes: formNotes.trim() || undefined,
+            });
+          }
+        }
 
         toast.success(
           `تم تحديث وترحيل السند #${updated.reference_number || updated.id.substring(4, 9)} بنجاح`,
@@ -2157,63 +2200,6 @@ export function VouchersLedgerSection({
                     </div>
                   </div>
 
-                  {/* Separate Employee Custody (صرف عهدة) option for Payment Vouchers */}
-                  {formType === "payment" && !editingVoucher && (
-                    <div
-                      className={`rounded-xl border px-3.5 py-2.5 transition-all ${
-                        isCustodyDisbursement && selectedEmployeeId
-                          ? "border-amber-500/60 bg-amber-500/10"
-                          : selectedEmployeeId
-                            ? "border-border bg-muted/30 hover:border-amber-500/40"
-                            : "border-dashed border-border/80 bg-muted/20 opacity-80"
-                      }`}
-                    >
-                      <label
-                        className={`flex items-center justify-between gap-3 ${
-                          selectedEmployeeId ? "cursor-pointer" : "cursor-not-allowed"
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <input
-                            type="checkbox"
-                            disabled={!selectedEmployeeId}
-                            checked={Boolean(isCustodyDisbursement && selectedEmployeeId)}
-                            onChange={(e) => {
-                              if (!selectedEmployeeId) {
-                                toast.error("يجب اختيار الموظف مستلم العهدة أولاً قبل التحديد");
-                                return;
-                              }
-                              const checked = e.target.checked;
-                              setIsCustodyDisbursement(checked);
-                              if (checked) {
-                                const { custodyCode } = erpStore.ensureEmployeeCustodyAccounts();
-                                setFormCategory("صرف عهدة موظف");
-                                setFormAccountCode(custodyCode);
-                              }
-                            }}
-                            className="h-4 w-4 rounded accent-amber-600 cursor-pointer disabled:cursor-not-allowed shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-black text-foreground flex items-center gap-1.5 flex-wrap">
-                              <Wallet className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <span>صرف عهدة موظف (فتح سجل عهدة قابل للتسوية)</span>
-                              {isCustodyDisbursement && selectedEmployeeId && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-300">
-                                  مُفعّل — حساب العهد 15010900
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-muted-foreground mt-0.5">
-                              {selectedEmployeeId
-                                ? "عند الحفظ سيتم تسجيل العهدة في مربع العهد بصفحة الإدارة المالية لإضافة المشتريات والمستندات وتسويتها محاسبياً."
-                                : "اختر الموظف مستلم العهدة من القائمة أعلاه أولاً لتفعيل مربع تحديد صرف العهدة."}
-                            </p>
-                          </div>
-                        </div>
-                      </label>
-                    </div>
-                  )}
-
                   <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                     <div>
                       <span
@@ -2846,29 +2832,28 @@ export function VouchersLedgerSection({
             )}
 
             {/* =============================================================== */}
-            {/* STEP 3: REAL PRINTED-VOUCHER ENTRY FORM (زي السند الحقيقي)     */}
+            {/* STEP 3: CLEAN, ORGANIZED VOUCHER ENTRY FORM (خانات واضحة ومباشرة) */}
             {/* =============================================================== */}
             {wizardStep === "entry_form" && (
-              <div className="p-3.5 sm:p-4 space-y-2.5">
-                {/* Printed Voucher Slip Frame */}
-                <div className="rounded-2xl border-2 border-slate-300 dark:border-slate-700 bg-card p-3.5 space-y-3 shadow-xs">
-                  {/* Top Slip Header: Voucher Type Switcher + Entity Switcher + Treasury Balance */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b-2 border-dashed border-slate-300 dark:border-slate-700">
+              <div className="p-3 sm:p-4 space-y-2.5">
+                <div className="rounded-2xl border border-slate-300 dark:border-slate-700 bg-card p-3 sm:p-3.5 space-y-2.5 shadow-xs">
+                  {/* Top Bar: Type + Department + Treasury Balance */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
                     <div className="flex flex-wrap items-center gap-2">
                       <select
                         value={formType}
                         onChange={(e) => handleTypeChange(e.target.value as "receipt" | "payment")}
-                        className={`h-8 px-3 rounded-xl text-xs sm:text-sm font-black cursor-pointer border-0 ${
+                        className={`h-8 px-3 rounded-xl text-xs font-black cursor-pointer border-0 ${
                           formType === "receipt"
                             ? "bg-teal-700 text-white"
                             : "bg-amber-700 text-white"
                         }`}
                       >
                         <option value="payment" className="bg-slate-900 text-white">
-                          سند صرف — دفعنا نحن {DEPARTMENT_PRESETS[formDepartment].entityTitle}
+                          سند صرف
                         </option>
                         <option value="receipt" className="bg-slate-900 text-white">
-                          سند قبض — قبضنا نحن {DEPARTMENT_PRESETS[formDepartment].entityTitle}
+                          سند قبض
                         </option>
                       </select>
 
@@ -2890,14 +2875,14 @@ export function VouchersLedgerSection({
                           <button
                             type="button"
                             onClick={() => setWizardStep("select_type")}
-                            className="app-link underline text-xs font-black text-indigo-700 dark:text-indigo-400 px-1.5 cursor-pointer"
+                            className="app-link underline text-xs font-black text-indigo-700 dark:text-indigo-400 px-1 cursor-pointer"
                           >
                             تغيير النوع
                           </button>
                           <button
                             type="button"
                             onClick={() => setWizardStep("select_dept")}
-                            className="app-link underline text-xs font-black text-indigo-700 dark:text-indigo-400 px-1.5 cursor-pointer"
+                            className="app-link underline text-xs font-black text-indigo-700 dark:text-indigo-400 px-1 cursor-pointer"
                           >
                             تغيير القسم
                           </button>
@@ -2907,7 +2892,7 @@ export function VouchersLedgerSection({
 
                     {selectedTreasuryObj && (
                       <div className="flex items-center gap-1.5 text-xs font-bold">
-                        <span className="text-muted-foreground">رصيد الخزينة:</span>
+                        <span className="text-muted-foreground">رصيد الخزنة:</span>
                         <span
                           className={`font-mono font-black px-2 py-0.5 rounded-md ${
                             isExceedingTreasuryBalance
@@ -2922,22 +2907,12 @@ export function VouchersLedgerSection({
                     )}
                   </div>
 
-                  {/* VERBATIM REAL PRINTED VOUCHER SENTENCE WITH INLINE INPUTS:
-                      "دفعنا نحن / قبضنا نحن [الجهة] مبلغ [...] بالعملة [...] من/إلى خزينة [...] بمعامل [...] لـ/من [...] رقم حساب [...]" */}
-                  <div className="rounded-xl border-2 border-teal-600/30 bg-teal-500/[0.03] dark:bg-slate-900/60 p-3 space-y-2.5">
-                    <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-black text-foreground leading-loose">
-                      <span
-                        className={`px-2.5 py-1 rounded-lg font-black ${
-                          formType === "payment"
-                            ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                            : "bg-teal-500/15 text-teal-800 dark:text-teal-300"
-                        }`}
-                      >
-                        {formType === "payment" ? "دفعنا نحن" : "قبضنا نحن"}{" "}
-                        {DEPARTMENT_PRESETS[formDepartment].entityTitle}
-                      </span>
-
-                      <span>مبلغ</span>
+                  {/* ROW 1: المبلغ | العملة | المعامل | الخزنة */}
+                  <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+                    <div className="col-span-1 sm:col-span-3 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        المبلغ
+                      </label>
                       <input
                         type="number"
                         min="0"
@@ -2949,37 +2924,31 @@ export function VouchersLedgerSection({
                         }}
                         placeholder="0.00"
                         dir="ltr"
-                        aria-label="المبلغ المدفوع أو المقبوض"
-                        className="w-28 sm:w-32 h-9 px-2.5 bg-background border-2 border-teal-600 rounded-xl text-sm font-black font-mono text-center text-foreground focus:outline-none focus:ring-2 focus:ring-teal-600"
+                        aria-label="المبلغ"
+                        className="w-full h-9 px-3 bg-background border-2 border-teal-600 rounded-xl text-sm font-black font-mono text-center text-foreground focus:outline-none focus:ring-2 focus:ring-teal-600"
                       />
+                    </div>
 
-                      <span>بالعملة</span>
+                    <div className="col-span-1 sm:col-span-3 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        العملة
+                      </label>
                       <select
                         value={formCurrency}
                         onChange={(e) => handleCurrencyChange(e.target.value)}
                         aria-label="العملة"
-                        className="h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-mono font-black text-foreground"
+                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-mono font-black text-foreground"
                       >
                         <option value="EGP">EGP (جنيه)</option>
                         <option value="USD">USD (دولار)</option>
                         <option value="SSP">SSP (جنوب سوداني)</option>
                       </select>
+                    </div>
 
-                      <span>{formType === "payment" ? "من خزينة" : "إلى خزينة"}</span>
-                      <select
-                        value={formTreasuryId}
-                        onChange={(e) => handleTreasuryChange(e.target.value)}
-                        aria-label="الخزينة"
-                        className="h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
-                      >
-                        {treasuries.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name_ar} ({t.currency})
-                          </option>
-                        ))}
-                      </select>
-
-                      <span>بمعامل</span>
+                    <div className="col-span-1 sm:col-span-2 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        المعامل
+                      </label>
                       <input
                         type="number"
                         min="0.0001"
@@ -2987,16 +2956,54 @@ export function VouchersLedgerSection({
                         value={formExchangeRate}
                         disabled={formCurrency === "USD"}
                         onChange={(e) => setFormExchangeRate(e.target.value)}
-                        aria-label="معامل الصرف"
-                        className="w-20 h-9 px-2 bg-background border border-input rounded-xl text-xs font-black font-mono text-center"
+                        aria-label="المعامل"
+                        dir="ltr"
+                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-black font-mono text-center text-foreground disabled:opacity-60"
                       />
+                    </div>
 
-                      <span>{formType === "payment" ? "لـ" : "من"}</span>
+                    <div className="col-span-1 sm:col-span-4 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        الخزنة
+                      </label>
+                      <select
+                        value={formTreasuryId}
+                        onChange={(e) => handleTreasuryChange(e.target.value)}
+                        aria-label="الخزنة"
+                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
+                      >
+                        {treasuries.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name_ar} ({t.currency})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* ROW 2: البند | الحساب المحاسبي | إجمالي الفاتورة (للآجل) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
+                    <div className="sm:col-span-4 space-y-1">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-black text-foreground">
+                          البند
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsAddingCategory(!isAddingCategory);
+                            setNewCategoryAccountCode(formAccountCode);
+                          }}
+                          className="app-link underline text-[11px] font-black text-indigo-600 dark:text-indigo-400 cursor-pointer"
+                        >
+                          {isAddingCategory ? "إغلاق" : "+ بند جديد"}
+                        </button>
+                      </div>
                       <select
                         value={formCategory}
                         onChange={(e) => handleCategoryChange(e.target.value)}
                         aria-label="البند"
-                        className="h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-bold text-foreground min-w-[150px]"
+                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
                       >
                         {availableCategories.map((c) => (
                           <option key={c.name} value={c.name}>
@@ -3004,23 +3011,35 @@ export function VouchersLedgerSection({
                           </option>
                         ))}
                       </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsAddingCategory(!isAddingCategory);
-                          setNewCategoryAccountCode(formAccountCode);
-                        }}
-                        className="app-link underline text-[11px] font-black text-indigo-600 dark:text-indigo-400 cursor-pointer"
-                      >
-                        {isAddingCategory ? "إغلاق" : "+ بند جديد"}
-                      </button>
+                      {isAddingCategory && (
+                        <div className="flex items-center gap-1.5 pt-1">
+                          <input
+                            type="text"
+                            value={newCategoryName}
+                            onChange={(e) => setNewCategoryName(e.target.value)}
+                            placeholder="اسم البند الجديد..."
+                            className="flex-1 h-8 px-2 bg-background border border-input rounded-lg text-xs font-bold"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleCreateCustomCategory}
+                            className="btn-uniform-save h-8 px-2.5 rounded-lg text-xs font-black shrink-0 cursor-pointer"
+                          >
+                            حفظ
+                          </button>
+                        </div>
+                      )}
+                    </div>
 
-                      <span>رقم حساب</span>
+                    <div className="sm:col-span-4 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        الحساب المحاسبي
+                      </label>
                       <select
                         value={formAccountCode}
                         onChange={(e) => setFormAccountCode(e.target.value)}
-                        aria-label="رقم الحساب المحاسبي"
-                        className="h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-mono font-bold text-foreground max-w-[230px]"
+                        aria-label="الحساب المحاسبي"
+                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-mono font-bold text-foreground"
                       >
                         {level4Accounts.map((acc) => (
                           <option key={acc.code} value={acc.code}>
@@ -3030,46 +3049,167 @@ export function VouchersLedgerSection({
                       </select>
                     </div>
 
-                    {isAddingCategory && (
-                      <div className="flex items-center gap-1.5 pt-1">
-                        <input
-                          type="text"
-                          value={newCategoryName}
-                          onChange={(e) => setNewCategoryName(e.target.value)}
-                          placeholder="اسم البند الجديد..."
-                          className="flex-1 max-w-xs h-8 px-2.5 bg-background border border-input rounded-lg text-xs font-bold"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleCreateCustomCategory}
-                          className="btn-uniform-save h-8 px-3 rounded-lg text-xs font-black shrink-0 cursor-pointer"
-                        >
-                          حفظ البند
-                        </button>
+                    <div className="sm:col-span-4 space-y-1">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-black text-foreground">
+                          إجمالي الفاتورة (للآجل)
+                        </label>
+                        {computedRemainingCredit > 0 && (
+                          <span className="text-[10px] font-mono font-black text-amber-700 dark:text-amber-400">
+                            متبقي آجل: {computedRemainingCredit.toLocaleString()} {formCurrency}
+                          </span>
+                        )}
                       </div>
-                    )}
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={
+                          isRestaurantPurchaseMode && purchaseItems.length > 0
+                            ? Number(purchaseInvoiceTotal.toFixed(2))
+                            : formInvoiceTotal
+                        }
+                        readOnly={isRestaurantPurchaseMode && purchaseItems.length > 0}
+                        onChange={(e) => setFormInvoiceTotal(e.target.value)}
+                        placeholder={formAmount || "نقدي بالكامل"}
+                        dir="ltr"
+                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-black font-mono text-left"
+                      />
+                    </div>
                   </div>
 
-                  {/* Row 2: Supplier + Customer + Credit Invoice Total (Side-by-side with instant creation & statement links) */}
+                  {/* ROW 3: الموظف | صرف عهدة (Check Mark) | المورد | العميل */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
-                    {/* Supplier Field + Instant Supplier Creation + Clickable Statement Link */}
-                    <div className="sm:col-span-4 space-y-1">
+                    {/* Employee Selector */}
+                    <div
+                      className={
+                        formType === "payment"
+                          ? "sm:col-span-3 space-y-1"
+                          : "sm:col-span-4 space-y-1"
+                      }
+                    >
+                      <label className="text-xs font-black text-foreground flex items-center gap-1">
+                        <Briefcase className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>الموظف</span>
+                      </label>
+                      <select
+                        value={selectedEmployeeId}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setSelectedEmployeeId(val);
+                          if (val) {
+                            setSelectedSupplierId("");
+                            setSelectedCustomerId("");
+                            const emp = employees.find((em) => em.id === val);
+                            if (emp) {
+                              setFormBeneficiary(emp.name);
+                              setFormBeneficiaryPhone(
+                                emp.phone && emp.phone !== "—" ? emp.phone : "",
+                              );
+                            }
+                          } else {
+                            setIsCustodyDisbursement(false);
+                          }
+                        }}
+                        className="w-full h-9 px-2 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
+                      >
+                        <option value="">-- اختر الموظف --</option>
+                        {employees.map((emp) => (
+                          <option key={emp.id} value={emp.id}>
+                            {emp.name} {emp.job_title ? `(${emp.job_title})` : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Prominent Custody Check Mark Box (خانة صرف عهدة واضحة بجوار الموظف في الإنشاء والتعديل) */}
+                    {formType === "payment" && (
+                      <div className="sm:col-span-3 space-y-1">
+                        <div className="flex items-center justify-between">
+                          <label className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1">
+                            <Wallet className="w-3.5 h-3.5 text-amber-600" />
+                            <span>صرف عهدة</span>
+                          </label>
+                          {isCustodyDisbursement && (
+                            <span className="text-[10px] font-mono font-black text-amber-700 dark:text-amber-300">
+                              #15010900
+                            </span>
+                          )}
+                        </div>
+                        <label
+                          className={`h-9 px-2.5 rounded-xl border-2 flex items-center justify-between gap-2 select-none transition cursor-pointer ${
+                            isCustodyDisbursement
+                              ? "border-amber-600 bg-amber-500/15 text-amber-900 dark:text-amber-200"
+                              : "border-amber-500/50 bg-amber-500/[0.06] hover:border-amber-600 text-foreground"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(isCustodyDisbursement)}
+                              onChange={(e) => {
+                                const next = e.target.checked;
+                                setIsCustodyDisbursement(next);
+                                if (next) {
+                                  setSelectedSupplierId("");
+                                  setSelectedCustomerId("");
+                                  if (!selectedEmployeeId && employees.length > 0) {
+                                    const firstEmp = employees[0];
+                                    setSelectedEmployeeId(firstEmp.id);
+                                    setFormBeneficiary(firstEmp.name);
+                                    setFormBeneficiaryPhone(
+                                      firstEmp.phone && firstEmp.phone !== "—"
+                                        ? firstEmp.phone
+                                        : "",
+                                    );
+                                  }
+                                  const { custodyCode } =
+                                    erpStore.ensureEmployeeCustodyAccounts();
+                                  setFormCategory("صرف عهدة موظف");
+                                  setFormAccountCode(custodyCode);
+                                } else {
+                                  const preset =
+                                    DEPARTMENT_PRESETS[formDepartment] ||
+                                    DEPARTMENT_PRESETS.restaurant;
+                                  const defCat = preset.defaultPaymentCategories[0];
+                                  if (defCat && formCategory === "صرف عهدة موظف") {
+                                    setFormCategory(defCat.name);
+                                    setFormAccountCode(defCat.account_code);
+                                  }
+                                }
+                              }}
+                              className="h-4 w-4 rounded accent-amber-600 cursor-pointer shrink-0"
+                            />
+                            <span className="text-xs font-black truncate">
+                              صرف عهدة موظف
+                            </span>
+                          </div>
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Supplier Field */}
+                    <div
+                      className={
+                        formType === "payment"
+                          ? "sm:col-span-3 space-y-1"
+                          : "sm:col-span-4 space-y-1"
+                      }
+                    >
                       <div className="flex items-center justify-between gap-1">
-                        <label className="text-[11px] font-black text-foreground flex items-center gap-1">
-                          <Truck className="w-3 h-3 text-orange-600" />
+                        <label className="text-xs font-black text-foreground flex items-center gap-1">
+                          <Truck className="w-3.5 h-3.5 text-orange-600" />
                           <span>المورد</span>
                           {isRestaurantPurchaseMode && <span className="text-red-600">*</span>}
                         </label>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                           {selectedSupplierObj && (
                             <button
                               type="button"
                               onClick={() => openSupplierStatement(selectedSupplierObj)}
-                              className="app-link underline text-[11px] font-black text-indigo-700 dark:text-indigo-400 cursor-pointer"
-                              title="فتح كشف حساب المورد"
+                              className="app-link underline text-[10px] font-black text-indigo-700 dark:text-indigo-400 cursor-pointer"
                             >
-                              كشف حساب: {selectedSupplierObj.name_ar} (#
-                              {selectedSupplierObj.account_code || "24010"})
+                              كشف حساب
                             </button>
                           )}
                           <button
@@ -3077,7 +3217,7 @@ export function VouchersLedgerSection({
                             onClick={() => setIsAddingSupplier(!isAddingSupplier)}
                             className="app-link underline text-[11px] font-black text-teal-700 dark:text-teal-400 cursor-pointer"
                           >
-                            {isAddingSupplier ? "إغلاق" : "+ إضافة مورد فوري"}
+                            {isAddingSupplier ? "إغلاق" : "+ مورد"}
                           </button>
                         </div>
                       </div>
@@ -3089,19 +3229,22 @@ export function VouchersLedgerSection({
                           if (val) {
                             setSelectedCustomerId("");
                             setSelectedEmployeeId("");
+                            setIsCustodyDisbursement(false);
                             const sup = suppliers.find((s) => s.id === val);
                             if (sup) {
                               setFormBeneficiary(sup.name_ar);
-                              setFormBeneficiaryPhone(sup.phone && sup.phone !== "—" ? sup.phone : "");
+                              setFormBeneficiaryPhone(
+                                sup.phone && sup.phone !== "—" ? sup.phone : "",
+                              );
                             }
                           }
                         }}
                         className="w-full h-9 px-2 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
                       >
-                        <option value="">-- بدون مورد / اختر المورد --</option>
+                        <option value="">-- اختر المورد --</option>
                         {suppliers.map((s) => (
                           <option key={s.id} value={s.id}>
-                            {s.name_ar} — حساب #{s.account_code || "24010"}
+                            {s.name_ar} (#{s.account_code || "24010"})
                           </option>
                         ))}
                       </select>
@@ -3112,7 +3255,7 @@ export function VouchersLedgerSection({
                               type="text"
                               value={newSupplierName}
                               onChange={(e) => setNewSupplierName(e.target.value)}
-                              placeholder="اسم المورد الفوري..."
+                              placeholder="اسم المورد..."
                               className="flex-1 h-8 px-2 bg-background border border-input rounded-lg text-xs font-bold"
                             />
                             <button
@@ -3133,23 +3276,27 @@ export function VouchersLedgerSection({
                       )}
                     </div>
 
-                    {/* Customer Field + Instant Customer Creation (Auto Level-4 Account) + Statement Link */}
-                    <div className="sm:col-span-4 space-y-1">
+                    {/* Customer Field */}
+                    <div
+                      className={
+                        formType === "payment"
+                          ? "sm:col-span-3 space-y-1"
+                          : "sm:col-span-4 space-y-1"
+                      }
+                    >
                       <div className="flex items-center justify-between gap-1">
-                        <label className="text-[11px] font-black text-foreground flex items-center gap-1">
-                          <Users className="w-3 h-3 text-teal-600" />
-                          <span>العميل (نقدي / آجل)</span>
+                        <label className="text-xs font-black text-foreground flex items-center gap-1">
+                          <Users className="w-3.5 h-3.5 text-teal-600" />
+                          <span>العميل</span>
                         </label>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-1.5">
                           {selectedCustomerObj && (
                             <button
                               type="button"
                               onClick={() => openCustomerStatement(selectedCustomerObj)}
-                              className="app-link underline text-[11px] font-black text-indigo-700 dark:text-indigo-400 cursor-pointer"
-                              title="فتح كشف حساب العميل"
+                              className="app-link underline text-[10px] font-black text-indigo-700 dark:text-indigo-400 cursor-pointer"
                             >
-                              كشف حساب: {selectedCustomerObj.name_ar} (#
-                              {selectedCustomerObj.account_code || "13020"})
+                              كشف حساب
                             </button>
                           )}
                           <button
@@ -3157,7 +3304,7 @@ export function VouchersLedgerSection({
                             onClick={() => setIsAddingCustomer(!isAddingCustomer)}
                             className="app-link underline text-[11px] font-black text-teal-700 dark:text-teal-400 cursor-pointer"
                           >
-                            {isAddingCustomer ? "إغلاق" : "+ إضافة عميل فوري"}
+                            {isAddingCustomer ? "إغلاق" : "+ عميل"}
                           </button>
                         </div>
                       </div>
@@ -3169,19 +3316,22 @@ export function VouchersLedgerSection({
                           if (val) {
                             setSelectedSupplierId("");
                             setSelectedEmployeeId("");
+                            setIsCustodyDisbursement(false);
                             const cust = customers.find((c) => c.id === val);
                             if (cust) {
                               setFormBeneficiary(cust.name_ar);
-                              setFormBeneficiaryPhone(cust.phone && cust.phone !== "—" ? cust.phone : "");
+                              setFormBeneficiaryPhone(
+                                cust.phone && cust.phone !== "—" ? cust.phone : "",
+                              );
                             }
                           }
                         }}
                         className="w-full h-9 px-2 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
                       >
-                        <option value="">-- بدون عميل / اختر العميل --</option>
+                        <option value="">-- اختر العميل --</option>
                         {customers.map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.name_ar} — حساب #{c.account_code || "13020"}
+                            {c.name_ar} (#{c.account_code || "13020"})
                           </option>
                         ))}
                       </select>
@@ -3192,7 +3342,7 @@ export function VouchersLedgerSection({
                               type="text"
                               value={newCustomerName}
                               onChange={(e) => setNewCustomerName(e.target.value)}
-                              placeholder="اسم العميل الفوري..."
+                              placeholder="اسم العميل..."
                               className="flex-1 h-8 px-2 bg-background border border-input rounded-lg text-xs font-bold"
                             />
                             <button
@@ -3212,49 +3362,20 @@ export function VouchersLedgerSection({
                         </div>
                       )}
                     </div>
-
-                    {/* Total Invoice Value (For Full or Partial Credit Purchase / Sale) */}
-                    <div className="sm:col-span-4 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <label className="text-[11px] font-black text-foreground">
-                          إجمالي الفاتورة (للشراء أو البيع الآجل)
-                        </label>
-                        {computedRemainingCredit > 0 && (
-                          <span className="text-[10px] font-mono font-black text-amber-700 dark:text-amber-400">
-                            المتبقي آجل: {computedRemainingCredit.toLocaleString()} {formCurrency}
-                          </span>
-                        )}
-                      </div>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={
-                          isRestaurantPurchaseMode && purchaseItems.length > 0
-                            ? Number(purchaseInvoiceTotal.toFixed(2))
-                            : formInvoiceTotal
-                        }
-                        readOnly={isRestaurantPurchaseMode && purchaseItems.length > 0}
-                        onChange={(e) => setFormInvoiceTotal(e.target.value)}
-                        placeholder={formAmount || "نفس المبلغ (نقدي بالكامل)"}
-                        dir="ltr"
-                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-black font-mono text-left"
-                      />
-                    </div>
                   </div>
 
                   {/* Compact Restaurant Purchase Items Section (Only when category is Goods Purchase) */}
                   {isRestaurantPurchaseMode && (
-                    <div className="bg-orange-500/[0.04] border border-orange-500/30 rounded-xl p-2.5 space-y-2">
+                    <div className="bg-orange-500/[0.04] border border-orange-500/30 rounded-xl p-2 space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 flex-1 min-w-[220px]">
                           <Package className="w-4 h-4 text-orange-600 shrink-0" />
                           <select
                             value={selectedInventoryIdToAdd}
                             onChange={(e) => handleAddInventoryItemLine(e.target.value)}
-                            className="flex-1 h-8 px-2.5 bg-background border border-orange-500/30 rounded-lg text-xs font-bold"
+                            className="flex-1 h-8 px-2 bg-background border border-orange-500/30 rounded-lg text-xs font-bold"
                           >
-                            <option value="">-- اختر صنفاً مخزنياً لإضافته للفاتورة --</option>
+                            <option value="">-- إضافة صنف مخزني للفاتورة --</option>
                             {inventoryItems.map((item) => (
                               <option key={item.id} value={item.id}>
                                 {item.name_ar} ({item.unit}) — الرصيد: {item.quantity}
@@ -3266,7 +3387,7 @@ export function VouchersLedgerSection({
                             onClick={() => setIsAddingInventoryItem(!isAddingInventoryItem)}
                             className="app-link text-xs font-black text-orange-700 shrink-0"
                           >
-                            {isAddingInventoryItem ? "إغلاق" : "+ صنف مخزني فوري"}
+                            {isAddingInventoryItem ? "إغلاق" : "+ صنف فوري"}
                           </button>
                           <input
                             ref={invoiceScanInputRef}
@@ -3376,30 +3497,24 @@ export function VouchersLedgerSection({
                             type="button"
                             disabled={isScanningInvoice}
                             onClick={() => invoiceScanInputRef.current?.click()}
-                            className="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg border border-primary/40 bg-primary/10 text-primary text-xs font-black hover:bg-primary/15 shrink-0 cursor-pointer disabled:opacity-60"
+                            className="inline-flex items-center gap-1 px-2 h-8 rounded-lg border border-primary/40 bg-primary/10 text-primary text-xs font-black hover:bg-primary/15 shrink-0 cursor-pointer disabled:opacity-60"
                           >
                             {isScanningInvoice ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             ) : (
                               <Camera className="w-3.5 h-3.5" />
                             )}
-                            <span>قراءة فاتورة بصورة</span>
+                            <span>فاتورة بصورة</span>
                           </button>
                         </div>
 
                         <div className="flex items-center gap-2 text-xs font-black">
                           <span>
-                            إجمالي الفاتورة:{" "}
+                            الإجمالي:{" "}
                             <b className="font-mono text-orange-700">
                               {purchaseInvoiceTotal.toLocaleString()} {formCurrency}
                             </b>
                           </span>
-                          {computedRemainingCredit > 0 && (
-                            <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 font-mono">
-                              متبقي آجل للمورد ({selectedSupplierObj?.name_ar || "اختر المورد"}):{" "}
-                              {computedRemainingCredit.toLocaleString()} {formCurrency}
-                            </span>
-                          )}
                         </div>
                       </div>
 
@@ -3424,13 +3539,13 @@ export function VouchersLedgerSection({
                             onClick={handleCreateInlineInventoryItem}
                             className="btn-uniform-save h-8 px-3 rounded-lg text-xs font-black"
                           >
-                            إضافة الصنف
+                            إضافة
                           </button>
                         </div>
                       )}
 
                       {purchaseItems.length > 0 && (
-                        <div className="bg-background rounded-lg border border-orange-500/20 max-h-24 overflow-y-auto">
+                        <div className="bg-background rounded-lg border border-orange-500/20 max-h-20 overflow-y-auto">
                           <table className="w-full text-right text-xs">
                             <thead className="bg-orange-500/10 text-[11px] font-black sticky top-0">
                               <tr>
@@ -3496,46 +3611,50 @@ export function VouchersLedgerSection({
                     </div>
                   )}
 
-                  {/* Row 2.5: Employee Selector + Voucher WhatsApp Phone + Auto-Send Check Mark */}
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start pt-1">
-                    <div className="sm:col-span-4 space-y-1">
-                      <label className="text-[11px] font-black text-foreground flex items-center gap-1">
-                        <Briefcase className="w-3 h-3 text-indigo-600" />
-                        <span>الموظف (سلفة / راتب / عهدة)</span>
+                  {/* ROW 4: البيان | المستلم / المودع | رقم الهاتف + إرسال واتساب */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
+                    <div className="sm:col-span-5 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        البيان
                       </label>
-                      <select
-                        value={selectedEmployeeId}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setSelectedEmployeeId(val);
-                          if (val) {
-                            setSelectedSupplierId("");
-                            setSelectedCustomerId("");
-                            const emp = employees.find((em) => em.id === val);
-                            if (emp) {
-                              setFormBeneficiary(emp.name);
-                              setFormBeneficiaryPhone(emp.phone && emp.phone !== "—" ? emp.phone : "");
-                            }
-                          } else {
-                            setIsCustodyDisbursement(false);
-                          }
-                        }}
-                        className="w-full h-9 px-2 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
-                      >
-                        <option value="">-- بدون موظف / اختر الموظف --</option>
-                        {employees.map((emp) => (
-                          <option key={emp.id} value={emp.id}>
-                            {emp.name} {emp.job_title ? `(${emp.job_title})` : ""}
-                          </option>
-                        ))}
-                      </select>
+                      <input
+                        type="text"
+                        value={formDescription}
+                        onChange={(e) => setFormDescription(e.target.value)}
+                        placeholder="اكتب البيان..."
+                        className="w-full h-9 px-3 bg-background border border-input rounded-xl text-xs font-bold"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-3 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        المستلم / المودع
+                      </label>
+                      <input
+                        type="text"
+                        value={formBeneficiary}
+                        onChange={(e) => setFormBeneficiary(e.target.value)}
+                        placeholder="الاسم..."
+                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-bold"
+                      />
                     </div>
 
                     <div className="sm:col-span-4 space-y-1">
-                      <label className="text-[11px] font-black text-foreground flex items-center gap-1">
-                        <MessageCircle className="w-3 h-3 text-emerald-600" />
-                        <span>رقم الهاتف في السند (واتساب)</span>
-                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-black text-foreground flex items-center gap-1">
+                          <MessageCircle className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>رقم الهاتف (واتساب)</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-black text-emerald-700 dark:text-emerald-400 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={autoSendWhatsApp}
+                            onChange={(e) => setAutoSendWhatsApp(e.target.checked)}
+                            className="h-3.5 w-3.5 rounded accent-emerald-600 cursor-pointer"
+                          />
+                          <span>إرسال واتساب تلقائي</span>
+                        </label>
+                      </div>
                       <PhoneWithCountryCodeInput
                         compact
                         showPreview={false}
@@ -3543,99 +3662,6 @@ export function VouchersLedgerSection({
                         onChange={setFormBeneficiaryPhone}
                       />
                     </div>
-
-                    <div className="sm:col-span-4 space-y-1">
-                      <label className="text-[11px] font-black text-foreground block">
-                        إشعار واتساب التلقائي
-                      </label>
-                      <label
-                        className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer transition ${
-                          autoSendWhatsApp && resolvedVoucherWhatsAppPhone
-                            ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300"
-                            : "border-border bg-muted/40 text-muted-foreground"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={autoSendWhatsApp}
-                          onChange={(e) => setAutoSendWhatsApp(e.target.checked)}
-                          className="h-4 w-4 rounded accent-emerald-600 cursor-pointer shrink-0"
-                        />
-                        <div className="min-w-0 leading-tight">
-                          <div className="font-black text-[11px] text-foreground flex items-center gap-1">
-                            <MessageCircle className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                            <span>إرسال رسالة واتساب تلقائياً عند الحفظ</span>
-                          </div>
-                          <div className="text-[10px] truncate mt-0.5" dir="ltr">
-                            {resolvedVoucherWhatsAppPhone
-                              ? `wa.me/${resolvedVoucherWhatsAppPhone}`
-                              : "أضف رقم هاتف لتفعيل الإرسال التلقائي"}
-                          </div>
-                        </div>
-                      </label>
-                    </div>
-                  </div>
-
-                  {/* Real Voucher Narrative Row 3: Statement ("البيان") + Live Printed Preview Sentence */}
-                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center pt-1">
-                    <div className="sm:col-span-8 flex items-center gap-2">
-                      <label className="text-xs font-black text-foreground shrink-0">
-                        البيان:
-                      </label>
-                      <input
-                        type="text"
-                        value={formDescription}
-                        onChange={(e) => setFormDescription(e.target.value)}
-                        placeholder={`بيان ${formType === "receipt" ? "سند القبض" : "سند الصرف"} (${DEPARTMENT_PRESETS[formDepartment].entityTitle})...`}
-                        className="w-full h-9 px-3 bg-background border border-input rounded-xl text-xs font-bold"
-                      />
-                    </div>
-                    <div className="sm:col-span-4 flex items-center gap-2">
-                      <label className="text-xs font-black text-foreground shrink-0">
-                        المستلم/المودع:
-                      </label>
-                      <input
-                        type="text"
-                        value={formBeneficiary}
-                        onChange={(e) => setFormBeneficiary(e.target.value)}
-                        placeholder="الاسم على السند..."
-                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-bold"
-                      />
-                    </div>
-                  </div>
-
-                  {/* Live Printed-Slip Summary Line */}
-                  <div className="px-3 py-2 rounded-xl bg-muted/60 border border-border text-xs font-bold text-foreground flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <span>صيغة السند المطبوع: </span>
-                      <strong className="font-black text-teal-800 dark:text-teal-300">
-                        {formType === "payment" ? "دفعنا نحن" : "قبضنا نحن"}{" "}
-                        {DEPARTMENT_PRESETS[formDepartment].entityTitle} مبلغ{" "}
-                        {computedPaidAmount.toLocaleString()} بالعملة {formCurrency}{" "}
-                        {formType === "payment" ? "من خزينة" : "إلى خزينة"}{" "}
-                        {getTreasuryName(formTreasuryId)} بمعامل {formExchangeRate || 1}{" "}
-                        {formType === "payment" ? "لـ" : "من"}{" "}
-                        {selectedSupplierObj?.name_ar ||
-                          selectedCustomerObj?.name_ar ||
-                          selectedEmployeeObj?.name ||
-                          formBeneficiary.trim() ||
-                          formCategory}{" "}
-                        رقم حساب #
-                        {selectedSupplierObj?.account_code ||
-                          selectedCustomerObj?.account_code ||
-                          formAccountCode}
-                      </strong>
-                    </div>
-                    {computedRemainingCredit > 0 && (
-                      <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/20 text-amber-900 dark:text-amber-300 font-black text-[11px]">
-                        + متبقي آجل: {computedRemainingCredit.toLocaleString()} {formCurrency} على حساب{" "}
-                        {selectedSupplierObj
-                          ? `المورد (${selectedSupplierObj.name_ar} #${selectedSupplierObj.account_code})`
-                          : selectedCustomerObj
-                            ? `العميل (${selectedCustomerObj.name_ar} #${selectedCustomerObj.account_code})`
-                            : "اختر المورد أو العميل"}
-                      </span>
-                    )}
                   </div>
                 </div>
 
