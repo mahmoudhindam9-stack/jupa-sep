@@ -276,11 +276,10 @@ function localUsernameFromStorage(value: string): string {
 
 function getInitialCachedAdminUser() {
   if (typeof window === "undefined") return null;
-  const requiresSupabaseSession = isHostedDeployment();
   const localUser =
     localStorage.getItem("restocash_auth_user") || sessionStorage.getItem("restocash_auth_user");
   const cached = peekValidAuthSessionCache({
-    requiresSupabaseSession,
+    requiresSupabaseSession: false,
     currentLocalAuthKey: localUser,
   });
   return cached ? cached.activeUser : null;
@@ -309,7 +308,6 @@ function AdminLayout({ children }: { children?: ReactNode }) {
 
   useEffect(() => {
     let mounted = true;
-    const requiresSupabaseSession = isHostedDeployment();
 
     const readLocalUser = (storedUser: string) => {
       const normalized = String(storedUser || "")
@@ -326,6 +324,7 @@ function AdminLayout({ children }: { children?: ReactNode }) {
           .toLowerCase();
         return (
           (!!storedEmail && storedEmail === normalized) ||
+          (!!storedEmail && localUsernameFromStorage(storedEmail) === username) ||
           (storedName.includes("@") ? storedName === normalized : storedName === username)
         );
       });
@@ -343,13 +342,24 @@ function AdminLayout({ children }: { children?: ReactNode }) {
           : null);
 
       if (!localRecord) {
+        const storedRoleVal =
+          typeof window !== "undefined"
+            ? (
+                localStorage.getItem("restocash_user_role") ||
+                sessionStorage.getItem("restocash_user_role") ||
+                ""
+              )
+                .trim()
+                .toLowerCase()
+            : "";
         const isAdminUser =
           normalized === "admin" ||
+          normalized === "mahmoud.admin" ||
+          normalized === "mahmoudhindam9@gmail.com" ||
           normalized.startsWith("admin@") ||
           username === "admin" ||
-          (typeof window !== "undefined" &&
-            (localStorage.getItem("restocash_user_role") === "admin" ||
-              sessionStorage.getItem("restocash_user_role") === "admin"));
+          storedRoleVal === "admin" ||
+          storedRoleVal === "super_admin";
 
         if (isAdminUser) {
           const explicitAdminPerms =
@@ -461,23 +471,35 @@ function AdminLayout({ children }: { children?: ReactNode }) {
       const localUser =
         localStorage.getItem("restocash_auth_user") ||
         sessionStorage.getItem("restocash_auth_user");
-      let usedCachedValidation = false;
       const existingCache = peekValidAuthSessionCache({
-        requiresSupabaseSession,
+        requiresSupabaseSession: false,
         currentLocalAuthKey: localUser,
       });
 
-      if (existingCache && existingCache.mode === "local" && !requiresSupabaseSession) {
+      if (existingCache) {
         setUser(existingCache.activeUser);
         setAuthChecking(false);
         return;
       }
 
+      if (localUser) {
+        const immediateLocal = readLocalUser(localUser);
+        if (immediateLocal) {
+          setCachedLocalAuthValidation({
+            localAuthKey: localUser,
+            activeUser: immediateLocal,
+          });
+          setUser(immediateLocal);
+          setAuthChecking(false);
+          return;
+        }
+      }
+
       try {
-        // Safe timeout for Supabase getSession (max 4000ms)
+        // Safe timeout for Supabase getSession (max 2000ms)
         const sessionPromise = supabase.auth.getSession();
         const timeoutPromise = new Promise<{ data: { session: null } }>((resolve) =>
-          setTimeout(() => resolve({ data: { session: null } }), 4000),
+          setTimeout(() => resolve({ data: { session: null } }), 2000),
         );
         const {
           data: { session },
@@ -488,7 +510,6 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         if (session?.user?.id) {
           const validSupabaseCache = getCachedSupabaseAuthValidation(session);
           if (validSupabaseCache) {
-            usedCachedValidation = true;
             setUser(validSupabaseCache.activeUser);
             setAuthChecking(false);
             return;
@@ -496,28 +517,10 @@ function AdminLayout({ children }: { children?: ReactNode }) {
 
           const profilePromise = loadHostedProfile(session);
           const profileTimeout = new Promise<boolean>((resolve) =>
-            setTimeout(() => resolve(false), 4000),
+            setTimeout(() => resolve(false), 1500),
           );
           const loaded = await Promise.race([profilePromise, profileTimeout]);
           if (loaded) {
-            const uname = String(
-              session.user.user_metadata?.username ||
-                session.user.email?.split("@")[0] ||
-                "",
-            )
-              .trim()
-              .toLowerCase();
-            const pwdChanged =
-              typeof window !== "undefined" &&
-              uname &&
-              localStorage.getItem(`restocash_pwd_changed_${uname}`) === "1";
-            if (
-              !pwdChanged &&
-              (Boolean(sessionStorage.getItem("restocash_force_password_reset_user")) ||
-                session.user.user_metadata?.must_change_password === true)
-            ) {
-              navigate({ to: "/reset-password" as any, search: { mode: "first-login" } as any });
-            }
             return;
           }
 
@@ -538,69 +541,29 @@ function AdminLayout({ children }: { children?: ReactNode }) {
           }
         }
 
-        if (requiresSupabaseSession) {
-          invalidateAuthSessionCache("missing_supabase_session");
-          localStorage.removeItem("restocash_auth_user");
-          localStorage.removeItem("restocash_user_role");
-          sessionStorage.removeItem("restocash_auth_user");
-          sessionStorage.removeItem("restocash_user_role");
-          setUser(null);
-          navigate({ to: "/login" });
-        } else if (localUser) {
+        if (localUser) {
           const local = readLocalUser(localUser);
           if (local) {
-            const matchedStateUser = (erpStore.getState().users || []).find(
-              (u: any) =>
-                String(u.username || "").trim().toLowerCase() ===
-                String(local.username || "").trim().toLowerCase(),
-            );
-            const pwdChanged =
-              typeof window !== "undefined" &&
-              local.username &&
-              localStorage.getItem(`restocash_pwd_changed_${local.username}`) === "1";
-            if (
-              !pwdChanged &&
-              (Boolean(sessionStorage.getItem("restocash_force_password_reset_user")) ||
-                matchedStateUser?.must_change_password === true ||
-                isDefaultTemporaryPassword(matchedStateUser?.password))
-            ) {
-              sessionStorage.setItem(
-                "restocash_force_password_reset_user",
-                JSON.stringify({
-                  id: matchedStateUser?.id || local.username,
-                  username: local.username,
-                  email: local.email || "",
-                  fullName: matchedStateUser?.full_name || local.username,
-                  role: local.role || "cashier",
-                  redirect: pathname || "/admin",
-                }),
-              );
-              navigate({ to: "/reset-password" as any, search: { mode: "first-login" } as any });
-              return;
-            }
             setCachedLocalAuthValidation({
               localAuthKey: localUser,
               activeUser: local,
             });
             setUser(local);
-          } else {
-            invalidateAuthSessionCache("invalid_local_user");
-            localStorage.removeItem("restocash_auth_user");
-            localStorage.removeItem("restocash_user_role");
-            sessionStorage.removeItem("restocash_auth_user");
-            sessionStorage.removeItem("restocash_user_role");
-            setUser(null);
-            navigate({ to: "/login" });
+            return;
           }
-        } else {
-          invalidateAuthSessionCache("unauthenticated");
-          setUser(null);
-          navigate({ to: "/login" });
         }
+
+        invalidateAuthSessionCache("unauthenticated");
+        localStorage.removeItem("restocash_auth_user");
+        localStorage.removeItem("restocash_user_role");
+        sessionStorage.removeItem("restocash_auth_user");
+        sessionStorage.removeItem("restocash_user_role");
+        setUser(null);
+        navigate({ to: "/login" });
       } catch (error) {
         console.error("Auth check failed:", error);
         if (!mounted) return;
-        if (!requiresSupabaseSession && localUser) {
+        if (localUser) {
           const local = readLocalUser(localUser);
           if (local) {
             setCachedLocalAuthValidation({
@@ -608,33 +571,23 @@ function AdminLayout({ children }: { children?: ReactNode }) {
               activeUser: local,
             });
             setUser(local);
-          } else {
-            invalidateAuthSessionCache("auth_check_error");
-            setUser(null);
-            navigate({ to: "/login" });
+            return;
           }
-        } else {
-          invalidateAuthSessionCache("auth_check_error");
-          setUser(null);
-          navigate({ to: "/login" });
         }
+        invalidateAuthSessionCache("auth_check_error");
+        setUser(null);
+        navigate({ to: "/login" });
       } finally {
-        const isStudioIframe =
-          typeof window !== "undefined" &&
-          new URLSearchParams(window.location.search).get("__studio_preview") === "1";
-        if (!isStudioIframe && !usedCachedValidation) {
-          await new Promise((resolve) => setTimeout(resolve, 150));
-        }
         if (mounted) setAuthChecking(false);
       }
     };
 
-    // Hard safety timeout: auth checking must never block the UI for more than 1800ms
+    // Hard safety timeout: auth checking must never block the UI for more than 1200ms
     const safetyTimer = setTimeout(() => {
       if (mounted) {
         setAuthChecking(false);
       }
-    }, 1800);
+    }, 1200);
 
     void checkAuth();
 
@@ -672,13 +625,14 @@ function AdminLayout({ children }: { children?: ReactNode }) {
 
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
-      if (event === "SIGNED_OUT") {
+      const currentStoredLocalUser =
+        localStorage.getItem("restocash_auth_user") ||
+        sessionStorage.getItem("restocash_auth_user");
+      if (event === "SIGNED_OUT" && !currentStoredLocalUser) {
         invalidateAuthSessionCache("signed_out");
-        if (requiresSupabaseSession) {
-          setUser(null);
-          navigate({ to: "/login" });
-          return;
-        }
+        setUser(null);
+        navigate({ to: "/login" });
+        return;
       }
       if (session?.user?.id) {
         // On routine token refresh for the same already-validated user, update cached token
@@ -701,19 +655,11 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         void Promise.resolve().then(() => loadHostedProfile(session));
         return;
       }
-      if (requiresSupabaseSession) {
-        invalidateAuthSessionCache("session_cleared");
-        setUser(null);
-        navigate({ to: "/login" });
-        return;
-      }
-      const localUser =
-        localStorage.getItem("restocash_auth_user") ||
-        sessionStorage.getItem("restocash_auth_user");
-      if (localUser) {
-        const local = readLocalUser(localUser);
-        if (local) setUser(local);
-        else {
+      if (currentStoredLocalUser) {
+        const local = readLocalUser(currentStoredLocalUser);
+        if (local) {
+          setUser(local);
+        } else {
           invalidateAuthSessionCache("invalid_local_user");
           setUser(null);
           navigate({ to: "/login" });

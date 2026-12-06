@@ -17,7 +17,7 @@
  * ============================================================================
  */
 
-export const ENABLE_TEMP_ROLE_PREVIEW_SWITCHER = true;
+export const ENABLE_TEMP_ROLE_PREVIEW_SWITCHER = false;
 
 export const TEMP_ROLE_PREVIEW_STORAGE_KEY = "restocash_temp_role_preview_v1";
 

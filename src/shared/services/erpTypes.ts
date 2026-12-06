@@ -227,6 +227,8 @@ export interface Voucher {
   deleted_at?: string;
   deleted_by?: string;
   deleted_reason?: string;
+  is_custody?: boolean;
+  custody_id?: string;
 }
 
 export interface Account {
@@ -539,6 +541,8 @@ export interface Employee {
   department: string;
   phone: string;
   email?: string;
+  linked_user_id?: string;
+  linked_username?: string;
   hire_date: string;
   salary: number;
   currency: string;
@@ -898,6 +902,64 @@ export interface RestaurantRefundRecord {
   items_summary?: string;
 }
 
+export interface EmployeeCustodyPurchaseLine {
+  id: string;
+  line_number: number;
+  description: string;
+  quantity: number;
+  unit_price: number;
+  total: number;
+  receipt_number?: string;
+  purchase_date?: string;
+  notes?: string;
+}
+
+export interface EmployeeCustodyAttachment {
+  id: string;
+  name: string;
+  mime_type: string;
+  data_url: string;
+  size?: number;
+  uploaded_at: string;
+}
+
+export interface EmployeeCustody {
+  id: string;
+  custody_number: string;
+  voucher_id?: string;
+  voucher_reference?: string;
+  employee_id: string;
+  employee_name: string;
+  employee_phone?: string;
+  treasury_id: string;
+  treasury_name: string;
+  amount: number;
+  currency: string;
+  purpose: string;
+  cost_center?: string;
+  department?: "mall" | "park" | "restaurant" | "admin";
+  custody_account_code: string;
+  expense_account_code?: string;
+  status: "open" | "settled";
+  purchase_lines: EmployeeCustodyPurchaseLine[];
+  attachments: EmployeeCustodyAttachment[];
+  total_purchases: number;
+  difference_amount: number;
+  settlement_action?: "return_to_treasury" | "pay_employee" | "exact_match";
+  settlement_treasury_id?: string;
+  settlement_treasury_name?: string;
+  settlement_notes?: string;
+  settlement_journal_id?: string;
+  settlement_journal_reference?: string;
+  settled_at?: string;
+  settled_by?: string;
+  notes?: string;
+  created_at: string;
+  created_by?: string;
+  updated_at?: string;
+  updated_by?: string;
+}
+
 export interface ERPStoreState {
   branches: Branch[];
   currentBranchId: string;
@@ -906,6 +968,7 @@ export interface ERPStoreState {
   purchaseOrders: PurchaseOrder[];
   treasuryTransactions: TreasuryTransaction[];
   vouchers: Voucher[];
+  employeeCustodies?: EmployeeCustody[];
   accounts: Account[];
   journalEntries: JournalEntry[];
   auditLogs: AuditLog[];
@@ -958,4 +1021,7 @@ export interface ERPStoreState {
   restaurantShifts?: RestaurantShift[];
   restaurantActiveShift?: RestaurantShift | null;
   restaurantRefundRecords?: RestaurantRefundRecord[];
+  deletedEmployeeIds?: string[];
+  production_golive_reset_2026_12_06?: boolean;
+  productionResetEpoch?: number;
 }

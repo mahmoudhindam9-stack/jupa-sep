@@ -21,68 +21,96 @@ import type {
   UserPermission,
 } from "./erpTypes";
 
+export const MAHMOUD_HENDAM_EMPLOYEE_ID = "emp-mahmoud-hendam";
+export const LEGACY_DEFAULT_EMPLOYEE_IDS = [
+  "emp-1",
+  "emp-2",
+  "emp-3",
+  "emp-4",
+  "emp-5",
+  "emp-admin",
+];
+
 export const DEFAULT_EMPLOYEES: Employee[] = [
   {
-    id: "emp-1",
-    employee_code: "1001",
-    name: "وليد أحمد محمد دويك",
-    job_title: "رئيس الطهاة (Chef)",
-    department: "المطبخ",
-    phone: "01023456789",
-    hire_date: "2024-01-15",
-    salary: 8000,
-    currency: "EGP",
-    status: "active",
-  },
-  {
-    id: "emp-2",
-    employee_code: "1002",
-    name: "هشام نور",
-    job_title: "مدير التشغيل العام",
+    id: MAHMOUD_HENDAM_EMPLOYEE_ID,
+    employee_code: "1000",
+    name: "محمود هندام",
+    job_title: "المدير العام",
     department: "الإدارة",
-    phone: "01124578963",
-    hire_date: "2023-05-10",
-    salary: 15000,
-    currency: "EGP",
-    status: "active",
-  },
-  {
-    id: "emp-3",
-    employee_code: "1003",
-    name: "جمال عطا الله",
-    job_title: "المحاسب المالي",
-    department: "الإدارة",
-    phone: "01235689741",
-    hire_date: "2024-03-01",
-    salary: 12000,
-    currency: "EGP",
-    status: "active",
-  },
-  {
-    id: "emp-4",
-    employee_code: "1004",
-    name: "محمد شريف",
-    job_title: "كاشير الصالة",
-    department: "الصالة والتوصيل",
-    phone: "01547896321",
-    hire_date: "2024-06-15",
-    salary: 7000,
-    currency: "EGP",
-    status: "active",
-  },
-  {
-    id: "emp-5",
-    employee_code: "1005",
-    name: "أحمد حسام",
-    job_title: "مشرف الفروع",
-    department: "الإدارة",
-    phone: "01098765432",
-    hire_date: "2023-11-01",
-    salary: 10000,
+    phone: "",
+    email: "mahmoudhindam9@gmail.com",
+    linked_username: "mahmoud.admin",
+    hire_date: "2026-01-01",
+    salary: 25000,
     currency: "EGP",
     status: "active",
   },
 ];
+
+export function buildLinkedMahmoudEmployee(
+  users?: Partial<SystemUser>[] | null,
+  preferredUser?: Partial<SystemUser> | null,
+  existingMahmoud?: Partial<Employee> | null,
+): Employee {
+  const candidates = Array.isArray(users) ? users.filter(Boolean) : [];
+  const realUsers = candidates.filter((u) => {
+    const id = String(u?.id || "").trim().toLowerCase();
+    const uname = String(u?.username || "").trim().toLowerCase();
+    const email = String(u?.email || "").trim().toLowerCase();
+    return (
+      id !== "u-admin" &&
+      id !== "u-manager" &&
+      id !== "u-cashier" &&
+      uname !== "admin" &&
+      email !== "admin@restocash.com" &&
+      email !== "admin@restocash.local"
+    );
+  });
+
+  const resolvedUser =
+    preferredUser ||
+    realUsers.find((u) =>
+      String(u?.email || "")
+        .trim()
+        .toLowerCase()
+        .includes("mahmoud"),
+    ) ||
+    realUsers[0] ||
+    candidates[0] ||
+    null;
+
+  const base = DEFAULT_EMPLOYEES[0];
+  const linkedCode = String(
+    resolvedUser?.employee_code || existingMahmoud?.employee_code || base.employee_code || "1000",
+  ).trim();
+  const linkedEmail = String(
+    resolvedUser?.email || existingMahmoud?.email || base.email || "mahmoudhindam9@gmail.com",
+  ).trim();
+  const linkedPhone = String(resolvedUser?.phone || existingMahmoud?.phone || "").trim();
+  const linkedUserId = resolvedUser?.id ? String(resolvedUser.id).trim() : existingMahmoud?.linked_user_id;
+  const linkedUsername = resolvedUser?.username
+    ? String(resolvedUser.username).trim()
+    : existingMahmoud?.linked_username || base.linked_username;
+
+  return {
+    ...base,
+    ...(existingMahmoud || {}),
+    id: MAHMOUD_HENDAM_EMPLOYEE_ID,
+    name: "محمود هندام",
+    job_title: existingMahmoud?.job_title || base.job_title,
+    department: existingMahmoud?.department || base.department,
+    employee_code: linkedCode || "1000",
+    email: linkedEmail,
+    phone: linkedPhone,
+    linked_user_id: linkedUserId || undefined,
+    linked_username: linkedUsername || undefined,
+    hire_date: existingMahmoud?.hire_date || base.hire_date,
+    salary: 25000,
+    currency: "EGP",
+    status: "active",
+  };
+}
 
 export function ensureEmployeesWithUniqueCodes(rawEmployees: unknown): Employee[] {
   const list =
@@ -1641,9 +1669,10 @@ export function ensureCurrentManagedUsers(
     }
     usedEmails.add(compliantEmail);
 
-    const resolvedPassword = isCompliantPasswordValue(user.password)
-      ? String(user.password)
-      : DEFAULT_COMPLIANT_ADMIN_PASSWORD;
+    const resolvedPassword =
+      typeof user.password === "string" && user.password.trim().length > 0
+        ? String(user.password).trim()
+        : DEFAULT_COMPLIANT_ADMIN_PASSWORD;
 
     const validRoles = new Set([
       "super_admin",

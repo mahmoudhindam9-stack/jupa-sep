@@ -82,6 +82,8 @@ export async function pushUsersDirectorySnapshotToSupabase(
       deletedUsernames,
       employees: state.employees || [],
       deletedEmployeeIds: (state as any).deletedEmployeeIds || [],
+      productionResetEpoch: Number((state as any).productionResetEpoch || 0),
+      production_golive_reset_2026_12_06: Boolean((state as any).production_golive_reset_2026_12_06),
       updatedAt: Date.now(),
     };
 
@@ -136,6 +138,8 @@ export async function pullUsersDirectorySnapshotFromSupabase(): Promise<{
   deletedUsernames: string[];
   employees?: any[];
   deletedEmployeeIds?: string[];
+  productionResetEpoch?: number;
+  production_golive_reset_2026_12_06?: boolean;
   updatedAt: number;
 } | null> {
   try {
@@ -221,6 +225,9 @@ export async function pullUsersDirectorySnapshotFromSupabase(): Promise<{
       deletedUsernames: remoteDeleted,
       employees: Array.isArray(meta.employees) ? meta.employees : undefined,
       deletedEmployeeIds: Array.isArray(meta.deletedEmployeeIds) ? meta.deletedEmployeeIds : undefined,
+      productionResetEpoch:
+        meta.productionResetEpoch !== undefined ? Number(meta.productionResetEpoch) : undefined,
+      production_golive_reset_2026_12_06: Boolean(meta.production_golive_reset_2026_12_06),
       updatedAt: Number(meta.updatedAt || (rowCreatedAt ? Date.parse(rowCreatedAt) : Date.now())),
     };
   } catch (err) {

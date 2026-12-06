@@ -100,6 +100,250 @@ export function printAccountingDocument(options: {
   return printRawHtml(htmlContent);
 }
 
+export function printEmployeeCustodyDocument(custody: {
+  custody_number: string;
+  voucher_reference?: string;
+  employee_name: string;
+  employee_phone?: string;
+  treasury_name: string;
+  settlement_treasury_name?: string;
+  amount: number;
+  currency: string;
+  purpose: string;
+  cost_center?: string;
+  status: "open" | "settled";
+  purchase_lines: Array<{
+    line_number: number;
+    description: string;
+    quantity: number;
+    unit_price: number;
+    total: number;
+    receipt_number?: string;
+    purchase_date?: string;
+    notes?: string;
+  }>;
+  attachments: Array<{
+    name: string;
+    mime_type: string;
+    data_url: string;
+  }>;
+  total_purchases: number;
+  difference_amount: number;
+  settlement_action?: "return_to_treasury" | "pay_employee" | "exact_match";
+  settlement_notes?: string;
+  settlement_journal_reference?: string;
+  settled_at?: string;
+  settled_by?: string;
+  notes?: string;
+  created_at: string;
+  created_by?: string;
+}): boolean {
+  if (typeof window === "undefined") return false;
+
+  const isSettled = custody.status === "settled";
+  const fmt = (n: number) =>
+    Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const curr = escapeHtml(custody.currency || "EGP");
+  const diff = Number((Number(custody.amount || 0) - Number(custody.total_purchases || 0)).toFixed(2));
+  const absDiff = Math.abs(diff);
+
+  const outcomeText =
+    diff > 0.005
+      ? `رد المتبقي إلى الخزينة (${escapeHtml(custody.settlement_treasury_name || custody.treasury_name)}): ${fmt(absDiff)} ${curr}`
+      : diff < -0.005
+        ? `صرف الفرق المستحق للموظف من الخزينة (${escapeHtml(custody.settlement_treasury_name || custody.treasury_name)}): ${fmt(absDiff)} ${curr}`
+        : `تطابق تام — لا يوجد فرق نقدي (0.00 ${curr})`;
+
+  const outcomeBg =
+    diff > 0.005 ? "#ecfdf5" : diff < -0.005 ? "#fff7ed" : "#f1f5f9";
+  const outcomeBorder =
+    diff > 0.005 ? "#10b981" : diff < -0.005 ? "#f59e0b" : "#94a3b8";
+  const outcomeColor =
+    diff > 0.005 ? "#065f46" : diff < -0.005 ? "#9a3412" : "#1e293b";
+
+  const lines = Array.isArray(custody.purchase_lines) ? custody.purchase_lines : [];
+  const rowsHtml = lines
+    .map(
+      (line, idx) => `
+      <tr>
+        <td style="text-align:center;font-weight:bold;">${line.line_number || idx + 1}</td>
+        <td>
+          <div style="font-weight:700;color:#0f172a;">${escapeHtml(line.description)}</div>
+          ${line.notes ? `<div style="font-size:10px;color:#64748b;margin-top:2px;">${escapeHtml(line.notes)}</div>` : ""}
+        </td>
+        <td style="text-align:center;">${escapeHtml(line.receipt_number || "—")}</td>
+        <td style="text-align:center;">${escapeHtml(line.purchase_date || "—")}</td>
+        <td style="text-align:center;font-family:monospace;">${Number(line.quantity || 0).toLocaleString("en-US")}</td>
+        <td style="text-align:center;font-family:monospace;">${fmt(line.unit_price)} ${curr}</td>
+        <td style="text-align:left;font-family:monospace;font-weight:800;">${fmt(line.total)} ${curr}</td>
+      </tr>`,
+    )
+    .join("");
+
+  const attachments = Array.isArray(custody.attachments) ? custody.attachments : [];
+  const imageAttachments = attachments.filter((a) => String(a.mime_type || "").startsWith("image/"));
+  const otherAttachments = attachments.filter((a) => !String(a.mime_type || "").startsWith("image/"));
+
+  const attachmentsHtml =
+    attachments.length > 0
+      ? `
+    <div style="margin-top:16px;border:1px solid #cbd5e1;border-radius:8px;padding:12px;background:#f8fafc;">
+      <div style="font-size:12px;font-weight:800;color:#0f172a;margin-bottom:8px;">
+        المستندات والفواتير المرفقة بالعهدة (${attachments.length} مرفق)
+      </div>
+      ${
+        otherAttachments.length > 0
+          ? `<ul style="margin:0 0 8px 0;padding-right:18px;font-size:11px;color:#334155;">
+              ${otherAttachments.map((a) => `<li>${escapeHtml(a.name)}</li>`).join("")}
+            </ul>`
+          : ""
+      }
+      ${
+        imageAttachments.length > 0
+          ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px;">
+              ${imageAttachments
+                .slice(0, 6)
+                .map(
+                  (img) => `
+                  <div style="border:1px solid #cbd5e1;border-radius:6px;padding:4px;background:#fff;text-align:center;">
+                    <img src="${img.data_url}" alt="${escapeHtml(img.name)}" style="max-height:110px;max-width:100%;object-fit:contain;border-radius:4px;" />
+                    <div style="font-size:9px;color:#64748b;margin-top:3px;word-break:break-all;">${escapeHtml(img.name)}</div>
+                  </div>`,
+                )
+                .join("")}
+            </div>`
+          : ""
+      }
+    </div>`
+      : "";
+
+  const htmlContent = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>
+  <title>${isSettled ? "مستند تسوية عهدة موظف" : "بيان عهدة موظف"} - ${escapeHtml(custody.custody_number)}</title>
+  <style>
+    @page{size:A4 portrait;margin:12mm}
+    body{font-family:Tahoma,Arial,sans-serif;color:#0f172a;margin:0;padding:14px;background:#fff;direction:rtl;text-align:right}
+    .header{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #0f172a;padding-bottom:10px;margin-bottom:14px}
+    .brand{font-size:18px;font-weight:900;color:#0f172a}
+    .badge{display:inline-block;padding:4px 12px;border-radius:6px;font-size:11px;font-weight:800;background:${isSettled ? "#dcfce7" : "#fef3c7"};color:${isSettled ? "#166534" : "#92400e"};border:1px solid ${isSettled ? "#86efac" : "#fcd34d"}}
+    .meta-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px;margin-bottom:14px;font-size:11px}
+    .meta-cell .lbl{color:#64748b;display:block;font-size:10px;margin-bottom:2px}
+    .meta-cell .val{font-weight:800;color:#0f172a}
+    table{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px}
+    th{background:#0f172a;color:#fff;font-weight:700;padding:8px 6px;border:1px solid #0f172a}
+    td{border:1px solid #cbd5e1;padding:7px 6px;vertical-align:top}
+    tr:nth-child(even) td{background:#f8fafc}
+    .totals-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+    .tot-card{border:1px solid #cbd5e1;border-radius:8px;padding:10px;background:#f8fafc}
+    .tot-card .lbl{font-size:10px;color:#64748b;display:block;margin-bottom:4px}
+    .tot-card .val{font-size:15px;font-weight:900;font-family:monospace}
+    .outcome-box{margin-top:12px;padding:12px;border-radius:8px;background:${outcomeBg};border:1.5px solid ${outcomeBorder};color:${outcomeColor};font-size:12px;font-weight:800;display:flex;justify-content:space-between;align-items:center}
+    .signatures{margin-top:34px;display:grid;grid-template-columns:repeat(4,1fr);gap:14px;text-align:center;font-size:11px;color:#334155}
+    .sig-line{border-top:1.5px dashed #64748b;margin-top:38px;padding-top:6px;font-weight:800}
+    .footer{margin-top:26px;font-size:10px;color:#64748b;display:flex;justify-content:space-between;border-top:1px solid #e2e8f0;padding-top:8px}
+    @media print{body{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+  </style></head><body>
+    <div class="header">
+      <div>
+        <div class="brand">Restocash ERP — الإدارة المالية</div>
+        <div style="font-size:13px;font-weight:800;color:#334155;margin-top:2px;">
+          ${isSettled ? "مستند تسوية وإقفال عهدة موظف رسمي" : "بيان عهدة موظف ومشتريات قيد التسوية"}
+        </div>
+      </div>
+      <div style="text-align:left;">
+        <div class="badge">${isSettled ? "مُسوّاة ومُرحّلة محاسبياً" : "عهدة مفتوحة قيد التنفيذ"}</div>
+        <div style="font-size:11px;font-weight:800;margin-top:4px;font-family:monospace;">${escapeHtml(custody.custody_number)}</div>
+        <div style="font-size:10px;color:#64748b;">تاريخ الطباعة: ${escapeHtml(new Date().toLocaleDateString("ar-EG"))}</div>
+      </div>
+    </div>
+
+    <div class="meta-grid">
+      <div class="meta-cell"><span class="lbl">الموظف مستلم العهدة</span><span class="val">${escapeHtml(custody.employee_name)}</span></div>
+      <div class="meta-cell"><span class="lbl">رقم سند الصرف المرجعي</span><span class="val">${escapeHtml(custody.voucher_reference || "—")}</span></div>
+      <div class="meta-cell"><span class="lbl">تاريخ صرف العهدة</span><span class="val">${escapeHtml(new Date(custody.created_at).toLocaleDateString("ar-EG"))}</span></div>
+      <div class="meta-cell"><span class="lbl">خزينة الصرف</span><span class="val">${escapeHtml(custody.treasury_name)}</span></div>
+      <div class="meta-cell"><span class="lbl">عملة العهدة</span><span class="val">${curr}</span></div>
+      <div class="meta-cell"><span class="lbl">مركز التكلفة / البيان</span><span class="val">${escapeHtml(custody.purpose)}</span></div>
+      ${
+        isSettled
+          ? `
+        <div class="meta-cell"><span class="lbl">تاريخ التسوية</span><span class="val">${escapeHtml(custody.settled_at ? new Date(custody.settled_at).toLocaleDateString("ar-EG") : "—")}</span></div>
+        <div class="meta-cell"><span class="lbl">رقم القيد المحاسبي الآلي</span><span class="val" style="font-family:monospace;">${escapeHtml(custody.settlement_journal_reference || "—")}</span></div>
+        <div class="meta-cell"><span class="lbl">خزينة التسوية</span><span class="val">${escapeHtml(custody.settlement_treasury_name || custody.treasury_name)}</span></div>
+      `
+          : ""
+      }
+    </div>
+
+    <div style="font-size:12px;font-weight:800;margin-bottom:4px;color:#0f172a;">
+      كشف فواتير ومشتريات العهدة (بنفس عملة العهدة: ${curr})
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:36px;text-align:center;">م</th>
+          <th>البيان / وصف الصنف أو المصروف</th>
+          <th style="width:85px;text-align:center;">رقم الفاتورة</th>
+          <th style="width:85px;text-align:center;">التاريخ</th>
+          <th style="width:60px;text-align:center;">الكمية</th>
+          <th style="width:95px;text-align:center;">سعر الوحدة</th>
+          <th style="width:105px;text-align:left;">الإجمالي (${curr})</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${
+          rowsHtml ||
+          `<tr><td colspan="7" style="text-align:center;padding:18px;color:#64748b;">لم يتم تسجيل بنود مشتريات على هذه العهدة</td></tr>`
+        }
+      </tbody>
+    </table>
+
+    <div class="totals-grid">
+      <div class="tot-card">
+        <span class="lbl">مبلغ العهدة المنصرف</span>
+        <span class="val" style="color:#0f172a;">${fmt(custody.amount)} ${curr}</span>
+      </div>
+      <div class="tot-card">
+        <span class="lbl">إجمالي المشتريات والمصروفات</span>
+        <span class="val" style="color:#2563eb;">${fmt(custody.total_purchases)} ${curr}</span>
+      </div>
+      <div class="tot-card">
+        <span class="lbl">صافي الفرق (العهدة - المشتريات)</span>
+        <span class="val" style="color:${outcomeColor};">${diff >= 0 ? "+" : "-"}${fmt(absDiff)} ${curr}</span>
+      </div>
+    </div>
+
+    <div class="outcome-box">
+      <span>نتيجة التسوية المالية: ${outcomeText}</span>
+      ${custody.settlement_journal_reference ? `<span style="font-family:monospace;">قيد #${escapeHtml(custody.settlement_journal_reference)}</span>` : ""}
+    </div>
+
+    ${
+      custody.settlement_notes || custody.notes
+        ? `<div style="margin-top:10px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:11px;background:#fff;">
+            <strong>ملاحظات:</strong> ${escapeHtml(custody.settlement_notes || custody.notes)}
+          </div>`
+        : ""
+    }
+
+    ${attachmentsHtml}
+
+    <div class="signatures">
+      <div><div class="sig-line">الموظف مستلم العهدة</div><div style="font-size:9.5px;color:#64748b;margin-top:2px;">${escapeHtml(custody.employee_name)}</div></div>
+      <div><div class="sig-line">أمين الخزينة</div><div style="font-size:9.5px;color:#64748b;margin-top:2px;">الاسم والتوقيع</div></div>
+      <div><div class="sig-line">المحاسب المسؤول</div><div style="font-size:9.5px;color:#64748b;margin-top:2px;">المراجعة والترحيل</div></div>
+      <div><div class="sig-line">اعتماد المدير المالي</div><div style="font-size:9.5px;color:#64748b;margin-top:2px;">التوقيع والختم</div></div>
+    </div>
+
+    <div class="footer">
+      <span>مستند عهدة معتمد صادر من نظام Restocash ERP</span>
+      <span>رقم العهدة: ${escapeHtml(custody.custody_number)}</span>
+    </div>
+  </body></html>`;
+
+  return printRawHtml(htmlContent);
+}
+
+
 export function printRawHtml(htmlContent: string): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
 

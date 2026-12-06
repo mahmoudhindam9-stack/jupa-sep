@@ -570,14 +570,20 @@ function HRPage() {
   const findLinkedUserForEmployee = (emp: Employee | null | undefined): SystemUser | undefined => {
     if (!emp) return undefined;
     const allUsers = erpState.users || [];
+    const empLinkedId = String(emp.linked_user_id || "").trim();
+    const empLinkedUsername = String(emp.linked_username || "").trim().toLowerCase();
     const empCode = String(emp.employee_code || "").trim();
     const empName = String(emp.name || "").trim().toLowerCase();
     const empEmail = String(emp.email || "").trim().toLowerCase();
     return allUsers.find((u) => {
+      const uId = String(u.id || "").trim();
+      const uUsername = String(u.username || "").trim().toLowerCase();
       const uCode = String(u.employee_code || "").trim();
       const uName = String(u.full_name || "").trim().toLowerCase();
       const uEmail = String(u.email || "").trim().toLowerCase();
       return (
+        (empLinkedId && uId && empLinkedId === uId) ||
+        (empLinkedUsername && uUsername && empLinkedUsername === uUsername) ||
         (empCode && uCode && empCode === uCode) ||
         (empName && uName && empName === uName) ||
         (empEmail && uEmail && empEmail === uEmail)

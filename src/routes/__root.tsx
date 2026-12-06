@@ -164,6 +164,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       },
       { name: "author", content: "Restocash ERP" },
       { name: "theme-color", content: "#091526" },
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
+      { name: "apple-mobile-web-app-title", content: "Restocash" },
       { property: "og:title", content: "Restocash — نظام إدارة المطاعم والمحاسبة ERP" },
       {
         property: "og:description",
@@ -178,6 +182,8 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       },
     ],
     links: [
+      { rel: "manifest", href: "/manifest.json" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
@@ -223,6 +229,22 @@ function RootComponent() {
 
   useEffect(() => {
     setIsClient(true);
+    // Clear any legacy temporary permissions preview state so real user permissions are always active
+    try {
+      window.sessionStorage.removeItem("restocash_temp_role_preview_v1");
+    } catch {
+      // ignore
+    }
+    // Register offline-first Service Worker for desktop/PWA offline execution
+    if (
+      typeof window !== "undefined" &&
+      "serviceWorker" in navigator &&
+      window.isSecureContext
+    ) {
+      navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
+        // Ignore in restricted preview sandboxes
+      });
+    }
     if (
       typeof window !== "undefined" &&
       !window.location.pathname.startsWith("/reset-password") &&

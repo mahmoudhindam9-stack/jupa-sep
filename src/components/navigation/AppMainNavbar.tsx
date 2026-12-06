@@ -6,6 +6,7 @@ import {
   Grid3X3,
   LogOut,
   RefreshCw,
+  WifiOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -40,9 +41,7 @@ import {
   getActiveDepartment,
   type NavDepartment,
 } from "./navigationRegistry";
-// TEMP_ROLE_PREVIEW: Remove these imports when disabling the temporary demo role switcher
-import { TempRolePreviewSwitcher } from "@/features/auth/components/TempRolePreviewSwitcher";
-import { getTempRolePreviewPreset } from "@/features/auth/services/tempRolePreview";
+import { PWAInstallButton } from "@/components/PWAInstallButton";
 
 interface AppMainNavbarProps {
   user?: {
@@ -133,30 +132,26 @@ export function AppMainNavbar({
     return () => window.removeEventListener(PERMISSIONS_UPDATED_EVENT, onPermUpdate);
   }, []);
 
-  const tempPreview = useMemo(() => getTempRolePreviewPreset(), [pathname, permTick]);
   const activePerms = useMemo(() => getActiveUserPermissionsSync(), [pathname, user, permTick]);
   const identity = useMemo(() => getCurrentUserIdentitySync(), [pathname, user, permTick]);
 
-  const resolvedUserName = tempPreview
-    ? identity.fullName
-    : userName ||
-      user?.full_name ||
-      user?.username ||
-      user?.email ||
-      identity.fullName ||
-      identity.username;
+  const resolvedUserName =
+    userName ||
+    user?.full_name ||
+    user?.username ||
+    user?.email ||
+    identity.fullName ||
+    identity.username;
 
-  const resolvedRoleLabel = tempPreview
-    ? identity.role
-    : userRoleLabel || user?.role || identity.role || "";
+  const resolvedRoleLabel = userRoleLabel || user?.role || identity.role || "";
 
   const visibleDepartments = useMemo(() => {
     return getResolvedNavigationDepartments().filter((dept) =>
-      !tempPreview && hasDepartmentPermission
+      hasDepartmentPermission
         ? hasDepartmentPermission(dept)
         : isDepartmentPermitted(activePerms, dept),
     );
-  }, [hasDepartmentPermission, activePerms, pathname, tempPreview]);
+  }, [hasDepartmentPermission, activePerms, pathname]);
 
   const activeDepartment = useMemo(
     () => getActiveDepartment(pathname, searchStr),
@@ -260,9 +255,6 @@ export function AppMainNavbar({
             })}
           </DropdownMenuContent>
         </DropdownMenu>
-
-        {/* TEMP_ROLE_PREVIEW: Temporary top-bar role perspective switcher for live demos/training */}
-        <TempRolePreviewSwitcher />
       </div>
 
       {/* End: Utilities, Notifications, Version, Profile, Logout */}
@@ -291,30 +283,50 @@ export function AppMainNavbar({
         <LanguageSwitcher compact />
         <CurrencySwitcher compact />
         <ThemeToggle />
+        <PWAInstallButton />
 
         {showSystemVersionLink && (
           <button
             type="button"
             onClick={handleInstantVersionSync}
             disabled={isManualSyncing}
-            className="flex items-center gap-1.5 text-[11px] font-bold bg-primary/10 text-primary hover:bg-primary/20 border border-primary/20 px-2.5 py-1 rounded-lg transition-colors shrink-0 cursor-pointer disabled:opacity-70"
+            className={`flex items-center gap-1.5 text-[11px] font-bold border px-2.5 py-1 rounded-lg transition-colors shrink-0 cursor-pointer disabled:opacity-70 ${
+              !syncStatus.isOnline
+                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35 hover:bg-amber-500/25"
+                : syncStatus.pendingOfflineSync
+                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35 hover:bg-sky-500/25"
+                  : "bg-primary/10 text-primary hover:bg-primary/20 border-primary/20"
+            }`}
             title={
-              isAr
-                ? "مزامنة فورية مع قاعدة البيانات و Vercel"
-                : "Instant Sync with Supabase & Vercel"
+              !syncStatus.isOnline
+                ? isAr
+                  ? "وضع العمل بدون إنترنت — البيانات محفوظة محلياً وستُزامَن تلقائياً فور عودة الاتصال"
+                  : "Offline Mode — saved locally and will auto-sync on reconnect"
+                : isAr
+                  ? "مزامنة فورية مع قاعدة البيانات و Vercel"
+                  : "Instant Sync with Supabase & Vercel"
             }
           >
-            <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                syncStatus.connected ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
-              }`}
-            />
-            <RefreshCw
-              className={`w-3 h-3 ${
-                isManualSyncing || syncStatus.isSyncing ? "animate-spin" : ""
-              }`}
-            />
-            <span>v{CURRENT_VERSION}</span>
+            {!syncStatus.isOnline ? (
+              <WifiOff className="w-3 h-3 shrink-0" />
+            ) : (
+              <RefreshCw
+                className={`w-3 h-3 shrink-0 ${
+                  isManualSyncing || syncStatus.isSyncing ? "animate-spin" : ""
+                }`}
+              />
+            )}
+            <span>
+              {!syncStatus.isOnline
+                ? isAr
+                  ? "أوفلاين"
+                  : "Offline"
+                : syncStatus.pendingOfflineSync
+                  ? isAr
+                    ? "مزامنة..."
+                    : "Syncing..."
+                  : `v${CURRENT_VERSION}`}
+            </span>
           </button>
         )}
 

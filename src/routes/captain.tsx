@@ -19,7 +19,16 @@ import {
   CheckCircle2,
   Clock,
   MapPin,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
+import {
+  initCaptainAudioUnlock,
+  isCaptainSoundMuted,
+  playCaptainAlertSound,
+  setCaptainSoundMuted,
+  type CaptainAlertSoundKind,
+} from "@/shared/utils/captainAlertSound";
 import { TableOrderModal } from "@/components/TableOrderModal";
 import { AppMainNavbar } from "@/components/navigation/AppMainNavbar";
 import { AppBreadcrumbBar } from "@/components/navigation/AppBreadcrumbBar";
@@ -101,38 +110,8 @@ function saveLocalTables(tables: Table[]) {
   }
 }
 
-function playCaptainNotificationSound() {
-  try {
-    if (typeof window === "undefined") return;
-    const p = window.location.pathname;
-    if (
-      !p.startsWith("/captain") &&
-      !p.startsWith("/admin/restaurant") &&
-      !p.startsWith("/pos") &&
-      !p.startsWith("/oven")
-    ) {
-      return;
-    }
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const playTone = (freq: number, startOffset: number, duration: number) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
-      gain.gain.setValueAtTime(0.18, ctx.currentTime + startOffset);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startOffset + duration);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(ctx.currentTime + startOffset);
-      osc.stop(ctx.currentTime + startOffset + duration);
-    };
-    playTone(587.33, 0, 0.16);
-    playTone(880, 0.18, 0.28);
-  } catch {
-    // Ignore audio context autoplay restrictions
-  }
+function playCaptainNotificationSound(kind: CaptainAlertSoundKind = "call_captain") {
+  playCaptainAlertSound(kind);
 }
 
 function extractTableNumberFromOrder(order: any): number {
@@ -312,7 +291,7 @@ function CaptainPage() {
       if (!notifiedOrderIdsRef.current.has(normalizedAlert.id)) {
         notifiedOrderIdsRef.current.add(normalizedAlert.id);
         if (shouldNotify) {
-          playCaptainNotificationSound();
+          playCaptainNotificationSound(reqType === "request_bill" ? "request_bill" : "call_captain");
           toast({
             title:
               reqType === "request_bill"
@@ -371,6 +350,85 @@ function CaptainPage() {
           : "All captain call and bill request alerts have been cleared.",
     });
   }, [assistanceAlerts, lang, markAssistanceIdDismissed, toast]);
+
+  // Loud Repeating Captain Alert Sound Controller (repeats every 4.5s until responded/acknowledged)
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => isCaptainSoundMuted());
+  const [acknowledgedOrderIds, setAcknowledgedOrderIds] = useState<string[]>([]);
+  const notifiedReadyOrderIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    initCaptainAudioUnlock();
+  }, []);
+
+  const unconfirmedSelfOrders = React.useMemo(
+    () =>
+      tableOrders.filter(
+        (o: any) =>
+          o &&
+          o.id &&
+          o.is_self_order &&
+          !o.sentToKitchen &&
+          !o.sentToCashier &&
+          !acknowledgedOrderIds.includes(String(o.id)),
+      ),
+    [tableOrders, acknowledgedOrderIds],
+  );
+
+  // Alert loudly when any kitchen order transitions to ready
+  useEffect(() => {
+    for (const o of tableOrders) {
+      if (o?.id && o.kitchenCompleted && !o.delivered_at && !notifiedReadyOrderIdsRef.current.has(o.id)) {
+        notifiedReadyOrderIdsRef.current.add(o.id);
+        if (!soundMuted) {
+          playCaptainNotificationSound("kitchen_ready");
+        }
+      }
+    }
+  }, [tableOrders, soundMuted]);
+
+  const activeUrgentAlertCount = assistanceAlerts.length + unconfirmedSelfOrders.length;
+
+  useEffect(() => {
+    if (soundMuted || activeUrgentAlertCount === 0) return;
+
+    const resolveRepeatKind = (): CaptainAlertSoundKind => {
+      if (assistanceAlerts.some((a) => a.request_type === "call_captain")) {
+        return "call_captain";
+      }
+      if (assistanceAlerts.some((a) => a.request_type === "request_bill")) {
+        return "request_bill";
+      }
+      return "new_order";
+    };
+
+    const repeatTimer = window.setInterval(() => {
+      playCaptainNotificationSound(resolveRepeatKind());
+    }, 4500);
+
+    return () => {
+      window.clearInterval(repeatTimer);
+    };
+  }, [soundMuted, activeUrgentAlertCount, assistanceAlerts]);
+
+  const handleToggleCaptainSound = () => {
+    const nextMuted = !soundMuted;
+    setSoundMuted(nextMuted);
+    setCaptainSoundMuted(nextMuted);
+    if (!nextMuted) {
+      playCaptainAlertSound("call_captain", { force: true });
+    }
+  };
+
+  const handleAcknowledgeAllUrgentAlerts = () => {
+    if (unconfirmedSelfOrders.length > 0) {
+      setAcknowledgedOrderIds((prev) => [
+        ...new Set([...prev, ...unconfirmedSelfOrders.map((o: any) => String(o.id))]),
+      ]);
+    }
+    if (assistanceAlerts.length > 0) {
+      handleClearAllAssistanceAlerts();
+    }
+  };
 
   // Manage Table State
   const [manageTableOpen, setManageTableOpen] = useState(false);
@@ -859,7 +917,7 @@ function CaptainPage() {
           handleChangeTableStatus({ id: finalTblId, number: finalTblNum, name: finalTblName }, "occupied");
         }
         if (shouldNotify) {
-          playCaptainNotificationSound();
+          playCaptainNotificationSound("new_order");
           toast({
             title: `🔔 طلب جديد على طاولة #${finalTblNum}`,
             description: `وصل طلب (${normalizedItems.length} أصناف) على مربع طاولة #${finalTblNum}. اضغط على الطاولة لعرضه وإرساله للمطبخ أو الكاشير.`,
@@ -1132,6 +1190,36 @@ function CaptainPage() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              size="sm"
+              variant={soundMuted ? "outline" : "default"}
+              onClick={handleToggleCaptainSound}
+              className={`font-bold gap-1.5 h-8 text-xs shadow-2xs ${
+                soundMuted
+                  ? "border-rose-300 text-rose-700 hover:bg-rose-50"
+                  : "bg-amber-600 hover:bg-amber-700 text-white"
+              }`}
+              title={lang === "ar" ? "تشغيل أو كتم صوت تنبيهات الكابتن" : "Toggle Captain Alert Sound"}
+            >
+              {soundMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+              {soundMuted
+                ? lang === "ar"
+                  ? "الصوت مكتوم"
+                  : "Sound Muted"
+                : lang === "ar"
+                  ? "التنبيه الصوتي مُفعّل"
+                  : "Loud Alerts On"}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => playCaptainAlertSound("call_captain", { force: true })}
+              className="font-bold gap-1.5 h-8 text-xs shadow-2xs"
+              title={lang === "ar" ? "اختبار صوت الجرس المرتفع" : "Test Loud Bell Sound"}
+            >
+              <BellRing size={14} className="text-amber-600" />
+              {lang === "ar" ? "اختبار الصوت" : "Test Sound"}
+            </Button>
             {tableOrders.length > 0 && (
               <Button
                 size="sm"
@@ -1182,6 +1270,51 @@ function CaptainPage() {
       </div>
 
       <main className="flex-1 max-w-7xl mx-auto w-full p-3 sm:p-4 overflow-auto space-y-3">
+        {activeUrgentAlertCount > 0 && (
+          <div className="rounded-xl border-2 border-rose-500 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-black bg-rose-600 text-white">
+                <BellRing size={14} />
+                <span>{activeUrgentAlertCount}</span>
+              </span>
+              <span className="text-xs sm:text-sm font-black text-rose-900 dark:text-rose-200">
+                {lang === "ar"
+                  ? `يوجد ${activeUrgentAlertCount} تنبيه/طلب بانتظار الاستجابة — يتكرر صوت الجرس تلقائياً كل 4.5 ثانية حتى الاستجابة`
+                  : `${activeUrgentAlertCount} urgent alert(s) waiting — chime repeats every 4.5s until acknowledged`}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              {unconfirmedSelfOrders.map((ord: any) => {
+                const ordTable = tablesList.find(
+                  (t) => t.id === ord.table_id || Number(t.number) === Number(ord.table_number),
+                );
+                return (
+                  <button
+                    key={ord.id}
+                    type="button"
+                    onClick={() => {
+                      setAcknowledgedOrderIds((prev) => [...new Set([...prev, String(ord.id)])]);
+                      if (ordTable) setSelectedTable(ordTable);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-xs font-black cursor-pointer hover:bg-slate-800"
+                  >
+                    {lang === "ar"
+                      ? `فتح طلب طاولة #${ord.table_number || "?"}`
+                      : `Open Table #${ord.table_number || "?"}`}
+                  </button>
+                );
+              })}
+              <Button
+                size="sm"
+                onClick={handleAcknowledgeAllUrgentAlerts}
+                className="h-8 text-xs font-black bg-emerald-600 hover:bg-emerald-700 text-white gap-1.5"
+              >
+                <CheckCircle2 size={14} />
+                {lang === "ar" ? "تم الاستلام / إيقاف الصوت" : "Acknowledge & Silence"}
+              </Button>
+            </div>
+          </div>
+        )}
         {assistanceAlerts.length > 0 && (
           <div className="rounded-xl border border-amber-400 bg-amber-50/90 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
             <div className="flex items-center gap-2 flex-wrap">

@@ -48,7 +48,7 @@ const STORAGE_KEY = "restocash_table_orders_v1";
 const TABLE_PAYMENT_NOTICES_KEY = "restocash_table_payment_notifications_v1";
 const CANCELLED_IDS_KEY = "restocash_cancelled_order_ids_v1";
 const CLEARED_BEFORE_TS_KEY = "restocash_orders_cleared_before_ts_v1";
-const ONE_TIME_WIPE_KEY = "restocash_clear_pending_v3_done";
+const ONE_TIME_WIPE_KEY = "restocash_clear_pending_v4_golive_2026_12_06";
 const OVEN_CHANNEL = "oven_orders_channel";
 const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 

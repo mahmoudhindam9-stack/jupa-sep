@@ -1882,9 +1882,148 @@ export const AR_TO_EN_DICTIONARY: Record<string, string> = {
   "الدخول إلى صفحة خيارات المطور والنسخ الاحتياطي": "Access Developer & Backup Module",
   "الدخول إلى صفحة استوديو المطور Pro (المحرر البصري)": "Access Developer Studio Pro",
   "الدخول إلى صفحة النسخ الاحتياطي واستعادة البيانات": "Access System Backup & Restore",
+
+  // === Employee Custody (العهد المسلّمة) ===
+  "العهد المسلّمة للموظفين (Employee Custodies)": "Employee Custodies",
+  "العهد المسلّمة للموظفين": "Employee Custodies",
+  "متابعة العهد النقدية المسلّمة، تسجيل المشتريات والمستندات بنفس عملة العهدة، والتسوية والترحيل المحاسبي التلقائي": "Track issued cash custodies, record purchases & receipts in the custody currency, and auto-settle with accounting journals",
+  "إجمالي العهد المفتوحة:": "Total Open Custodies:",
+  "صرف عهدة جديدة (سند صرف)": "Disburse New Custody (Payment Voucher)",
+  "العهد المفتوحة": "Open Custodies",
+  "العهد المُسوّاة": "Settled Custodies",
+  "لا توجد عهد مفتوحة حالياً": "No open custodies currently",
+  "لا توجد عهد مُسوّاة بعد": "No settled custodies yet",
+  "لم يتم صرف أي عهد موظفين بعد": "No employee custodies have been disbursed yet",
+  "لصرف عهدة جديدة، افتح «إصدار سند مالي ← سند صرف»، اختر الموظف ثم حدّد خيار «صرف عهدة موظف».": "To disburse a new custody, open Issue Financial Voucher -> Payment Voucher, select an employee, and check Disburse Employee Custody.",
+  "مُسوّاة ومُرحّلة": "Settled & Posted",
+  "مفتوحة قيد التنفيذ": "Open / In Progress",
+  "تاريخ الصرف": "Disbursement Date",
+  "مبلغ العهدة": "Custody Amount",
+  "قيمة العهدة": "Custody Amount",
+  "مبلغ العهدة المنصرف": "Disbursed Custody Amount",
+  "متبقي للخزينة": "Return to Treasury",
+  "مستحق للموظف": "Due to Employee",
+  "الفرق": "Difference",
+  "صافي الفرق": "Net Difference",
+  "تسجيل المشتريات": "Record Purchases",
+  "تسوية العهدة": "Settle Custody",
+  "صرف عهدة موظف (فتح سجل عهدة قابل للتسوية)": "Disburse Employee Custody (Open Settleable Custody Record)",
+  "مُفعّل — حساب العهد 15010900": "Enabled — Custody Account 15010900",
+  "عند الحفظ سيتم تسجيل العهدة في مربع العهد بصفحة الإدارة المالية لإضافة المشتريات والمستندات وتسويتها محاسبياً.": "On save, this custody will appear in Financial Management -> Employee Custodies for purchases, receipts, and accounting settlement.",
+  "اختر الموظف مستلم العهدة من القائمة أعلاه أولاً لتفعيل مربع تحديد صرف العهدة.": "Select the receiving employee above first to enable the Disburse Custody checkbox.",
+  "صرف عهدة موظف": "Employee Custody Disbursement",
+  "بيان / غرض العهدة": "Custody Purpose / Statement",
+  "ملاحظات إضافية على العهدة": "Additional Custody Notes",
+  "كشف المشتريات": "Purchases Statement",
+  "إضافة سطر مشتريات": "Add Purchase Row",
+  "البيان / الصنف أو المصروف": "Item / Expense Description",
+  "سعر الوحدة": "Unit Price",
+  "مستندات وفواتير المشتريات": "Purchase Receipts & Documents",
+  "ارفع صور الفواتير أو ملفات PDF ليتم حفظها داخل العهدة وطباعتها مع مستند التسوية": "Upload invoice images or PDF files to save inside the custody and include on the printed settlement document",
+  "رفع مستندات / صور فواتير": "Upload Documents / Receipts",
+  "إجمالي المشتريات المسجلة": "Total Recorded Purchases",
+  "المتبقي (يرد إلى الخزينة عند التسوية)": "Remaining (Returns to Treasury on Settlement)",
+  "الفرق (يُصرف للموظف عند التسوية)": "Difference (Paid to Employee on Settlement)",
+  "متطابق تماماً بدون فرق": "Exact Match — Zero Difference",
+  "حفظ المشتريات والمستندات في العهدة": "Save Purchases & Documents in Custody",
+  "حفظ والانتقال لتسوية العهدة": "Save & Proceed to Settlement",
+  "إجراء التسوية المالية المطلوب الموافقة عليه:": "Financial Settlement Action Requiring Approval:",
+  "الخزينة المستلمة لباقي العهدة": "Treasury Receiving Remaining Cash",
+  "الخزينة التي سيتم صرف الفرق منها للموظف": "Treasury Paying Difference to Employee",
+  "ملاحظات التسوية (اختياري)": "Settlement Notes (Optional)",
+  "موافقة وتسوية العهدة وطباعة المستند": "Approve, Settle Custody & Print Document",
+  "تسوية وإقفال العهدة": "Settle & Close Custody",
+  "تسجيل مشتريات ومستندات العهدة": "Record Custody Purchases & Documents",
+  "تعديل بيانات العهدة": "Edit Custody Details",
+  "مفتوحة": "Open",
+  "مُسوّاة": "Settled",
+  "مستندات": "Documents",
+  "عهد الموظفين النقدية": "Employee Cash Custodies",
+  "مصروفات ومشتريات العهد": "Custody Purchases & Expenses",
+
+  // === Vouchers, Phone Country Code & Auto-WhatsApp ===
+  "الموظف (سلفة / راتب / عهدة)": "Employee (Loan / Salary / Custody)",
+  "-- بدون موظف / اختر الموظف --": "-- No Employee / Select Employee --",
+  "رقم الهاتف في السند (واتساب)": "Voucher Phone Number (WhatsApp)",
+  "إشعار واتساب التلقائي": "Automatic WhatsApp Notification",
+  "إرسال رسالة واتساب تلقائياً عند الحفظ": "Auto-send WhatsApp message on save",
+  "أضف رقم هاتف لتفعيل الإرسال التلقائي": "Add a phone number to enable auto-send",
+  "كود الدولة": "Country Code",
+  "بدون أول صفر": "Without leading zero",
+  "إصدار سند مالي (قبض / صرف)": "Issue Financial Voucher (Receipt / Payment)",
+  "تسجيل سندات القبض والصرف والترحيل التلقائي للخزائن والحسابات": "Record receipt & payment vouchers with automatic posting to treasuries and accounts",
+  "إنشاء قيد يومية": "Create Journal Entry",
+  "إدخال قيد مزدوج متزن متعدد العملات والترحيل المباشر للأستاذ العام": "Post balanced multi-currency double-entry journals directly to General Ledger",
+  "مسودات قيود محفوظة": "Saved Journal Drafts",
+
+  // === Captain Order Loud Alerts ===
+  "التنبيه الصوتي مُفعّل": "Loud Alerts On",
+  "الصوت مكتوم": "Sound Muted",
+  "اختبار الصوت": "Test Sound",
+  "تم الاستلام / إيقاف الصوت": "Acknowledge & Silence",
+  "استدعاء كابتن": "Captain Call",
+  "طلب فاتورة": "Bill Request",
+  "استدعاء": "Call",
+  "إغلاق الكل": "Dismiss All",
+  "باركود عام للمنيو": "General Menu QR",
+  "مسح الطلبات المعلقة": "Clear Pending Orders",
+  "إضافة طاولة": "Add Table",
+  "تعديل الطاولات": "Edit Tables",
+
+  // === Training & Practical Simulation Exams ===
+  "التدريب والاختبارات": "Training & Exams",
+  "مركز التدريب والاختبارات": "Training & Exams Center",
+  "قسم الاختبارات": "Exams Section",
+  "الاختبارات التطبيقية": "Practical Simulation Exams",
+  "بدء اختبار جديد": "Start New Exam",
+  "نتائج الاختبارات": "Exam Results",
+  "سجل نتائج الاختبارات": "Exam Results Log",
+  "اختبار تطبيقي (محاكاة)": "Practical Simulation Exam",
+  "مستوى الصعوبة": "Difficulty Level",
+  "سهل": "Easy",
+  "مبتدئ": "Beginner",
+  "متوسط": "Intermediate",
+  "صعب": "Hard",
+  "متقدم": "Advanced",
+  "الوقت المتبقي": "Time Remaining",
+  "مدة الاختبار": "Exam Duration",
+  "بدء الاختبار": "Start Exam",
+  "إنهاء الاختبار وعرض النتيجة": "Finish Exam & View Result",
+  "نتيجة الاختبار": "Exam Result",
+  "ناجح": "Passed",
+  "راسب": "Failed",
+  "نسبة النجاح": "Pass Rate",
+  "التخصص": "Specialty",
+
+  // === Offline-First & Auto-Sync ===
+  "مزامنة...": "Syncing...",
+  "تثبيت التطبيق": "Install App",
+  "تثبيت": "Install",
+  "وضع العمل بدون إنترنت": "Offline Mode",
+  "متصل ومُزامَن": "Online & Synced",
+  "مزامنة فورية": "Instant Sync",
+  "مزامنة فورية مع قاعدة البيانات و Vercel": "Instant Sync with Supabase & Vercel",
+  "التنقل السريع بين الأقسام": "Quick Module Switcher",
 };
 
 const ARABIC_CHAR_REGEX = /[\u0600-\u06FF]/;
+
+function normalizeArabicKey(str: string): string {
+  return str
+    .trim()
+    .replace(/[\u064B-\u065F\u0670]/g, "") // strip diacritics
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/\s+/g, " ");
+}
+
+const NORMALIZED_AR_TO_EN: Record<string, string> = {};
+Object.entries(AR_TO_EN_DICTIONARY).forEach(([ar, en]) => {
+  const norm = normalizeArabicKey(ar);
+  if (norm && !NORMALIZED_AR_TO_EN[norm]) {
+    NORMALIZED_AR_TO_EN[norm] = en;
+  }
+});
 
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1946,6 +2085,13 @@ export class TranslationService {
 
       if (lang === "en") {
         this.applyFullTranslation();
+        // Re-sweep after React commits any async portals / tab updates
+        window.setTimeout(() => {
+          if (this.currentLang === "en") this.applyFullTranslation();
+        }, 60);
+        window.setTimeout(() => {
+          if (this.currentLang === "en") this.applyFullTranslation();
+        }, 280);
       } else {
         this.restoreFullArabic();
       }
@@ -1967,10 +2113,13 @@ export class TranslationService {
     if (!ARABIC_CHAR_REGEX.test(arabicText)) return arabicText;
 
     const trimmed = arabicText.trim();
-    if (AR_TO_EN_DICTIONARY[trimmed]) {
-      const leading = arabicText.slice(0, arabicText.indexOf(trimmed));
-      const trailing = arabicText.slice(arabicText.indexOf(trimmed) + trimmed.length);
-      return `${leading}${AR_TO_EN_DICTIONARY[trimmed]}${trailing}`;
+    const directHit =
+      AR_TO_EN_DICTIONARY[trimmed] || NORMALIZED_AR_TO_EN[normalizeArabicKey(trimmed)];
+    if (directHit) {
+      const idx = arabicText.indexOf(trimmed);
+      const leading = idx >= 0 ? arabicText.slice(0, idx) : "";
+      const trailing = idx >= 0 ? arabicText.slice(idx + trimmed.length) : "";
+      return `${leading}${directHit}${trailing}`;
     }
 
     let translated = arabicText;
@@ -2196,6 +2345,8 @@ export class TranslationService {
             });
           } else if (mutation.type === "characterData") {
             this.translateNode(mutation.target);
+          } else if (mutation.type === "attributes") {
+            this.translateNode(mutation.target);
           }
         });
       } finally {
@@ -2207,10 +2358,26 @@ export class TranslationService {
       childList: true,
       subtree: true,
       characterData: true,
+      attributes: true,
+      attributeFilter: ["placeholder", "title", "aria-label"],
     });
+
+    // Re-translate automatically after client-side route transitions
+    const scheduleRouteSweep = () => {
+      if (this.currentLang !== "en") return;
+      window.setTimeout(() => {
+        if (this.currentLang === "en") this.applyFullTranslation();
+      }, 80);
+      window.setTimeout(() => {
+        if (this.currentLang === "en") this.applyFullTranslation();
+      }, 320);
+    };
+    window.addEventListener("popstate", scheduleRouteSweep);
+    window.addEventListener("hashchange", scheduleRouteSweep);
 
     if (this.currentLang === "en") {
       this.applyFullTranslation();
+      scheduleRouteSweep();
     }
     this.isObserving = true;
   }

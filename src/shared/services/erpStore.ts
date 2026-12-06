@@ -57,6 +57,7 @@ import {
   sanitizeTierBaseRole,
 } from "./permissionTiers";
 import {
+  buildLinkedMahmoudEmployee,
   DEFAULT_ACCOUNTS,
   DEFAULT_BRANCHES,
   DEFAULT_COST_CENTERS,
@@ -79,7 +80,9 @@ import {
   ensureEmployeesWithUniqueCodes,
   formatMallShopSerial,
   generateNextUniqueEmployeeCode,
+  LEGACY_DEFAULT_EMPLOYEE_IDS,
   LEGACY_DEFAULT_USER_IDS,
+  MAHMOUD_HENDAM_EMPLOYEE_ID,
   normalizeMallShopRecord,
   ORACLE_MALL_COMPOUND_ACCOUNTS,
   OWNER_DEFAULT_ADMIN,
@@ -87,6 +90,10 @@ import {
   SEED_AH_JOURNAL_ENTRIES,
   USD_SEED_TRANSACTIONS,
 } from "./erpDefaults";
+
+export const PRODUCTION_GOLIVE_RESET_FLAG = "production_golive_reset_2026_12_06";
+export const PRODUCTION_GOLIVE_RESET_EPOCH = 1796572800000; // 2026-12-06T16:00:00.000Z
+
 export class ERPStore {
   state;
   listeners = [];
@@ -150,6 +157,9 @@ export class ERPStore {
       this.saveState();
       this.saveToIDB(this.state);
     }
+    if (!this.state.production_golive_reset_2026_12_06) {
+      this.applyProductionGoLiveReset({ save: true });
+    }
     const isInternalSyncShift = (s: any): boolean => {
       if (!s || typeof s !== "object") return false;
       const id = String(s.id || "").trim();
@@ -211,9 +221,14 @@ export class ERPStore {
 
     if (typeof window !== "undefined") {
       window.addEventListener("storage", (e) => {
-        if (e.key === "restocash_erp_state" && e.newValue) {
+        if ((e.key === "erp_store_state" || e.key === "restocash_erp_state") && e.newValue) {
           try {
             const newState = JSON.parse(e.newValue);
+            const currentResetEpoch = Number(this.state.productionResetEpoch || 0);
+            const incomingResetEpoch = Number(newState.productionResetEpoch || 0);
+            if (currentResetEpoch > incomingResetEpoch) {
+              return;
+            }
             const originalUsers = Array.isArray(newState.users) ? newState.users : [];
             const cleanedUsers = ensureCurrentManagedUsers(originalUsers);
             const normalizedCurrentUser = String(newState.currentUser || "")
@@ -291,6 +306,17 @@ export class ERPStore {
           getReq.onsuccess = () => {
             if (getReq.result) {
               const idbState = getReq.result;
+              const currentResetEpoch = Number(
+                this.state.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH,
+              );
+              const idbResetEpoch = Number(idbState.productionResetEpoch || 0);
+              if (
+                !idbState.production_golive_reset_2026_12_06 ||
+                idbResetEpoch < currentResetEpoch
+              ) {
+                this.saveToIDB(this.state);
+                return;
+              }
               if (!idbState.financial_transactions_zero_reset_2026_10_26) {
                 idbState.journalEntries = [];
                 idbState.deletedJournalEntries = [];
@@ -615,12 +641,12 @@ export class ERPStore {
             type: "cash",
             currency: "MULTI",
             linked_to_restaurant: true,
-            balance: 15e3,
+            balance: 0,
             is_open: true,
             account_code: "13010130",
-            opening_balance: 15e3,
-            available_balance: 15e3,
-            responsible_employee: "أحمد علي",
+            opening_balance: 0,
+            available_balance: 0,
+            responsible_employee: "محمود هندام",
             status: "active",
             deleted: false,
             containers: defaultSalesContainers,
@@ -688,7 +714,9 @@ export class ERPStore {
             }
           }
         });
-        const isFreshFinancialStart = parsed.financial_transactions_zero_reset_2026_10_26 === true;
+        const isGoLiveClean = parsed.production_golive_reset_2026_12_06 === true;
+        const isFreshFinancialStart =
+          parsed.financial_transactions_zero_reset_2026_10_26 === true && isGoLiveClean;
         if (!isFreshFinancialStart) {
           loadedTreasuries.forEach((t) => {
             t.balance = 0;
@@ -706,15 +734,39 @@ export class ERPStore {
             (a as any).initial_balance = 0;
             (a as any).current_balance = 0;
           });
+          loadedSuppliers.forEach((s) => {
+            s.balance = 0;
+            s.opening_balance = 0;
+          });
           if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
             try {
               localStorage.removeItem("pos_local_orders");
               localStorage.removeItem("pos_held_orders");
               localStorage.removeItem("pending_cashier_order");
               localStorage.removeItem("pos_cart_items");
+              localStorage.removeItem("restocash_table_orders_v1");
+              localStorage.removeItem("restocash_table_payment_notifications_v1");
+              localStorage.removeItem("restocash_shift_audit_logs_v1");
+              localStorage.removeItem("customer_self_orders_history_v1");
+              localStorage.setItem("restocash_orders_cleared_before_ts_v1", String(Date.now()));
             } catch {}
           }
         }
+        const previousEmployeeIds = Array.isArray(parsed.employees)
+          ? parsed.employees
+              .map((e: any) => String(e?.id || "").trim())
+              .filter((id: string) => id && id !== MAHMOUD_HENDAM_EMPLOYEE_ID)
+          : [];
+        const resolvedDeletedEmployeeIds = Array.from(
+          new Set([
+            ...LEGACY_DEFAULT_EMPLOYEE_IDS,
+            ...(Array.isArray(parsed.deletedEmployeeIds) ? parsed.deletedEmployeeIds : []),
+            ...(!isGoLiveClean ? previousEmployeeIds : []),
+          ]),
+        );
+        const resolvedEmployees = isGoLiveClean
+          ? ensureEmployeesWithUniqueCodes(parsed.employees || DEFAULT_EMPLOYEES)
+          : [buildLinkedMahmoudEmployee(parsed.users)];
         const loadedJournalEntries = isFreshFinancialStart && Array.isArray(parsed.journalEntries)
           ? parsed.journalEntries
           : [];
@@ -752,7 +804,7 @@ export class ERPStore {
             : [],
           accounts: loadedAccounts,
           journalEntries: loadedJournalEntries,
-          auditLogs: parsed.auditLogs || [],
+          auditLogs: isFreshFinancialStart ? parsed.auditLogs || [] : [],
           inventoryExpiry:
             parsed.inventoryExpiry && parsed.inventoryExpiry.length > 0
               ? parsed.inventoryExpiry
@@ -778,21 +830,21 @@ export class ERPStore {
             ? parsed.deletedPermissionTierIds
             : [],
           currentUser: parsed.currentUser || "",
-          users: ensureCurrentManagedUsers(
-            parsed.users,
-            ensureEmployeesWithUniqueCodes(parsed.employees || DEFAULT_EMPLOYEES),
-          ),
+          users: ensureCurrentManagedUsers(parsed.users, resolvedEmployees),
           fiscalYearStatus: parsed.fiscalYearStatus || "open",
           inventorySettings: parsed.inventorySettings || {
             allowNegativeStock: true,
             defaultUnit: "كيلو",
           },
-          totalDisposedExpiryValue: Number(parsed.totalDisposedExpiryValue || 0),
+          totalDisposedExpiryValue: isFreshFinancialStart
+            ? Number(parsed.totalDisposedExpiryValue || 0)
+            : 0,
           hard_reset_2026_08_18_final: true,
           mock_data_cleared_v6: true,
           wipe_journal_entries_2026_08_18_v3: true,
-          employees: ensureEmployeesWithUniqueCodes(parsed.employees || DEFAULT_EMPLOYEES),
-          attendance: parsed.attendance || [],
+          employees: resolvedEmployees,
+          deletedEmployeeIds: resolvedDeletedEmployeeIds,
+          attendance: isFreshFinancialStart ? parsed.attendance || [] : [],
           loans: isFreshFinancialStart ? parsed.loans || [] : [],
           payrolls: isFreshFinancialStart ? parsed.payrolls || [] : [],
           mallShops:
@@ -876,6 +928,10 @@ export class ERPStore {
           orders: isFreshFinancialStart ? parsed.orders || [] : [],
           sales_invoices: isFreshFinancialStart ? parsed.sales_invoices || [] : [],
           financial_transactions_zero_reset_2026_10_26: true,
+          production_golive_reset_2026_12_06: true,
+          productionResetEpoch: isGoLiveClean
+            ? Math.max(Number(parsed.productionResetEpoch || 0), PRODUCTION_GOLIVE_RESET_EPOCH)
+            : Math.max(Date.now(), PRODUCTION_GOLIVE_RESET_EPOCH),
         };
       } catch (e) {
         console.error("Error parsing ERP state:", e);
@@ -888,6 +944,7 @@ export class ERPStore {
     this.state.journalEntries = [];
     (this.state as any).deletedJournalEntries = [];
     this.state.vouchers = [];
+    this.state.employeeCustodies = [];
 
     // 2. Treasuries & Cash
     this.state.treasuryTransactions = [];
@@ -995,8 +1052,153 @@ export class ERPStore {
     this.notify();
   }
 
-  deleteAllSystemData() {
+  applyProductionGoLiveReset(options?: {
+    save?: boolean;
+    linkedUser?: Partial<SystemUser> | null;
+    resetEpoch?: number;
+  }) {
+    const save = options?.save !== false;
+
+    // 1. Wipe all financial transactions, open shifts, orders, vouchers, journals, and balances
     this.wipeAllFinancialTransactionsToZero(false);
+
+    // 2. Wipe HR operational history & audit logs
+    this.state.attendance = [];
+    this.state.auditLogs = [];
+    this.state.totalDisposedExpiryValue = 0;
+
+    // 3. Zero supplier balances while keeping supplier definitions intact
+    if (Array.isArray(this.state.suppliers)) {
+      this.state.suppliers.forEach((s) => {
+        s.balance = 0;
+        s.opening_balance = 0;
+      });
+    }
+
+    // 4. Delete all current employees and keep ONLY Mahmoud Hendam (25,000 EGP) linked to current user
+    const oldEmployeeIds = Array.isArray(this.state.employees)
+      ? this.state.employees
+          .map((e: any) => String(e?.id || "").trim())
+          .filter((id: string) => id && id !== MAHMOUD_HENDAM_EMPLOYEE_ID)
+      : [];
+    const existingDeleted = Array.isArray((this.state as any).deletedEmployeeIds)
+      ? (this.state as any).deletedEmployeeIds
+      : [];
+    (this.state as any).deletedEmployeeIds = Array.from(
+      new Set([...LEGACY_DEFAULT_EMPLOYEE_IDS, ...existingDeleted, ...oldEmployeeIds]),
+    );
+
+    const linkedMahmoud = buildLinkedMahmoudEmployee(
+      this.state.users,
+      options?.linkedUser || null,
+      null,
+    );
+    this.state.employees = [linkedMahmoud];
+
+    // Ensure linked user shares the exact same employee_code
+    if (Array.isArray(this.state.users) && this.state.users.length > 0) {
+      this.state.users = this.state.users.map((u: any) => {
+        const matchesUser =
+          (linkedMahmoud.linked_user_id && String(u.id) === linkedMahmoud.linked_user_id) ||
+          (linkedMahmoud.linked_username &&
+            String(u.username || "").trim().toLowerCase() ===
+              linkedMahmoud.linked_username.toLowerCase()) ||
+          (linkedMahmoud.email &&
+            String(u.email || "").trim().toLowerCase() === linkedMahmoud.email.toLowerCase()) ||
+          this.state.users.length === 1;
+        if (!matchesUser) return u;
+        return {
+          ...u,
+          employee_code: linkedMahmoud.employee_code,
+        };
+      });
+    }
+
+    // 5. Clear browser order / shift caches completely
+    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+      try {
+        localStorage.removeItem("pos_local_orders");
+        localStorage.removeItem("pos_held_orders");
+        localStorage.removeItem("pending_cashier_order");
+        localStorage.removeItem("pos_cart_items");
+        localStorage.removeItem("restocash_table_orders_v1");
+        localStorage.removeItem("restocash_table_payment_notifications_v1");
+        localStorage.removeItem("restocash_shift_audit_logs_v1");
+        localStorage.removeItem("customer_self_orders_history_v1");
+        localStorage.setItem("restocash_orders_cleared_before_ts_v1", String(Date.now()));
+      } catch {}
+    }
+
+    // 6. Stamp canonical Go-Live reset epoch so sync never resurrects pre-reset records
+    const nextEpoch = Math.max(
+      Number(options?.resetEpoch || 0),
+      Date.now(),
+      PRODUCTION_GOLIVE_RESET_EPOCH,
+    );
+    this.state.production_golive_reset_2026_12_06 = true;
+    this.state.productionResetEpoch = nextEpoch;
+    this.recalculateAccountBalances();
+
+    if (save) {
+      this.saveState();
+      this.saveToIDB(this.state);
+      this.notify();
+    }
+
+    return {
+      employee: linkedMahmoud,
+      productionResetEpoch: nextEpoch,
+    };
+  }
+
+  linkPrimaryEmployeeToUser(user: Partial<SystemUser> | null | undefined, save: boolean = true) {
+    if (!user) return null;
+    const employees = Array.isArray(this.state.employees) ? [...this.state.employees] : [];
+    const idx = employees.findIndex(
+      (e: any) =>
+        e?.id === MAHMOUD_HENDAM_EMPLOYEE_ID ||
+        String(e?.name || "").trim() === "محمود هندام",
+    );
+    const existing = idx >= 0 ? employees[idx] : null;
+    const linked = buildLinkedMahmoudEmployee(this.state.users, user, existing);
+
+    if (idx >= 0) {
+      employees[idx] = linked;
+    } else if (employees.length === 0) {
+      employees.push(linked);
+    } else {
+      return existing;
+    }
+
+    this.state.employees = employees;
+
+    // Keep matching user's employee_code aligned
+    if (Array.isArray(this.state.users)) {
+      this.state.users = this.state.users.map((u: any) => {
+        const sameId = user.id && String(u.id) === String(user.id);
+        const sameUsername =
+          user.username &&
+          String(u.username || "").trim().toLowerCase() ===
+            String(user.username).trim().toLowerCase();
+        const sameEmail =
+          user.email &&
+          String(u.email || "").trim().toLowerCase() === String(user.email).trim().toLowerCase();
+        if (!sameId && !sameUsername && !sameEmail) return u;
+        return {
+          ...u,
+          employee_code: linked.employee_code,
+        };
+      });
+    }
+
+    if (save) {
+      this.saveState();
+    }
+    return linked;
+  }
+
+  deleteAllSystemData() {
+    this.applyProductionGoLiveReset({ save: false });
     this.state.auditLogs = [];
     this.saveState();
     this.saveToIDB(this.state);
@@ -1009,6 +1211,7 @@ export class ERPStore {
     }
   }
   getDefaultState() {
+    const defaultMahmoud = buildLinkedMahmoudEmployee([ROOT_DEFAULT_ADMIN]);
     return {
       branches: DEFAULT_BRANCHES,
       currentBranchId: "branch-1",
@@ -1017,6 +1220,7 @@ export class ERPStore {
       purchaseOrders: [],
       treasuryTransactions: [],
       vouchers: [],
+      employeeCustodies: [],
       accounts: DEFAULT_ACCOUNTS,
       journalEntries: [],
       auditLogs: [],
@@ -1038,7 +1242,8 @@ export class ERPStore {
         defaultUnit: "كيلو",
       },
       totalDisposedExpiryValue: 0,
-      employees: DEFAULT_EMPLOYEES,
+      employees: [defaultMahmoud],
+      deletedEmployeeIds: [...LEGACY_DEFAULT_EMPLOYEE_IDS],
       attendance: [],
       loans: [],
       payrolls: [],
@@ -1058,7 +1263,11 @@ export class ERPStore {
       restaurantShifts: [],
       restaurantActiveShift: null,
       restaurantRefundRecords: [],
+      orders: [],
+      sales_invoices: [],
       financial_transactions_zero_reset_2026_10_26: true,
+      production_golive_reset_2026_12_06: true,
+      productionResetEpoch: PRODUCTION_GOLIVE_RESET_EPOCH,
     };
   }
   saveState() {
@@ -3508,6 +3717,9 @@ export class ERPStore {
     );
     if (directMatch) return directMatch;
 
+    // Never resolve dedicated employee custody asset accounts to cash treasuries
+    if (code === "15010900") return void 0;
+
     const curr = (currency || "").toUpperCase();
     const note = (movementNote || "").toLowerCase();
 
@@ -5651,6 +5863,8 @@ export class ERPStore {
       "مبيعات فرعية وتدوير مخلفات": "43020200",
       "إيرادات تدوير ومبيعات فرعية": "43020200",
       "تسوية عهد وأمانات": "41010110",
+      "صرف عهدة موظف": "15010900",
+      "صرف عهدة": "15010900",
       "إيرادات استثمارية وتمويلية": "41010100",
     };
     return map[category] || (type === "payment" ? "31010110" : "41020100");
@@ -5740,6 +5954,8 @@ export class ERPStore {
         total?: number;
       }>;
       reference_number?: string;
+      is_custody?: boolean;
+      custody_id?: string;
     },
   ) {
     const treasury = this.state.treasuries.find((t) => t.id === treasuryId);
@@ -5877,6 +6093,8 @@ export class ERPStore {
       ...(resolvedCustomerName ? { customer_name: resolvedCustomerName } : {}),
       ...(resolvedCustomerAccCode ? { customer_account_code: resolvedCustomerAccCode } : {}),
       ...(normalizedPurchaseItems.length > 0 ? { purchase_items: normalizedPurchaseItems } : {}),
+      ...(options?.is_custody ? { is_custody: true } : {}),
+      ...(options?.custody_id ? { custody_id: options.custody_id } : {}),
       audit_history: [
         {
           id: "aud-" + Date.now(),
@@ -11257,6 +11475,477 @@ export class ERPStore {
 
     this.notify();
     return { voided: true, order_number: orderNum, shift_id: targetShift.id };
+  }
+
+  // ===========================================================================
+  // Employee Custody (صرف وتسوية عهد الموظفين)
+  // ===========================================================================
+
+  ensureEmployeeCustodyAccounts() {
+    if (!Array.isArray(this.state.accounts)) {
+      this.state.accounts = [...DEFAULT_ACCOUNTS];
+    }
+    const custodyCode = "15010900";
+    const expenseCode = "31010165";
+    let added = false;
+
+    if (!this.state.accounts.some((a) => a.code === custodyCode)) {
+      this.state.accounts.push({
+        code: custodyCode,
+        name_ar: "عهد الموظفين النقدية",
+        name_en: "Employee Cash Custodies",
+        type: "asset",
+        balance: 0,
+        parent_code: "15010",
+        level: 4,
+        status: "active",
+        initial_balance: 0,
+      });
+      added = true;
+    }
+
+    if (!this.state.accounts.some((a) => a.code === expenseCode)) {
+      this.state.accounts.push({
+        code: expenseCode,
+        name_ar: "مصروفات ومشتريات العهد",
+        name_en: "Custody Purchases & Expenses",
+        type: "expense",
+        balance: 0,
+        parent_code: "31010",
+        level: 4,
+        status: "active",
+        initial_balance: 0,
+      });
+      added = true;
+    }
+
+    if (added) {
+      this.saveState();
+    }
+    return { custodyCode, expenseCode };
+  }
+
+  getEmployeeCustodies() {
+    if (!Array.isArray(this.state.employeeCustodies)) {
+      this.state.employeeCustodies = [];
+    }
+    return [...this.state.employeeCustodies].sort((a, b) =>
+      String(b.created_at || "").localeCompare(String(a.created_at || "")),
+    );
+  }
+
+  createEmployeeCustody(payload: {
+    voucher_id?: string;
+    voucher_reference?: string;
+    employee_id: string;
+    employee_name: string;
+    employee_phone?: string;
+    treasury_id: string;
+    treasury_name?: string;
+    amount: number;
+    currency: string;
+    purpose: string;
+    cost_center?: string;
+    department?: "mall" | "park" | "restaurant" | "admin";
+    custody_account_code?: string;
+    notes?: string;
+    attachments?: Array<{
+      id?: string;
+      name: string;
+      mime_type: string;
+      data_url: string;
+      size?: number;
+      uploaded_at?: string;
+    }>;
+  }) {
+    if (!payload.employee_id || !String(payload.employee_name || "").trim()) {
+      throw new Error("يجب اختيار الموظف مستلم العهدة أولاً.");
+    }
+    const amt = Number(payload.amount || 0);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      throw new Error("مبلغ العهدة يجب أن يكون أكبر من الصفر.");
+    }
+    const { custodyCode, expenseCode } = this.ensureEmployeeCustodyAccounts();
+    if (!Array.isArray(this.state.employeeCustodies)) {
+      this.state.employeeCustodies = [];
+    }
+
+    const treasury = this.state.treasuries.find((t) => t.id === payload.treasury_id);
+    const chosenCurrency = String(payload.currency || treasury?.currency || "EGP").toUpperCase();
+    const nowIso = new Date().toISOString();
+    const seq = this.state.employeeCustodies.length + 1;
+    const custodyNumber = `CST-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
+
+    const normalizedAttachments = Array.isArray(payload.attachments)
+      ? payload.attachments
+          .filter((a) => a && a.data_url)
+          .map((a, idx) => ({
+            id: a.id || `catt-${Date.now()}-${idx}`,
+            name: a.name || `مرفق-${idx + 1}`,
+            mime_type: a.mime_type || "application/octet-stream",
+            data_url: a.data_url,
+            size: a.size,
+            uploaded_at: a.uploaded_at || nowIso,
+          }))
+      : [];
+
+    const record: any = {
+      id: `cst-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      custody_number: custodyNumber,
+      voucher_id: payload.voucher_id,
+      voucher_reference: payload.voucher_reference,
+      employee_id: String(payload.employee_id),
+      employee_name: String(payload.employee_name).trim(),
+      employee_phone: payload.employee_phone,
+      treasury_id: payload.treasury_id,
+      treasury_name: payload.treasury_name || treasury?.name_ar || "الخزينة الرئيسية",
+      amount: Number(amt.toFixed(2)),
+      currency: chosenCurrency,
+      purpose: String(payload.purpose || "صرف عهدة مشتريات وتشغيل").trim(),
+      cost_center: payload.cost_center || "الإدارة (Administration)",
+      department: payload.department || "admin",
+      custody_account_code: payload.custody_account_code || custodyCode,
+      expense_account_code: expenseCode,
+      status: "open",
+      purchase_lines: [],
+      attachments: normalizedAttachments,
+      total_purchases: 0,
+      difference_amount: Number(amt.toFixed(2)),
+      notes: payload.notes,
+      created_at: nowIso,
+      created_by: this.state.currentUser || "admin",
+      updated_at: nowIso,
+      updated_by: this.state.currentUser || "admin",
+    };
+
+    this.state.employeeCustodies.unshift(record);
+
+    if (payload.voucher_id && Array.isArray(this.state.vouchers)) {
+      const linkedVoucher = this.state.vouchers.find((v) => v.id === payload.voucher_id);
+      if (linkedVoucher) {
+        linkedVoucher.is_custody = true;
+        linkedVoucher.custody_id = record.id;
+      }
+    }
+
+    this.logAction(
+      this.state.currentUser || "admin",
+      "صرف عهدة موظف",
+      `تم تسجيل عهدة رقم ${custodyNumber} للموظف ${record.employee_name} بمبلغ ${record.amount.toLocaleString("en-US")} ${record.currency} من ${record.treasury_name}`,
+      "CREATE",
+      null,
+      record,
+    );
+
+    this.saveState();
+    this.notify();
+    return record;
+  }
+
+  updateEmployeeCustody(
+    custodyId: string,
+    patch: {
+      purpose?: string;
+      notes?: string;
+      cost_center?: string;
+      expense_account_code?: string;
+      purchase_lines?: Array<{
+        id?: string;
+        line_number?: number;
+        description: string;
+        quantity: number;
+        unit_price: number;
+        total?: number;
+        receipt_number?: string;
+        purchase_date?: string;
+        notes?: string;
+      }>;
+      attachments?: Array<{
+        id?: string;
+        name: string;
+        mime_type: string;
+        data_url: string;
+        size?: number;
+        uploaded_at?: string;
+      }>;
+    },
+  ) {
+    if (!Array.isArray(this.state.employeeCustodies)) {
+      throw new Error("لا توجد عهد مسجلة.");
+    }
+    const idx = this.state.employeeCustodies.findIndex((c) => c.id === custodyId);
+    if (idx === -1) {
+      throw new Error("تعذر العثور على العهدة المطلوبة.");
+    }
+    const current = this.state.employeeCustodies[idx];
+    if (current.status === "settled") {
+      throw new Error("لا يمكن تعديل عهدة تمت تسويتها وإغلاقها نهائياً.");
+    }
+
+    const nowIso = new Date().toISOString();
+
+    const nextPurchaseLines =
+      patch.purchase_lines !== undefined
+        ? patch.purchase_lines
+            .filter((line) => line && (String(line.description || "").trim() || Number(line.unit_price || 0) > 0))
+            .map((line, i) => {
+              const qty = Math.max(0, Number(line.quantity || 0));
+              const unitPrice = Math.max(0, Number(line.unit_price || 0));
+              const computedTotal = Number((qty * unitPrice).toFixed(2));
+              return {
+                id: line.id || `cpl-${Date.now()}-${i}`,
+                line_number: i + 1,
+                description: String(line.description || `بند مشتريات #${i + 1}`).trim(),
+                quantity: qty,
+                unit_price: unitPrice,
+                total: computedTotal,
+                receipt_number: line.receipt_number ? String(line.receipt_number).trim() : undefined,
+                purchase_date: line.purchase_date || nowIso.slice(0, 10),
+                notes: line.notes ? String(line.notes).trim() : undefined,
+              };
+            })
+        : current.purchase_lines || [];
+
+    const nextAttachments =
+      patch.attachments !== undefined
+        ? patch.attachments
+            .filter((a) => a && a.data_url)
+            .map((a, i) => ({
+              id: a.id || `catt-${Date.now()}-${i}`,
+              name: a.name || `مستند-${i + 1}`,
+              mime_type: a.mime_type || "application/octet-stream",
+              data_url: a.data_url,
+              size: a.size,
+              uploaded_at: a.uploaded_at || nowIso,
+            }))
+        : current.attachments || [];
+
+    const totalPurchases = Number(
+      nextPurchaseLines.reduce((sum, l) => sum + Number(l.total || 0), 0).toFixed(2),
+    );
+    const differenceAmount = Number((Number(current.amount || 0) - totalPurchases).toFixed(2));
+
+    const updated = {
+      ...current,
+      ...(patch.purpose !== undefined ? { purpose: String(patch.purpose).trim() || current.purpose } : {}),
+      ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+      ...(patch.cost_center !== undefined ? { cost_center: patch.cost_center } : {}),
+      ...(patch.expense_account_code !== undefined
+        ? { expense_account_code: patch.expense_account_code }
+        : {}),
+      purchase_lines: nextPurchaseLines,
+      attachments: nextAttachments,
+      total_purchases: totalPurchases,
+      difference_amount: differenceAmount,
+      updated_at: nowIso,
+      updated_by: this.state.currentUser || "admin",
+    };
+
+    this.state.employeeCustodies[idx] = updated;
+
+    this.logAction(
+      this.state.currentUser || "admin",
+      "تحديث مشتريات ومستندات العهدة",
+      `تم تحديث العهدة رقم ${updated.custody_number} للموظف ${updated.employee_name} (${nextPurchaseLines.length} بنود مشتريات بإجمالي ${totalPurchases.toLocaleString("en-US")} ${updated.currency}، ${nextAttachments.length} مرفقات)`,
+      "UPDATE",
+      current,
+      updated,
+    );
+
+    this.saveState();
+    this.notify();
+    return updated;
+  }
+
+  settleEmployeeCustody(
+    custodyId: string,
+    options?: {
+      settlement_treasury_id?: string;
+      settlement_notes?: string;
+      expense_account_code?: string;
+      settlement_date?: string;
+    },
+  ) {
+    if (!Array.isArray(this.state.employeeCustodies)) {
+      throw new Error("لا توجد عهد مسجلة.");
+    }
+    const idx = this.state.employeeCustodies.findIndex((c) => c.id === custodyId);
+    if (idx === -1) {
+      throw new Error("تعذر العثور على العهدة المطلوبة.");
+    }
+    const current = this.state.employeeCustodies[idx];
+    if (current.status === "settled") {
+      throw new Error("تمت تسوية هذه العهدة مسبقاً.");
+    }
+
+    const { custodyCode, expenseCode } = this.ensureEmployeeCustodyAccounts();
+    const finalCustodyAcc = current.custody_account_code || custodyCode;
+    const finalExpenseAcc = options?.expense_account_code || current.expense_account_code || expenseCode;
+    const currency = String(current.currency || "EGP").toUpperCase();
+    const rate = this.getExchangeRate(currency);
+
+    const lines = Array.isArray(current.purchase_lines) ? current.purchase_lines : [];
+    const totalPurchases = Number(
+      lines.reduce((sum, l) => sum + Number(l.total || 0), 0).toFixed(2),
+    );
+    const custodyAmount = Number(Number(current.amount || 0).toFixed(2));
+    const difference = Number((custodyAmount - totalPurchases).toFixed(2));
+
+    const settlementAction: "return_to_treasury" | "pay_employee" | "exact_match" =
+      difference > 0.005
+        ? "return_to_treasury"
+        : difference < -0.005
+          ? "pay_employee"
+          : "exact_match";
+
+    const settlementTreasury =
+      this.state.treasuries.find((t) => !t.deleted && t.id === options?.settlement_treasury_id) ||
+      this.state.treasuries.find((t) => !t.deleted && t.id === current.treasury_id) ||
+      this.state.treasuries.find((t) => !t.deleted && t.currency?.toUpperCase() === currency) ||
+      this.state.treasuries.find((t) => !t.deleted);
+
+    const treasuryAccCode =
+      settlementTreasury?.account_code ||
+      (settlementTreasury?.type === "bank"
+        ? "13040100"
+        : currency === "USD"
+          ? "13010100"
+          : "13010130");
+
+    const absDiff = Number(Math.abs(difference).toFixed(2));
+    const nowIso = new Date().toISOString();
+    const settlementDate = options?.settlement_date || nowIso.slice(0, 10);
+
+    // 1. Move cash difference into/out of treasury automatically
+    if (settlementTreasury && absDiff > 0.005) {
+      if (settlementAction === "return_to_treasury") {
+        this.addTreasuryTransaction(
+          settlementTreasury.id,
+          "deposit",
+          absDiff,
+          currency,
+          `رد متبقي تسوية عهدة #${current.custody_number} - الموظف: ${current.employee_name}`,
+          current.id,
+          settlementTreasury.type || "cash",
+          undefined,
+          true,
+        );
+      } else if (settlementAction === "pay_employee") {
+        this.addTreasuryTransaction(
+          settlementTreasury.id,
+          "withdrawal",
+          absDiff,
+          currency,
+          `صرف فرق تسوية عهدة #${current.custody_number} للموظف: ${current.employee_name}`,
+          current.id,
+          settlementTreasury.type || "cash",
+          undefined,
+          true,
+        );
+      }
+    }
+
+    // 2. Post balanced Double-Entry Accounting Journal automatically in the background
+    const jeLines: Array<{
+      account_code: string;
+      debit: number;
+      credit: number;
+      currency: string;
+      rate: number;
+      cost_center?: string;
+      description: string;
+    }> = [];
+
+    if (totalPurchases > 0.005) {
+      jeLines.push({
+        account_code: finalExpenseAcc,
+        debit: totalPurchases,
+        credit: 0,
+        currency,
+        rate,
+        cost_center: current.cost_center || "الإدارة (Administration)",
+        description: `إثبات مشتريات ومصروفات العهدة #${current.custody_number} (${lines.length} بنود) - ${current.employee_name}`,
+      });
+    }
+
+    if (settlementAction === "return_to_treasury" && absDiff > 0.005) {
+      jeLines.push({
+        account_code: treasuryAccCode,
+        debit: absDiff,
+        credit: 0,
+        currency,
+        rate,
+        description: `رد الفائض النقدي من العهدة #${current.custody_number} إلى ${settlementTreasury?.name_ar || "الخزينة"}`,
+      });
+    }
+
+    jeLines.push({
+      account_code: finalCustodyAcc,
+      debit: 0,
+      credit: custodyAmount,
+      currency,
+      rate,
+      cost_center: current.cost_center || "الإدارة (Administration)",
+      description: `إقفال وتسوية عهدة الموظف ${current.employee_name} #${current.custody_number}`,
+    });
+
+    if (settlementAction === "pay_employee" && absDiff > 0.005) {
+      jeLines.push({
+        account_code: treasuryAccCode,
+        debit: 0,
+        credit: absDiff,
+        currency,
+        rate,
+        description: `صرف فرق العهدة #${current.custody_number} للموظف ${current.employee_name} من ${settlementTreasury?.name_ar || "الخزينة"}`,
+      });
+    }
+
+    const journalEntry = this.addJournalEntry(
+      `تسوية وإقفال عهدة موظف #${current.custody_number} - ${current.employee_name} (المنصرف: ${custodyAmount} | المشتريات: ${totalPurchases} | ${
+        settlementAction === "return_to_treasury"
+          ? `رد للخزينة: ${absDiff}`
+          : settlementAction === "pay_employee"
+            ? `صرف للموظف: ${absDiff}`
+            : "متطابق"
+      } ${currency})`,
+      jeLines,
+      `CST-SET-${current.custody_number.replace(/[^A-Z0-9-]/gi, "")}`,
+      currency,
+      settlementDate,
+    );
+
+    const settledRecord = {
+      ...current,
+      expense_account_code: finalExpenseAcc,
+      total_purchases: totalPurchases,
+      difference_amount: difference,
+      settlement_action: settlementAction,
+      settlement_treasury_id: settlementTreasury?.id || current.treasury_id,
+      settlement_treasury_name: settlementTreasury?.name_ar || current.treasury_name,
+      settlement_notes: options?.settlement_notes || current.settlement_notes,
+      settlement_journal_id: journalEntry?.id,
+      settlement_journal_reference: journalEntry?.reference,
+      status: "settled" as const,
+      settled_at: nowIso,
+      settled_by: this.state.currentUser || "admin",
+      updated_at: nowIso,
+      updated_by: this.state.currentUser || "admin",
+    };
+
+    this.state.employeeCustodies[idx] = settledRecord;
+
+    this.logAction(
+      this.state.currentUser || "admin",
+      "تسوية عهدة موظف",
+      `تمت تسوية العهدة رقم ${settledRecord.custody_number} للموظف ${settledRecord.employee_name} (المبلغ: ${custodyAmount} | المشتريات: ${totalPurchases} ${currency} | القيد: ${journalEntry?.reference || "-"})`,
+      "UPDATE",
+      current,
+      settledRecord,
+    );
+
+    this.saveState();
+    this.notify();
+    return settledRecord;
   }
 }
 export const erpStore = new ERPStore();

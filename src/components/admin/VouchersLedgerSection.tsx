@@ -312,6 +312,7 @@ export function VouchersLedgerSection({
   const [newCustomerPhone, setNewCustomerPhone] = useState("");
 
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("");
+  const [isCustodyDisbursement, setIsCustodyDisbursement] = useState<boolean>(false);
 
   // Counterparty Account Statement Modal State (Supplier or Customer)
   const [statementTarget, setStatementTarget] = useState<{
@@ -538,6 +539,7 @@ export function VouchersLedgerSection({
     setSelectedCustomerId("");
     setIsAddingCustomer(false);
     setSelectedEmployeeId("");
+    setIsCustodyDisbursement(false);
     setPurchaseItems([]);
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
@@ -1433,8 +1435,31 @@ export function VouchersLedgerSection({
             paid_amount: paidAmt,
             remaining_credit: remCreditAmt,
             purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
+            is_custody:
+              formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
           },
         );
+
+        let createdCustody: any = null;
+        if (formType === "payment" && isCustodyDisbursement && selectedEmployeeId && employeeObj) {
+          const treasuryObj = treasuries.find((t) => t.id === formTreasuryId);
+          createdCustody = erpStore.createEmployeeCustody({
+            voucher_id: created.id,
+            voucher_reference: created.reference_number,
+            employee_id: employeeObj.id,
+            employee_name: employeeObj.name,
+            employee_phone: effectivePhone || employeeObj.phone,
+            treasury_id: formTreasuryId,
+            treasury_name: treasuryObj?.name_ar,
+            amount: paidAmt,
+            currency: formCurrency,
+            purpose: autoDescription || `صرف عهدة موظف - ${employeeObj.name}`,
+            cost_center: presetCostCenter,
+            department: formDepartment,
+            custody_account_code: formAccountCode || "15010900",
+            notes: formNotes.trim() || undefined,
+          });
+        }
 
         if (activeDraftId) {
           saveVoucherDraftsList(voucherDrafts.filter((d) => d.id !== activeDraftId));
@@ -1442,10 +1467,13 @@ export function VouchersLedgerSection({
         }
 
         toast.success(
-          `تم حفظ وترحيل ${formType === "receipt" ? "سند القبض" : "سند الصرف"} #${created.reference_number} بنجاح`,
+          createdCustody
+            ? `تم صرف العهدة #${createdCustody.custody_number} للموظف ${employeeObj?.name} وترحيل سند الصرف #${created.reference_number} بنجاح`
+            : `تم حفظ وترحيل ${formType === "receipt" ? "سند القبض" : "سند الصرف"} #${created.reference_number} بنجاح`,
         );
         triggerVoucherWhatsApp(created);
         setConfirmAction(null);
+        setIsCustodyDisbursement(false);
         loadData();
         if (shouldPrintAfterSave) {
           setPrintedVoucherAfterPost(created);
@@ -2128,6 +2156,63 @@ export function VouchersLedgerSection({
                       </div>
                     </div>
                   </div>
+
+                  {/* Separate Employee Custody (صرف عهدة) option for Payment Vouchers */}
+                  {formType === "payment" && !editingVoucher && (
+                    <div
+                      className={`rounded-xl border px-3.5 py-2.5 transition-all ${
+                        isCustodyDisbursement && selectedEmployeeId
+                          ? "border-amber-500/60 bg-amber-500/10"
+                          : selectedEmployeeId
+                            ? "border-border bg-muted/30 hover:border-amber-500/40"
+                            : "border-dashed border-border/80 bg-muted/20 opacity-80"
+                      }`}
+                    >
+                      <label
+                        className={`flex items-center justify-between gap-3 ${
+                          selectedEmployeeId ? "cursor-pointer" : "cursor-not-allowed"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            disabled={!selectedEmployeeId}
+                            checked={Boolean(isCustodyDisbursement && selectedEmployeeId)}
+                            onChange={(e) => {
+                              if (!selectedEmployeeId) {
+                                toast.error("يجب اختيار الموظف مستلم العهدة أولاً قبل التحديد");
+                                return;
+                              }
+                              const checked = e.target.checked;
+                              setIsCustodyDisbursement(checked);
+                              if (checked) {
+                                const { custodyCode } = erpStore.ensureEmployeeCustodyAccounts();
+                                setFormCategory("صرف عهدة موظف");
+                                setFormAccountCode(custodyCode);
+                              }
+                            }}
+                            className="h-4 w-4 rounded accent-amber-600 cursor-pointer disabled:cursor-not-allowed shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-black text-foreground flex items-center gap-1.5 flex-wrap">
+                              <Wallet className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <span>صرف عهدة موظف (فتح سجل عهدة قابل للتسوية)</span>
+                              {isCustodyDisbursement && selectedEmployeeId && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-800 dark:text-amber-300">
+                                  مُفعّل — حساب العهد 15010900
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-muted-foreground mt-0.5">
+                              {selectedEmployeeId
+                                ? "عند الحفظ سيتم تسجيل العهدة في مربع العهد بصفحة الإدارة المالية لإضافة المشتريات والمستندات وتسويتها محاسبياً."
+                                : "اختر الموظف مستلم العهدة من القائمة أعلاه أولاً لتفعيل مربع تحديد صرف العهدة."}
+                            </p>
+                          </div>
+                        </div>
+                      </label>
+                    </div>
+                  )}
 
                   <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
                     <div>
@@ -3431,6 +3516,8 @@ export function VouchersLedgerSection({
                               setFormBeneficiary(emp.name);
                               setFormBeneficiaryPhone(emp.phone && emp.phone !== "—" ? emp.phone : "");
                             }
+                          } else {
+                            setIsCustodyDisbursement(false);
                           }
                         }}
                         className="w-full h-9 px-2 bg-background border border-input rounded-xl text-xs font-bold text-foreground"

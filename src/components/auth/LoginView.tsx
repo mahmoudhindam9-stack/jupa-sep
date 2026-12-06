@@ -363,29 +363,29 @@ export function LoginView() {
       }
     };
 
-    const tryLocalDirectoryLogin = (): boolean => {
-      const directoryUsers = localLoginUsers();
-      const inputBaseUsername = normalizedUsername.includes("@")
-        ? normalizedUsername.split("@")[0]
-        : normalizedUsername;
-      const foundUser = directoryUsers.find((user) => {
-        const storedUsername = String(user.username || "")
-          .trim()
-          .toLowerCase();
-        const storedEmail = String(user.email || "")
-          .trim()
-          .toLowerCase();
-        return (
-          storedUsername === normalizedUsername ||
-          storedUsername === inputBaseUsername ||
-          (Boolean(storedEmail) && storedEmail === normalizedUsername) ||
-          `${storedUsername}@restocash.com` === normalizedUsername ||
-          `${storedUsername}@restocash.local` === normalizedUsername ||
-          `${storedUsername}@juba.com` === normalizedUsername
-        );
-      });
+    const directoryUsers = localLoginUsers();
+    const inputBaseUsername = normalizedUsername.includes("@")
+      ? normalizedUsername.split("@")[0]
+      : normalizedUsername;
+    const foundUser = directoryUsers.find((user) => {
+      const storedUsername = String(user.username || "")
+        .trim()
+        .toLowerCase();
+      const storedEmail = String(user.email || "")
+        .trim()
+        .toLowerCase();
+      return (
+        storedUsername === normalizedUsername ||
+        storedUsername === inputBaseUsername ||
+        (Boolean(storedEmail) && storedEmail === normalizedUsername) ||
+        `${storedUsername}@restocash.com` === normalizedUsername ||
+        `${storedUsername}@restocash.local` === normalizedUsername ||
+        `${storedUsername}@juba.com` === normalizedUsername
+      );
+    });
 
-      const storedPassword = String(foundUser?.password || "");
+    const tryLocalDirectoryLogin = (): boolean => {
+      const storedPassword = String(foundUser?.password || "").trim();
       const passwordMatches =
         Boolean(foundUser) &&
         Boolean(storedPassword) &&
@@ -437,12 +437,13 @@ export function LoginView() {
           : role === "kitchen"
             ? "/oven"
             : "/admin";
+      void signInHostedUser(normalizedUsername, normalizedPassword).catch(() => undefined);
       navigate({ to: finalDestination as any });
       return true;
     };
 
     try {
-      if (!isHostedDeployment() && tryLocalDirectoryLogin()) {
+      if (tryLocalDirectoryLogin()) {
         return;
       }
 
@@ -483,6 +484,7 @@ export function LoginView() {
             email: profile.email || session.user.email || "",
             phone: profile.phone || "",
             role: activeRole,
+            password: normalizedPassword,
             permissions,
             created_at: profile.created_at || new Date().toISOString(),
           } as SystemUser);
@@ -503,14 +505,13 @@ export function LoginView() {
         console.warn("Supabase authentication check did not match:", hostedErr);
       }
 
-      // 2. Fallback against the Users Page directory (erpStore.getUsers())
-      if (tryLocalDirectoryLogin()) {
-        return;
+      if (foundUser) {
+        setError("كلمة المرور غير صحيحة. يرجى التأكد من كلمة المرور والمحاولة مرة أخرى.");
+      } else {
+        setError(
+          "اسم المستخدم أو كلمة المرور غير صحيحة. تأكد من إدخال البيانات المسجلة في صفحة المستخدمين.",
+        );
       }
-
-      setError(
-        "اسم المستخدم أو كلمة المرور غير صحيحة. تأكد من إدخال البيانات المسجلة في صفحة المستخدمين.",
-      );
     } catch (cause) {
       console.error("Login failed", cause);
       setError("تعذر تسجيل الدخول. تحقق من الاتصال والإعدادات ثم حاول مرة أخرى.");

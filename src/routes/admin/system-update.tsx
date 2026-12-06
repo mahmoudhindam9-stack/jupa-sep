@@ -13,6 +13,7 @@ import {
 } from "@/shared/services/userAuthorization";
 import { tableOrdersStore } from "@/shared/services/tableOrdersStore";
 import { supabase } from "@/integrations/supabase/client";
+import { executeCloudGoLiveReset, syncNowWithCloud } from "@/shared/services/appSync";
 import {
   downloadAccessPackageZip,
   importAccessPackageFile,
@@ -553,31 +554,19 @@ function SystemUpdatePage() {
     });
   }, []);
 
-  // Manual & Realtime Sync Handler
+  // Manual & Realtime Sync Handler (unified with Supabase erp_store_state + Vercel Realtime)
   const syncSystemData = useCallback(
     async (notifyUser = false) => {
       try {
-        // 1. Load latest erp_state from Supabase app_settings
-        const { data, error } = await supabase
-          .from("app_settings" as any)
-          .select("data")
-          .eq("id", "erp_state")
-          .maybeSingle();
-
-        if (!error && (data as any)?.data) {
-          localStorage.setItem("erp_store_state", JSON.stringify((data as any).data));
-          erpStore.state = erpStore.loadState();
-          erpStore.notify();
-          setErpState(erpStore.getState());
-        }
-
+        const result = await syncNowWithCloud({ manual: notifyUser });
+        setErpState(erpStore.getState());
         setLastSyncTime(new Date().toLocaleTimeString("ar-EG"));
         setIsLiveSynced(true);
 
         if (notifyUser) {
           toast({
             title: "تم تحديث النظام المباشر",
-            description: "تم تحديث النظام والأكواد بنجاح ومزامنة البيانات في الوقت الفعلي 🟢",
+            description: `تمت مزامنة البيانات لحظياً مع Supabase و Vercel (${result.usersCount} مستخدم، ${result.employeesCount} موظف) 🟢`,
             variant: "default",
           });
         }
@@ -596,17 +585,24 @@ function SystemUpdatePage() {
     [toast],
   );
 
-  // Real-time synchronization subscription
+  // Real-time synchronization subscription on live Supabase tables
   useEffect(() => {
     syncSystemData(false);
 
     const channel = supabase
       .channel("system_realtime_sync")
-      .on("postgres_changes", { event: "*", schema: "public", table: "app_settings" }, () => {
-        syncSystemData(false);
+      .on("postgres_changes", { event: "*", schema: "public", table: "erp_store_state" }, () => {
+        setErpState(erpStore.getState());
+        setLastSyncTime(new Date().toLocaleTimeString("ar-EG"));
+        setIsLiveSynced(true);
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, () => {
+        setLastSyncTime(new Date().toLocaleTimeString("ar-EG"));
+        setIsLiveSynced(true);
       })
       .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => {
-        syncSystemData(false);
+        setLastSyncTime(new Date().toLocaleTimeString("ar-EG"));
+        setIsLiveSynced(true);
       })
       .subscribe((status) => {
         if (status === "SUBSCRIBED") {
@@ -620,24 +616,24 @@ function SystemUpdatePage() {
       setErpState(erpStore.getState());
     };
     window.addEventListener("storage", handleStorageChange);
+    window.addEventListener("erp-state-updated", handleStorageChange);
 
     return () => {
       supabase.removeChannel(channel);
       window.removeEventListener("storage", handleStorageChange);
+      window.removeEventListener("erp-state-updated", handleStorageChange);
     };
   }, [syncSystemData]);
 
   const saveDataToDatabase = async () => {
     try {
-      const stateToSave = erpStore.getState();
-      const { error } = await supabase
-        .from("app_settings" as any)
-        .upsert({ id: "erp_state", data: stateToSave });
-      if (error) throw error;
+      await syncNowWithCloud({ manual: true });
+      setErpState(erpStore.getState());
       setLastSyncTime(new Date().toLocaleTimeString("ar-EG"));
+      setIsLiveSynced(true);
       toast({
-        title: "تم الحفظ",
-        description: "تم حفظ بيانات البرنامج على قاعدة البيانات بنجاح",
+        title: "تم الحفظ والمزامنة",
+        description: "تم حفظ ومزامنة بيانات البرنامج على Supabase وجميع الأجهزة بنجاح",
         variant: "default",
       });
     } catch (err: any) {
@@ -2053,12 +2049,13 @@ vercel --prod`}
               إلغاء
             </AlertDialogCancel>
             <AlertDialogAction
-              onClick={() => {
+              onClick={async () => {
                 setShowConfirmWipeSystem(false);
+                await executeCloudGoLiveReset({ force: true });
                 erpStore.deleteAllSystemData();
                 toast({
-                  title: "تم",
-                  description: "تم مسح جميع البيانات وتصفير النظام بنجاح.",
+                  title: "تم التصفير والمزامنة",
+                  description: "تم مسح جميع الحركات والشيفتات والطلبات محلياً وعلى Supabase بنجاح.",
                 });
               }}
               className="font-bold text-xs bg-red-600 hover:bg-red-700 text-white"

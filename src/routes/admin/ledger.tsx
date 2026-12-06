@@ -38,6 +38,7 @@ const getLineBaseValue = (
 };
 import { AccountSearchSelect } from "@/components/AccountSearchSelect";
 import { VouchersLedgerSection } from "@/components/admin/VouchersLedgerSection";
+import { EmployeeCustodiesPanel } from "@/components/admin/EmployeeCustodiesPanel";
 import { AccountsPage } from "@/components/admin/AccountsPageView";
 import { TreasuryManagementView } from "@/components/admin/TreasuryManagementView";
 import { TreasuryReportModal } from "@/components/admin/TreasuryReportModal";
@@ -3487,6 +3488,17 @@ function LedgerPage() {
                   </div>
                 )}
               </div>
+
+              <EmployeeCustodiesPanel
+                onOpenDisburseVoucher={
+                  hasAnyRequestedPermission(activePerms, ["page_finance_vouchers"])
+                    ? () => {
+                        setActiveOperationTool("vouchers");
+                        navigateToLedgerSubpage("vouchers");
+                      }
+                    : undefined
+                }
+              />
 
               {journalDrafts.length > 0 && (
                 <div className="flex items-center gap-1.5 flex-wrap rounded-2xl border border-amber-500/30 bg-amber-500/5 px-3 py-2 print:hidden">
