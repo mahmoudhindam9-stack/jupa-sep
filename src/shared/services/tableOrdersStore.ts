@@ -48,18 +48,41 @@ const STORAGE_KEY = "restocash_table_orders_v1";
 const TABLE_PAYMENT_NOTICES_KEY = "restocash_table_payment_notifications_v1";
 const CANCELLED_IDS_KEY = "restocash_cancelled_order_ids_v1";
 const CLEARED_BEFORE_TS_KEY = "restocash_orders_cleared_before_ts_v1";
-const ONE_TIME_WIPE_KEY = "restocash_clear_pending_v4_golive_2026_12_06";
+const OFFLINE_ORDER_SYNC_QUEUE_KEY = "restocash_offline_order_queue_v1";
 const OVEN_CHANNEL = "oven_orders_channel";
 const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+export function generatePermanentOrderUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+export function isValidOrderUuid(value: string | undefined | null): boolean {
+  if (!value || typeof value !== "string") return false;
+  return UUID_REGEX.test(value.trim());
+}
+
+export interface OfflineOrderSyncOperation {
+  id: string;
+  operation: "upsert" | "update";
+  payload: Record<string, any>;
+  queued_at: string;
+}
 
 class TableOrdersStore {
   private orders: TableOrder[] = [];
   private listeners = new Set<() => void>();
   private persistingKitchenIds = new Set<string>();
+  private isFlushingOfflineQueue = false;
 
   constructor() {
     this.loadState();
-    this.runOneTimePendingWipeIfNeeded();
     if (typeof window !== "undefined") {
       window.addEventListener("storage", (e) => {
         if (e.key === STORAGE_KEY || e.key === TABLE_PAYMENT_NOTICES_KEY) {
@@ -75,18 +98,143 @@ class TableOrdersStore {
         this.loadState();
         this.notify();
       });
+      window.addEventListener("online", () => {
+        void this.flushOfflineOrderQueue();
+      });
+      setTimeout(() => {
+        void this.flushOfflineOrderQueue();
+      }, 1500);
     }
   }
 
-  private runOneTimePendingWipeIfNeeded() {
+  public getOfflineQueue(): OfflineOrderSyncOperation[] {
+    try {
+      if (typeof window === "undefined" || typeof localStorage === "undefined") return [];
+      const raw = localStorage.getItem(OFFLINE_ORDER_SYNC_QUEUE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private saveOfflineQueue(queue: OfflineOrderSyncOperation[]) {
     try {
       if (typeof window === "undefined" || typeof localStorage === "undefined") return;
-      if (localStorage.getItem(ONE_TIME_WIPE_KEY) === "1") return;
-      localStorage.setItem(ONE_TIME_WIPE_KEY, "1");
-      void this.clearAllPendingOrders();
+      localStorage.setItem(OFFLINE_ORDER_SYNC_QUEUE_KEY, JSON.stringify(queue.slice(-200)));
     } catch {
       // ignore storage errors
     }
+  }
+
+  public enqueueOfflineOrderSync(op: Omit<OfflineOrderSyncOperation, "queued_at">) {
+    if (!op.id || !isValidOrderUuid(op.id)) return;
+    const queue = this.getOfflineQueue();
+    const existingIdx = queue.findIndex((item) => item.id === op.id);
+    const nextEntry: OfflineOrderSyncOperation = {
+      ...op,
+      queued_at: new Date().toISOString(),
+    };
+    if (existingIdx >= 0) {
+      queue[existingIdx] = {
+        ...queue[existingIdx],
+        operation: queue[existingIdx].operation === "upsert" ? "upsert" : op.operation,
+        payload: { ...queue[existingIdx].payload, ...op.payload, id: op.id },
+        queued_at: nextEntry.queued_at,
+      };
+    } else {
+      queue.push(nextEntry);
+    }
+    this.saveOfflineQueue(queue);
+  }
+
+  public async flushOfflineOrderQueue(): Promise<number> {
+    if (this.isFlushingOfflineQueue) return 0;
+    const queue = this.getOfflineQueue();
+    if (queue.length === 0) return 0;
+
+    this.isFlushingOfflineQueue = true;
+    let syncedCount = 0;
+    const remaining: OfflineOrderSyncOperation[] = [];
+
+    try {
+      for (const item of queue) {
+        try {
+          const basePayload: Record<string, any> = {
+            id: item.id,
+            table_id: isValidOrderUuid(item.payload.table_id) ? item.payload.table_id : null,
+            order_type: item.payload.order_type || "dine_in",
+            status: item.payload.status || "pending",
+            items: item.payload.items || [],
+            subtotal: Number(item.payload.subtotal ?? item.payload.total ?? 0),
+            tax: Number(item.payload.tax ?? 0),
+            total: Number(item.payload.total ?? 0),
+            payment_method: item.payload.payment_method || "cash",
+            notes: item.payload.notes || null,
+          };
+          if (item.payload.created_at) {
+            basePayload.created_at = item.payload.created_at;
+          }
+
+          const extendedPayload: Record<string, any> = {
+            ...basePayload,
+            ...(item.payload.pricing_currency ? { pricing_currency: item.payload.pricing_currency } : {}),
+            ...(item.payload.payment_currency ? { payment_currency: item.payload.payment_currency } : {}),
+            ...(item.payload.payment_exchange_rate !== undefined
+              ? { payment_exchange_rate: item.payload.payment_exchange_rate }
+              : {}),
+            ...(item.payload.payment_amount !== undefined
+              ? { payment_amount: item.payload.payment_amount }
+              : {}),
+            ...(item.payload.customer_tracking_token
+              ? { customer_tracking_token: item.payload.customer_tracking_token }
+              : {}),
+          };
+
+          if (item.operation === "update") {
+            const { error } = await (supabase as any)
+              .from("orders")
+              .update(item.payload)
+              .eq("id", item.id);
+            if (error) {
+              const fallbackUpdate: Record<string, any> = {};
+              if (item.payload.status) fallbackUpdate.status = item.payload.status;
+              if (item.payload.notes !== undefined) fallbackUpdate.notes = item.payload.notes;
+              if (item.payload.items !== undefined) fallbackUpdate.items = item.payload.items;
+              if (item.payload.subtotal !== undefined) fallbackUpdate.subtotal = item.payload.subtotal;
+              if (item.payload.tax !== undefined) fallbackUpdate.tax = item.payload.tax;
+              if (item.payload.total !== undefined) fallbackUpdate.total = item.payload.total;
+              if (item.payload.payment_method !== undefined) {
+                fallbackUpdate.payment_method = item.payload.payment_method;
+              }
+              const { error: fbErr } = await (supabase as any)
+                .from("orders")
+                .update(fallbackUpdate)
+                .eq("id", item.id);
+              if (fbErr) throw fbErr;
+            }
+          } else {
+            const { error } = await (supabase as any)
+              .from("orders")
+              .upsert(extendedPayload, { onConflict: "id" });
+            if (error) {
+              const { error: baseErr } = await (supabase as any)
+                .from("orders")
+                .upsert(basePayload, { onConflict: "id" });
+              if (baseErr) throw baseErr;
+            }
+          }
+          syncedCount++;
+        } catch {
+          remaining.push(item);
+        }
+      }
+    } finally {
+      this.saveOfflineQueue(remaining);
+      this.isFlushingOfflineQueue = false;
+    }
+
+    return syncedCount;
   }
 
   public getCancelledIds(): Set<string> {
@@ -158,6 +306,33 @@ class TableOrdersStore {
   }
 
   private broadcastKitchenOrder(order: TableOrder) {
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      try {
+        const bc = new BroadcastChannel("restocash_self_orders_bc");
+        bc.postMessage({
+          type: "NEW_OVEN_ORDER",
+          payload: {
+            id: order.kitchenOrderId || order.id,
+            order_id: order.kitchenOrderId || order.id,
+            table_id: order.table_id,
+            table_number: order.table_number,
+            order_type: order.order_type,
+            status: "preparing",
+            notes: order.notes,
+            items: order.items,
+            subtotal: Number(order.subtotal || 0),
+            tax: Number(order.tax || 0),
+            total: Number(order.total || 0),
+            created_at: order.created_at,
+            kitchen_started_at: order.kitchen_started_at,
+          },
+        });
+        bc.close();
+      } catch {
+        // ignore
+      }
+    }
+
     void (async () => {
       try {
         const channel = supabase.channel(OVEN_CHANNEL);
@@ -208,93 +383,129 @@ class TableOrdersStore {
   private persistKitchenOrderToDatabase(order: TableOrder) {
     if (!order.sentToKitchen) return;
 
-    // If the order already exists in Supabase (e.g. a QR Self-Order with a UUID or already has kitchenOrderId),
-    // never insert a second row into public.orders!
-    if (order.kitchenOrderId || order.is_self_order || UUID_REGEX.test(String(order.id || ""))) {
-      if (!order.kitchenOrderId && UUID_REGEX.test(String(order.id || ""))) {
-        const idx = this.orders.findIndex((o) => o.id === order.id);
-        if (idx >= 0) {
-          this.orders[idx] = {
-            ...this.orders[idx],
-            kitchenOrderId: order.id,
-          };
-          this.saveState();
-        }
-      }
-      return;
-    }
+    const permanentId =
+      (isValidOrderUuid(order.kitchenOrderId) ? order.kitchenOrderId : null) ||
+      (isValidOrderUuid(order.id) ? order.id : null) ||
+      generatePermanentOrderUuid();
 
-    if (this.persistingKitchenIds.has(order.id)) return;
-    this.persistingKitchenIds.add(order.id);
+    if (this.persistingKitchenIds.has(permanentId)) return;
+    this.persistingKitchenIds.add(permanentId);
 
     void (async () => {
       try {
         const cleanNotes = String(order.notes || "")
           .replace(/\[SELF_ORDER_PENDING_CAPTAIN\]/g, "")
           .trim();
+        const notesWithKitchen = cleanNotes.includes("[SENT_TO_KITCHEN]")
+          ? cleanNotes
+          : cleanNotes
+            ? `[SENT_TO_KITCHEN] ${cleanNotes}`
+            : `[SENT_TO_KITCHEN] طاولة #${order.table_number}`;
 
-        const { data, error } = await (supabase as any)
+        const mappedItems = (order.items || []).map((line: any) => ({
+          id: line?.item?.id || line?.id,
+          menu_item_id: line?.item?.id || line?.menu_item_id || line?.id,
+          lineKey: line?.lineKey,
+          name_ar: line?.item?.name_ar || line?.name_ar || line?.name || "صنف",
+          price: Number(
+            getLineUnitPrice(
+              Number(line?.item?.price ?? line?.price ?? 0),
+              line?.selectedAdditions,
+            ).toFixed(2),
+          ),
+          quantity: Number(line?.quantity ?? 1),
+          notes: line?.notes || "",
+          selectedOptions: line?.selectedOptions || [],
+          selectedAdditions: line?.selectedAdditions || [],
+          requires_oven: Boolean(line?.item?.requires_oven ?? line?.requires_oven),
+        }));
+
+        const basePayload: Record<string, any> = {
+          id: permanentId,
+          subtotal: Number(order.subtotal || 0),
+          tax: Number(order.tax || 0),
+          total: Number(order.total || 0),
+          payment_method: "cash",
+          order_type: order.order_type,
+          table_id:
+            order.table_id && UUID_REGEX.test(order.table_id) ? order.table_id : null,
+          status: "preparing",
+          notes: notesWithKitchen,
+          items: mappedItems,
+        };
+
+        const extendedPayload: Record<string, any> = {
+          ...basePayload,
+          ...(order.pricing_currency ? { pricing_currency: order.pricing_currency } : {}),
+          ...(order.payment_currency ? { payment_currency: order.payment_currency } : {}),
+          ...(order.payment_exchange_rate !== undefined
+            ? { payment_exchange_rate: Number(order.payment_exchange_rate) }
+            : {}),
+          ...(order.payment_amount !== undefined
+            ? { payment_amount: Number(order.payment_amount) }
+            : {}),
+        };
+
+        let savedId = permanentId;
+        const firstTry = await (supabase as any)
           .from("orders")
-          .insert({
-            subtotal: Number(order.subtotal || 0),
-            tax: Number(order.tax || 0),
-            total: Number(order.total || 0),
-            ...(order.pricing_currency ? { pricing_currency: order.pricing_currency } : {}),
-            ...(order.payment_currency ? { payment_currency: order.payment_currency } : {}),
-            ...(order.payment_exchange_rate !== undefined
-              ? { payment_exchange_rate: Number(order.payment_exchange_rate) }
-              : {}),
-            ...(order.payment_amount !== undefined
-              ? { payment_amount: Number(order.payment_amount) }
-              : {}),
-            payment_method: "cash",
-            order_type: order.order_type,
-            table_id:
-              order.table_id && UUID_REGEX.test(order.table_id) ? order.table_id : null,
-            status: "preparing",
-            notes: cleanNotes ? `[SENT_TO_KITCHEN] ${cleanNotes}` : `[SENT_TO_KITCHEN] طاولة #${order.table_number}`,
-            items: (order.items || []).map((line: any) => ({
-              id: line?.item?.id || line?.id,
-              menu_item_id: line?.item?.id || line?.menu_item_id || line?.id,
-              lineKey: line?.lineKey,
-              name_ar: line?.item?.name_ar || line?.name_ar || line?.name || "صنف",
-              price: Number(
-                getLineUnitPrice(
-                  Number(line?.item?.price ?? line?.price ?? 0),
-                  line?.selectedAdditions,
-                ).toFixed(2),
-              ),
-              quantity: Number(line?.quantity ?? 1),
-              notes: line?.notes || "",
-              selectedOptions: line?.selectedOptions || [],
-              selectedAdditions: line?.selectedAdditions || [],
-              requires_oven: Boolean(line?.item?.requires_oven ?? line?.requires_oven),
-            })),
-          })
+          .upsert(extendedPayload, { onConflict: "id" })
           .select("id")
           .single();
 
-        if (error || !data?.id) {
-          console.warn("Could not persist kitchen order to Supabase:", error);
-          this.broadcastKitchenOrder(order);
-          return;
+        if (firstTry.error || !firstTry.data?.id) {
+          const secondTry = await (supabase as any)
+            .from("orders")
+            .upsert(basePayload, { onConflict: "id" })
+            .select("id")
+            .single();
+
+          if (secondTry.error || !secondTry.data?.id) {
+            this.enqueueOfflineOrderSync({
+              id: permanentId,
+              operation: "upsert",
+              payload: extendedPayload,
+            });
+            this.broadcastKitchenOrder(order);
+            return;
+          }
+          savedId = secondTry.data.id;
+        } else {
+          savedId = firstTry.data.id;
         }
 
-        const index = this.orders.findIndex((o) => o.id === order.id);
+        const index = this.orders.findIndex(
+          (o) => o.id === order.id || o.id === permanentId || o.kitchenOrderId === permanentId,
+        );
         if (index >= 0) {
           this.orders[index] = {
             ...this.orders[index],
-            kitchenOrderId: data.id,
+            id: savedId,
+            kitchenOrderId: savedId,
             updated_at: new Date().toISOString(),
           };
           this.saveState();
           this.broadcastKitchenOrder(this.orders[index]);
         }
       } catch (error) {
-        console.warn("Kitchen DB bridge failed; keeping local order:", error);
+        console.warn("Kitchen DB bridge failed; queuing offline sync:", error);
+        this.enqueueOfflineOrderSync({
+          id: permanentId,
+          operation: "upsert",
+          payload: {
+            id: permanentId,
+            subtotal: Number(order.subtotal || 0),
+            tax: Number(order.tax || 0),
+            total: Number(order.total || 0),
+            order_type: order.order_type,
+            status: "preparing",
+            notes: order.notes,
+            items: order.items,
+          },
+        });
         this.broadcastKitchenOrder(order);
       } finally {
-        this.persistingKitchenIds.delete(order.id);
+        this.persistingKitchenIds.delete(permanentId);
       }
     })();
   }
@@ -332,19 +543,26 @@ class TableOrdersStore {
     const now = new Date().toISOString();
     const existingIndex = this.orders.findIndex(
       (o) =>
-        (orderData.id && o.id === orderData.id) ||
+        (orderData.id && (o.id === orderData.id || o.kitchenOrderId === orderData.id)) ||
         (orderData.kitchenOrderId &&
           (o.kitchenOrderId === orderData.kitchenOrderId || o.id === orderData.kitchenOrderId)) ||
-        ((!!orderData.table_id && o.table_id === orderData.table_id) ||
+        (((!!orderData.table_id && o.table_id === orderData.table_id) ||
           (orderData.table_number !== undefined &&
             Number(orderData.table_number) > 0 &&
             Number(orderData.table_number) !== 999 &&
             Number(o.table_number) === Number(orderData.table_number))) &&
-          ["draft", "sent_to_cashier", "in_checkout"].includes(o.status),
+          ["draft", "sent_to_cashier", "in_checkout"].includes(o.status)),
     );
 
     if (existingIndex >= 0) {
       const prev = this.orders[existingIndex];
+      const unifiedUuid =
+        (isValidOrderUuid(orderData.kitchenOrderId) ? orderData.kitchenOrderId : null) ||
+        (isValidOrderUuid(orderData.id) ? orderData.id : null) ||
+        (isValidOrderUuid(prev.kitchenOrderId) ? prev.kitchenOrderId : null) ||
+        (isValidOrderUuid(prev.id) ? prev.id : null) ||
+        generatePermanentOrderUuid();
+
       const nextSentToKitchen = Boolean(orderData.sentToKitchen ?? prev.sentToKitchen);
       const resolvedKitchenStartedAt = nextSentToKitchen
         ? prev.kitchen_started_at || orderData.kitchen_started_at || now
@@ -353,6 +571,8 @@ class TableOrdersStore {
       const updated = {
         ...prev,
         ...orderData,
+        id: unifiedUuid,
+        kitchenOrderId: unifiedUuid,
         submitted_at: prev.submitted_at || orderData.submitted_at || prev.created_at || now,
         captain_confirmed_at:
           orderData.captain_confirmed_at ||
@@ -389,9 +609,14 @@ class TableOrdersStore {
       return updated;
     }
 
+    const permanentUuid =
+      (isValidOrderUuid(orderData.kitchenOrderId) ? orderData.kitchenOrderId : null) ||
+      (isValidOrderUuid(orderData.id) ? orderData.id : null) ||
+      generatePermanentOrderUuid();
+
     const isSentToKitchen = Boolean(orderData.sentToKitchen);
     const newOrder: TableOrder = {
-      id: orderData.id || `tbl-ord-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+      id: permanentUuid,
       table_id: orderData.table_id || "",
       table_number: Number(orderData.table_number ?? 0),
       table_name: orderData.table_name ?? "",
@@ -410,7 +635,7 @@ class TableOrdersStore {
       sentToKitchen: isSentToKitchen,
       sentToCashier: Boolean(orderData.sentToCashier || orderData.status === "sent_to_cashier"),
       kitchenCompleted: Boolean(orderData.kitchenCompleted),
-      kitchenOrderId: orderData.kitchenOrderId,
+      kitchenOrderId: permanentUuid,
       submitted_at: orderData.submitted_at || orderData.created_at || now,
       captain_confirmed_at:
         orderData.captain_confirmed_at ||
@@ -444,14 +669,19 @@ class TableOrdersStore {
   }
 
   public sendOrderToKitchen(orderId: string) {
-    const target = this.orders.find((o) => o.id === orderId);
+    const target = this.orders.find((o) => o.id === orderId || o.kitchenOrderId === orderId);
     if (!target) return;
     const now = new Date().toISOString();
+    const unifiedId =
+      (isValidOrderUuid(target.kitchenOrderId) ? target.kitchenOrderId : null) ||
+      (isValidOrderUuid(target.id) ? target.id : null) ||
+      generatePermanentOrderUuid();
+    target.id = unifiedId;
+    target.kitchenOrderId = unifiedId;
     target.sentToKitchen = true;
     target.kitchenCompleted = false;
     target.captain_confirmed_at = target.captain_confirmed_at || now;
     target.kitchen_started_at = target.kitchen_started_at || now;
-    target.kitchenOrderId = target.kitchenOrderId || undefined;
     target.updated_at = now;
     this.saveState();
     this.syncCustomerHistoryTimestamps(target);

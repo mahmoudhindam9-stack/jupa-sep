@@ -346,17 +346,11 @@ class ThermalPrinterService {
           ${wifiInfo ? `<div style="font-size: 10px; margin-top: 2px; color: #64748b; font-weight: 600;">WiFi: ${wifiInfo}</div>` : ""}
         </div>
         
-        <script>
-          setTimeout(function() {
-            window.focus();
-            window.print();
-          }, 350);
-        </script>
       </body>
       </html>
     `;
 
-    // Print via hidden thermal iframe (iFrame-safe; avoids popup blockers & embedded preview issues)
+    // Print via hidden thermal iframe with a single immediate print trigger (no duplicate timers)
     let iframe = document.getElementById("thermal-print-iframe") as HTMLIFrameElement;
     if (!iframe) {
       iframe = document.createElement("iframe");
@@ -372,19 +366,26 @@ class ThermalPrinterService {
       iframe.style.border = "0";
       document.body.appendChild(iframe);
     }
+
+    let printed = false;
+    const triggerSinglePrint = () => {
+      if (printed) return;
+      printed = true;
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        printRawHtml(html);
+      }
+    };
+
+    iframe.onload = triggerSinglePrint;
     const doc = iframe.contentWindow?.document || iframe.contentDocument;
     if (doc) {
       doc.open();
       doc.write(html);
       doc.close();
-      setTimeout(() => {
-        try {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-        } catch {
-          printRawHtml(html);
-        }
-      }, 400);
+      setTimeout(triggerSinglePrint, 30);
     } else {
       printRawHtml(html);
     }

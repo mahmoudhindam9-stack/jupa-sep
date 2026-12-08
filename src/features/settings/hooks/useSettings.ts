@@ -1,5 +1,16 @@
 import { useState, useEffect, useCallback } from "react";
 import { translator } from "@/shared/services/translationService";
+import {
+  startLiveExchangeRateAutoSync,
+  getStoredActualExchangeRates,
+  getManualExchangeRateOverrides,
+  setManualExchangeRateOverride,
+  syncLiveExchangeRates,
+  checkExchangeRateDeviation,
+  type LiveActualExchangeRates,
+  type ManualExchangeRateOverrides,
+  type RateCurrency,
+} from "@/shared/services/liveExchangeRateService";
 
 export type Currency = "EGP" | "USD" | "SSP";
 export type Language = "ar" | "en";
@@ -44,14 +55,22 @@ export function useSettings(overridePageKey?: string) {
   const [currency, setCurrency] = useState<Currency>("USD");
   const [mounted, setMounted] = useState(false);
 
-  const [exchangeRates, setExchangeRates] = useState<Record<Currency, number>>({
-    USD: 1,
-    EGP: 50,
-    SSP: 100,
+  const [actualExchangeRates, setActualExchangeRates] = useState<LiveActualExchangeRates>(() =>
+    getStoredActualExchangeRates(),
+  );
+  const [manualRateOverrides, setManualRateOverrides] = useState<ManualExchangeRateOverrides>(() =>
+    getManualExchangeRateOverrides(),
+  );
+  const [exchangeRates, setExchangeRates] = useState<Record<Currency, number>>(() => {
+    const actuals = getStoredActualExchangeRates();
+    return {
+      USD: 1,
+      EGP: actuals.EGP || 53.92,
+      SSP: actuals.SSP || 6085.07,
+    };
   });
 
   const currentPageKey = computePageKey(overridePageKey);
-  const storageKey = `app_currency_${currentPageKey}`;
 
   const loadSettings = useCallback(() => {
     if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
@@ -63,24 +82,46 @@ export function useSettings(overridePageKey?: string) {
       if (storedCurrency) {
         setCurrency(storedCurrency);
       } else {
-        // Fallback to legacy app_currency or USD default
         const legacyCurrency = localStorage.getItem("app_currency") as Currency;
         setCurrency(legacyCurrency || "USD");
       }
 
+      const latestActuals = getStoredActualExchangeRates();
+      setActualExchangeRates(latestActuals);
+      const latestOverrides = getManualExchangeRateOverrides();
+      setManualRateOverrides(latestOverrides);
+
       const storedRates = localStorage.getItem("app_exchange_rates");
       if (storedRates) {
         try {
-          setExchangeRates(JSON.parse(storedRates));
+          const parsed = JSON.parse(storedRates);
+          setExchangeRates({
+            USD: 1,
+            EGP:
+              latestOverrides.EGP?.enabled && latestOverrides.EGP.rate > 0
+                ? Number(latestOverrides.EGP.rate)
+                : Number(parsed?.EGP || latestActuals.EGP || 53.92),
+            SSP:
+              latestOverrides.SSP?.enabled && latestOverrides.SSP.rate > 0
+                ? Number(latestOverrides.SSP.rate)
+                : Number(parsed?.SSP || latestActuals.SSP || 6085.07),
+          });
         } catch (e) {
           console.error("Failed to parse exchange rates", e);
         }
+      } else {
+        setExchangeRates({
+          USD: 1,
+          EGP: latestActuals.EGP || 53.92,
+          SSP: latestActuals.SSP || 6085.07,
+        });
       }
     }
   }, [overridePageKey]);
 
   useEffect(() => {
     setMounted(true);
+    startLiveExchangeRateAutoSync();
     loadSettings();
 
     const handleCustomEvent = () => {
@@ -92,6 +133,8 @@ export function useSettings(overridePageKey?: string) {
         !e.key ||
         e.key.startsWith("app_currency") ||
         e.key === "app_exchange_rates" ||
+        e.key === "app_live_actual_exchange_rates_v1" ||
+        e.key === "app_exchange_rate_manual_overrides_v1" ||
         e.key === "app_lang"
       ) {
         loadSettings();
@@ -112,6 +155,7 @@ export function useSettings(overridePageKey?: string) {
     };
 
     window.addEventListener("app_currency_changed" as any, handleCustomEvent);
+    window.addEventListener("app_live_rates_updated" as any, handleCustomEvent);
     window.addEventListener("app_lang_changed" as any, handleLangChange);
     window.addEventListener("storage", handleStorageChange);
     window.addEventListener("popstate", handleRouteOrFocus);
@@ -119,6 +163,7 @@ export function useSettings(overridePageKey?: string) {
 
     return () => {
       window.removeEventListener("app_currency_changed" as any, handleCustomEvent);
+      window.removeEventListener("app_live_rates_updated" as any, handleCustomEvent);
       window.removeEventListener("app_lang_changed" as any, handleLangChange);
       window.removeEventListener("storage", handleStorageChange);
       window.removeEventListener("popstate", handleRouteOrFocus);
@@ -152,23 +197,47 @@ export function useSettings(overridePageKey?: string) {
     }
   };
 
-  const updateExchangeRate = (curr: Currency, rate: number) => {
-    const newRates = { ...exchangeRates, [curr]: rate };
+  const updateExchangeRate = (
+    curr: Currency,
+    rate: number,
+    options?: { isManualOverride?: boolean },
+  ) => {
+    const cleanRate = Number(rate);
+    if (!(cleanRate > 0)) return;
+
+    if ((curr === "EGP" || curr === "SSP") && options?.isManualOverride !== false) {
+      const nextOverrides = setManualExchangeRateOverride(curr, cleanRate);
+      setManualRateOverrides(nextOverrides);
+    }
+
+    const newRates = { ...exchangeRates, [curr]: cleanRate };
     setExchangeRates(newRates);
     if (typeof localStorage !== "undefined") {
       localStorage.setItem("app_exchange_rates", JSON.stringify(newRates));
       window.dispatchEvent(
         new CustomEvent("app_currency_changed", {
-          detail: { pageKey: computePageKey(overridePageKey), ratesUpdated: true, currency: curr, rate },
+          detail: {
+            pageKey: computePageKey(overridePageKey),
+            ratesUpdated: true,
+            currency: curr,
+            rate: cleanRate,
+          },
         }),
       );
     }
   };
 
+  const resetExchangeRateToLiveActual = async (target?: RateCurrency | "ALL") => {
+    const resetTarget = !target || target === "ALL" ? true : target;
+    const live = await syncLiveExchangeRates({ forceResetOverrides: resetTarget });
+    loadSettings();
+    return live;
+  };
+
   const convertPrice = useCallback(
     (amount: number, baseCurrency: Currency | string = "USD"): number => {
       const num = Number(amount || 0);
-      const cleanBase = ((baseCurrency || "USD").toUpperCase().trim() as Currency);
+      const cleanBase = (baseCurrency || "USD").toUpperCase().trim() as Currency;
       const targetRate = Number(exchangeRates[currency]) || 1;
       const baseRate = Number(exchangeRates[cleanBase]) || 1;
 
@@ -223,9 +292,13 @@ export function useSettings(overridePageKey?: string) {
     lang,
     currency,
     exchangeRates,
+    actualExchangeRates,
+    manualRateOverrides,
     changeLang,
     changeCurrency,
     updateExchangeRate,
+    resetExchangeRateToLiveActual,
+    checkExchangeRateDeviation,
     convertPrice,
     formatConvertedPrice,
     formatPrice,

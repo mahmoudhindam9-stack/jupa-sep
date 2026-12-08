@@ -423,12 +423,33 @@ export function VouchersLedgerSection({
     const handleInvUpdate = () => {
       setInventoryItems([...(localWarehouseStore.getInventory() || [])]);
     };
+    const handleRatesUpdate = () => {
+      const updatedRates = {
+        USD: 1,
+        SSP: erpStore.getExchangeRate("SSP") || 6085.07,
+        EGP: erpStore.getExchangeRate("EGP") || 53.92,
+      };
+      setExchangeRates(updatedRates);
+      setFormCurrency((curr) => {
+        if (!editingVoucher && curr && curr !== "USD") {
+          const nextRate = updatedRates[curr as keyof typeof updatedRates];
+          if (nextRate) {
+            setFormExchangeRate(String(nextRate));
+          }
+        }
+        return curr;
+      });
+    };
     window.addEventListener("inventory_updated", handleInvUpdate);
+    window.addEventListener("app_currency_changed", handleRatesUpdate);
+    window.addEventListener("app_live_rates_updated", handleRatesUpdate);
     return () => {
       unsubscribe();
       window.removeEventListener("inventory_updated", handleInvUpdate);
+      window.removeEventListener("app_currency_changed", handleRatesUpdate);
+      window.removeEventListener("app_live_rates_updated", handleRatesUpdate);
     };
-  }, []);
+  }, [editingVoucher]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {

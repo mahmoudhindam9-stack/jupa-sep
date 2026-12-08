@@ -1,108 +1,188 @@
-// @ts-nocheck
 import { supabase } from "@/integrations/supabase/client";
-import { Order, OrderStatus, PaymentMethod, OrderType } from "@/shared/types";
-import { erpStore } from "@/shared/services/erpStore";
+import { Order, OrderStatus, OrderType, PaymentMethod } from "@/shared/types";
 import { cleanTableId } from "@/shared/utils/inventoryUtils";
+import {
+  generatePermanentOrderUuid,
+  isValidOrderUuid,
+  tableOrdersStore,
+} from "@/shared/services/tableOrdersStore";
+
+export interface OrderItemPayload {
+  id: string;
+  menu_item_id?: string;
+  lineKey?: string;
+  name_ar: string;
+  price: number;
+  quantity: number;
+  notes?: string;
+  selectedOptions?: any[];
+  selectedAdditions?: any[];
+  requires_oven?: boolean;
+  cost_price?: number;
+}
 
 export interface CreateOrderPayload {
+  id?: string;
   subtotal: number;
   tax: number;
   total: number;
-  currency?: string;
+  pricing_currency?: string;
+  payment_currency?: string;
+  payment_exchange_rate?: number;
+  payment_amount?: number;
   payment_method: PaymentMethod;
   order_type: OrderType;
   table_id: string | null;
-  status: string;
-  notes: string | null;
-  items: { id: string; name_ar: string; price: number; quantity: number }[];
+  status: OrderStatus;
+  notes?: string | null;
+  items: OrderItemPayload[];
 }
 
 export const orderService = {
-  async getOrders(statusFilter?: string): Promise<Order[]> {
-    let q = supabase.from("orders").select("*").order("order_number", { ascending: false });
-    if (statusFilter) {
-      q = q.eq("status", statusFilter);
+  async getOrders(statusFilter?: string, limit = 300): Promise<Order[]> {
+    try {
+      let query = supabase
+        .from("orders")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(limit);
+      if (statusFilter && statusFilter !== "all") {
+        query = query.eq("status", statusFilter);
+      }
+      const { data, error } = await query;
+      if (error) throw error;
+      return (data ?? []) as unknown as Order[];
+    } catch (err) {
+      console.warn("Supabase getOrders fallback to local orders:", err);
+      try {
+        const local = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
+        const arr = Array.isArray(local) ? (local as Order[]) : [];
+        if (statusFilter && statusFilter !== "all") {
+          return arr.filter((o) => o?.status === statusFilter);
+        }
+        return arr;
+      } catch {
+        return [];
+      }
     }
-    const { data, error } = await q;
-    if (error) throw error;
-    return (data ?? []) as unknown as Order[];
   },
 
-  async getLastOrders(limit = 5): Promise<Order[]> {
+  async getLastOrders(limit = 50): Promise<Order[]> {
+    return this.getOrders(undefined, limit);
+  },
+
+  async getActiveKitchenOrders(): Promise<Order[]> {
     const { data, error } = await supabase
       .from("orders")
-      .select("order_number,subtotal,tax,total,payment_method,order_type,status,items,created_at")
-      .order("order_number", { ascending: false })
-      .limit(limit);
+      .select("*")
+      .in("status", ["pending", "preparing", "in_kitchen", "ready"])
+      .order("created_at", { ascending: true });
     if (error) throw error;
     return (data ?? []) as unknown as Order[];
-  },
-
-  async updateOrderStatus(id: string, status: string): Promise<void> {
-    if (status === "preparing") {
-      const allowNegative = erpStore.getState().inventorySettings?.allowNegativeStock ?? true;
-      const { data, error } = await (supabase.rpc as any)("start_order_preparing", {
-        p_order_id: id,
-        p_allow_negative: allowNegative,
-      });
-      if (error) throw error;
-      const result = data as any;
-      if (result && !result.success) {
-        throw new Error(result.error_ar || result.error || "Failed to process order inventory");
-      }
-    } else if (status === "cancelled") {
-      const { data, error } = await (supabase.rpc as any)("cancel_order", {
-        p_order_id: id,
-      });
-      if (error) throw error;
-      const result = data as any;
-      if (result && !result.success) {
-        throw new Error(
-          result.error_ar || result.error || "Failed to cancel order and reverse inventory",
-        );
-      }
-    } else {
-      const { error } = await supabase.from("orders").update({ status }).eq("id", id);
-      if (error) throw error;
-    }
   },
 
   async createOrder(payload: CreateOrderPayload): Promise<Order> {
-    const { data, error } = await supabase
-      .from("orders")
-      .insert({
-        subtotal: payload.subtotal,
-        tax: payload.tax,
-        total: payload.total,
-        payment_method: payload.payment_method,
-        order_type: payload.order_type,
-        table_id: cleanTableId(payload.table_id),
-        status: payload.status,
-        notes: payload.notes,
-        items: payload.items as any,
-      })
-      .select(
-        "order_number,subtotal,tax,total,payment_method,order_type,table_id,status,items,created_at",
-      )
-      .single();
+    const orderId =
+      payload.id && isValidOrderUuid(payload.id) ? payload.id : generatePermanentOrderUuid();
+    const cleanedTableUuid =
+      payload.order_type === "dine_in" ? cleanTableId(payload.table_id) : null;
 
-    if (error) throw error;
+    const basePayload: Record<string, any> = {
+      id: orderId,
+      subtotal: Number(payload.subtotal || 0),
+      tax: Number(payload.tax || 0),
+      total: Number(payload.total || 0),
+      payment_method: payload.payment_method,
+      order_type: payload.order_type,
+      table_id: cleanedTableUuid,
+      status: payload.status,
+      notes: payload.notes ?? null,
+      items: payload.items,
+    };
 
-    // Post to ERP automated journal entries and update treasury balances
+    const extendedPayload: Record<string, any> = {
+      ...basePayload,
+      ...(payload.pricing_currency ? { pricing_currency: payload.pricing_currency } : {}),
+      ...(payload.payment_currency ? { payment_currency: payload.payment_currency } : {}),
+      ...(payload.payment_exchange_rate !== undefined
+        ? { payment_exchange_rate: payload.payment_exchange_rate }
+        : {}),
+      ...(payload.payment_amount !== undefined ? { payment_amount: payload.payment_amount } : {}),
+    };
+
     try {
-      erpStore.postSalesInvoiceJournal(
-        data.order_number,
-        Number(payload.total),
-        Number(payload.subtotal),
-        Number(payload.tax),
-        payload.payment_method,
-        erpStore.getState().currentBranchId,
-        payload.currency || "EGP",
-      );
-    } catch (erpErr) {
-      console.error("Error posting sales to ERP system:", erpErr);
-    }
+      const firstTry = await (supabase as any)
+        .from("orders")
+        .upsert(extendedPayload, { onConflict: "id" })
+        .select("*")
+        .single();
 
-    return data as unknown as Order;
+      if (!firstTry.error && firstTry.data) {
+        return firstTry.data as unknown as Order;
+      }
+
+      const fallbackTry = await (supabase as any)
+        .from("orders")
+        .upsert(basePayload, { onConflict: "id" })
+        .select("*")
+        .single();
+
+      if (!fallbackTry.error && fallbackTry.data) {
+        return {
+          ...extendedPayload,
+          ...fallbackTry.data,
+        } as unknown as Order;
+      }
+
+      throw fallbackTry.error || firstTry.error;
+    } catch (err) {
+      // Queue for automatic sync when connection returns
+      tableOrdersStore.enqueueOfflineOrderSync({
+        id: orderId,
+        operation: "upsert",
+        payload: {
+          ...extendedPayload,
+          created_at: new Date().toISOString(),
+        },
+      });
+      throw err;
+    }
+  },
+
+  async updateOrderStatus(orderId: string, status: OrderStatus | string): Promise<void> {
+    try {
+      const { error } = await supabase.from("orders").update({ status }).eq("id", orderId);
+      if (error) throw error;
+    } catch (err) {
+      if (isValidOrderUuid(orderId)) {
+        tableOrdersStore.enqueueOfflineOrderSync({
+          id: orderId,
+          operation: "update",
+          payload: { status },
+        });
+      }
+      throw err;
+    }
+  },
+
+  async deleteAllOrders(): Promise<void> {
+    const { error } = await supabase
+      .from("orders")
+      .delete()
+      .neq("id", "00000000-0000-0000-0000-000000000000");
+    if (error) throw error;
+  },
+
+  subscribeToOrders(onChange: () => void) {
+    const channel = supabase
+      .channel("orders_realtime_sync")
+      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => {
+        onChange();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   },
 };

@@ -63,7 +63,7 @@ class GitHubUpdateService {
           }
           return {
             autoCheck: true,
-            autoInstall: false,
+            autoInstall: true,
             ...parsed,
             repo,
           };
@@ -75,7 +75,7 @@ class GitHubUpdateService {
     return {
       repo: DEFAULT_GITHUB_REPO,
       autoCheck: true,
-      autoInstall: false,
+      autoInstall: true,
     };
   }
 
@@ -411,6 +411,76 @@ class GitHubUpdateService {
       };
     }
   }
+
+  /**
+   * Starts zero-touch background update monitoring:
+   * - On desktop installations (run-local-server.mjs), watches `/api/health` for new background GitHub builds
+   * - On online web/Vercel deployments, checks GitHub releases/commits and Service Worker updates
+   * - Automatically applies updates without requiring any manual button click while preserving 100% of data
+   */
+  public startZeroTouchAutoUpdate(): () => void {
+    if (typeof window === "undefined") return () => {};
+
+    let knownLocalBuildId: string | null = null;
+    let isReloadingForUpdate = false;
+
+    const checkLocalDesktopBuild = async () => {
+      if (isReloadingForUpdate) return;
+      try {
+        const res = await fetch(`/api/health?_t=${Date.now()}`, { cache: "no-store" });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data?.buildId) {
+          const nextBuildId = String(data.buildId);
+          if (!knownLocalBuildId) {
+            knownLocalBuildId = nextBuildId;
+          } else if (knownLocalBuildId !== nextBuildId && !data.isUpdating) {
+            knownLocalBuildId = nextBuildId;
+            isReloadingForUpdate = true;
+            await this.performUpdate();
+          }
+        }
+      } catch {
+        // Not running on local desktop server or offline
+      }
+    };
+
+    const checkRemoteGitHubUpdate = async () => {
+      if (isReloadingForUpdate) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      const settings = this.getSettings();
+      if (!settings.autoCheck) return;
+      try {
+        const info = await this.checkForUpdates(false);
+        if (info.hasUpdate && settings.autoInstall) {
+          const lastAppliedVersion = localStorage.getItem("restocash_auto_applied_version");
+          if (lastAppliedVersion !== info.latestVersion) {
+            localStorage.setItem("restocash_auto_applied_version", info.latestVersion);
+            isReloadingForUpdate = true;
+            await this.performUpdate();
+          }
+        }
+      } catch {
+        // ignore offline errors
+      }
+    };
+
+    void checkLocalDesktopBuild();
+    const localTimer = window.setInterval(checkLocalDesktopBuild, 25000);
+    const remoteTimer = window.setInterval(checkRemoteGitHubUpdate, 120000);
+    const onOnline = () => {
+      void checkLocalDesktopBuild();
+      void checkRemoteGitHubUpdate();
+    };
+    window.addEventListener("online", onOnline);
+
+    return () => {
+      window.clearInterval(localTimer);
+      window.clearInterval(remoteTimer);
+      window.removeEventListener("online", onOnline);
+    };
+  }
 }
 
 export const githubUpdateService = new GitHubUpdateService();
+

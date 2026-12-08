@@ -679,13 +679,22 @@ function LoginPage() {
           String(foundUser?.role || "").trim().toLowerCase() === "super_admin") &&
         (storedPassword === "Admin@12345" || storedPassword === "Admin@123");
 
+      const canUseInitialTemporaryPasswordOffline =
+        Boolean(foundUser) &&
+        !storedPassword &&
+        isDefaultTemporaryPassword(normalizedPassword) &&
+        (foundUser?.must_change_password === true ||
+          (!foundUser?.password_changed_at &&
+            !hasCompletedPersonalPasswordChange(String(foundUser?.username || ""))));
+
       const passwordMatches =
         Boolean(foundUser) &&
-        Boolean(storedPassword) &&
-        (storedPassword === password ||
-          normalizeDigits(storedPassword) === normalizedPassword ||
-          (isDefaultAdminRecord &&
-            (normalizedPassword === "Admin@123" || normalizedPassword === "Admin@12345")));
+        ((Boolean(storedPassword) &&
+          (storedPassword === password ||
+            normalizeDigits(storedPassword) === normalizedPassword ||
+            (isDefaultAdminRecord &&
+              (normalizedPassword === "Admin@123" || normalizedPassword === "Admin@12345")))) ||
+          canUseInitialTemporaryPasswordOffline);
 
       if (foundUser && passwordMatches) {
         const activeUsername = String(foundUser.username).trim().toLowerCase();

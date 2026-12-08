@@ -987,6 +987,14 @@ function CaptainPage() {
             attachIncomingSelfOrderToTable(ev.data.order || ev.data.payload, true);
           } else if (ev.data?.type === "TABLE_ASSISTANCE_REQUEST" && ev.data?.payload) {
             upsertAssistanceAlert(ev.data.payload, true);
+          } else if (ev.data?.type === "ORDER_READY_FROM_KITCHEN" && ev.data?.payload) {
+            const p = ev.data.payload;
+            tableOrdersStore.markKitchenCompletedByTableId(
+              p.tableId || "",
+              p.tableNumber,
+              p.orderId,
+            );
+            queryClient.invalidateQueries({ queryKey: ["tables"] });
           } else if (ev.data?.type === "ORDER_DELIVERED" && ev.data?.payload) {
             tableOrdersStore.markDeliveredByOrderOrTable(ev.data.payload);
             queryClient.invalidateQueries({ queryKey: ["tables"] });

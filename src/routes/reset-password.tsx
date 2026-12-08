@@ -364,17 +364,90 @@ function ResetPasswordPage() {
     setSaving(true);
     try {
       const nowIso = new Date().toISOString();
+      const isBrowserOnline =
+        typeof navigator === "undefined" || navigator.onLine !== false;
       const {
         data: { session },
-      } = await supabase.auth.getSession();
+      } = await supabase.auth.getSession().catch(() => ({ data: { session: null } }));
 
-      // 1. Update password & personal email in Supabase Auth & profiles when a session exists
-      if (session?.user?.id) {
+      const sessionMatchesFirstLoginUser =
+        Boolean(session?.user?.id) &&
+        (!firstLoginUser ||
+          String(session?.user?.id) === String(firstLoginUser.id) ||
+          String(session?.user?.email || "").trim().toLowerCase() ===
+            String(firstLoginUser.email || "").trim().toLowerCase() ||
+          String(session?.user?.user_metadata?.username || "").trim().toLowerCase() ===
+            String(firstLoginUser.username || "").trim().toLowerCase());
+
+      // 1. Update password & personal email in Supabase Auth & profiles when online and a valid session exists
+      if (resetMode === "recovery") {
+        if (!session?.user?.id) {
+          throw new Error(
+            isEn
+              ? "Recovery session expired. Please request a new reset link."
+              : "انتهت جلسة إعادة التعيين. يرجى طلب رابط استعادة جديد.",
+          );
+        }
         await authService.completeOwnPasswordReset(
           normalizedPassword,
           normalizedEmail,
         );
-      } else if (resetMode !== "first-login" || !firstLoginUser) {
+      } else if (resetMode === "first-login" && firstLoginUser) {
+        if (isBrowserOnline) {
+          try {
+            if (sessionMatchesFirstLoginUser) {
+              await authService.completeOwnPasswordReset(
+                normalizedPassword,
+                normalizedEmail,
+              );
+            } else if (
+              session?.user?.id &&
+              firstLoginUser.id &&
+              !String(firstLoginUser.id).startsWith("u-")
+            ) {
+              await authService.updateManagedUserPassword(
+                firstLoginUser.id,
+                normalizedPassword,
+              );
+            } else {
+              // Attempt direct sign-in with the temporary password to complete self-service reset in cloud
+              const candidateEmails = Array.from(
+                new Set(
+                  [
+                    firstLoginUser.email ? firstLoginUser.email.trim().toLowerCase() : "",
+                    `${firstLoginUser.username.trim().toLowerCase()}@restocash.com`,
+                  ].filter(Boolean),
+                ),
+              );
+              for (const emailCandidate of candidateEmails) {
+                const { data: signInData, error: signInErr } =
+                  await supabase.auth.signInWithPassword({
+                    email: emailCandidate,
+                    password: DEFAULT_NEW_USER_PASSWORD,
+                  });
+                if (!signInErr && signInData?.session?.user?.id) {
+                  await authService.completeOwnPasswordReset(
+                    normalizedPassword,
+                    normalizedEmail,
+                  );
+                  break;
+                }
+              }
+            }
+          } catch (cloudResetErr: any) {
+            const msg = String(cloudResetErr?.message || "").toLowerCase();
+            if (
+              msg.includes("مرتبط بحساب آخر") ||
+              msg.includes("مسجّل بالفعل") ||
+              msg.includes("email_already_exists")
+            ) {
+              throw cloudResetErr;
+            }
+            // Otherwise (offline / pending cloud user creation), local save + queueUserChange below will sync automatically when online
+            console.warn("[FirstLoginReset] Queuing password update for cloud sync:", cloudResetErr);
+          }
+        }
+      } else {
         throw new Error(
           isEn
             ? "Recovery session expired. Please request a new reset link."
@@ -384,8 +457,9 @@ function ResetPasswordPage() {
 
       // 2. Synchronize the updated personal email & password and clear must_change_password in erpStore
       const targetEmail = (
-        session?.user?.email ||
+        (sessionMatchesFirstLoginUser ? session?.user?.email : "") ||
         firstLoginUser?.email ||
+        session?.user?.email ||
         ""
       )
         .trim()
@@ -405,53 +479,79 @@ function ResetPasswordPage() {
         return (
           (Boolean(targetUsername) && uname === targetUsername) ||
           (Boolean(targetEmail) && uemail === targetEmail) ||
-          (Boolean(session?.user?.id) && String(u.id) === String(session?.user?.id)) ||
-          (Boolean(firstLoginUser?.id) && String(u.id) === String(firstLoginUser?.id))
+          (Boolean(firstLoginUser?.id) && String(u.id) === String(firstLoginUser?.id)) ||
+          (Boolean(sessionMatchesFirstLoginUser && session?.user?.id) &&
+            String(u.id) === String(session?.user?.id))
         );
       });
 
-      if (matchedLocalUser) {
-        const updatedUser: SystemUser = {
-          ...matchedLocalUser,
-          email: normalizedEmail,
-          password: normalizedPassword,
-          must_change_password: false,
-          password_changed_at: nowIso,
-        };
-        erpStore.upsertUser(updatedUser);
-
-        // Also update the linked HR employee's email if found
-        const matchedEmp = (erpStore.getState().employees || []).find(
-          (emp) =>
-            (updatedUser.employee_code &&
-              emp.employee_code === updatedUser.employee_code) ||
-            emp.name.trim() === updatedUser.full_name.trim(),
-        );
-        if (matchedEmp) {
-          erpStore.updateEmployee(matchedEmp.id, {
+      const resolvedUser: SystemUser = matchedLocalUser
+        ? {
+            ...matchedLocalUser,
             email: normalizedEmail,
-          });
+            password: normalizedPassword,
+            must_change_password: false,
+            password_changed_at: nowIso,
+          }
+        : {
+            id: firstLoginUser?.id || session?.user?.id || `u-${Date.now()}`,
+            username: targetUsername || normalizedEmail.split("@")[0],
+            full_name: firstLoginUser?.fullName || targetUsername || normalizedEmail.split("@")[0],
+            email: normalizedEmail,
+            phone: "",
+            role: (firstLoginUser?.role as any) || "cashier",
+            password: normalizedPassword,
+            must_change_password: false,
+            password_changed_at: nowIso,
+            permissions: {},
+            created_at: nowIso,
+          };
+
+      erpStore.upsertUser(resolvedUser);
+
+      // Update active auth session storage if the user is completing first-login reset
+      if (resetMode === "first-login" && typeof window !== "undefined") {
+        if (localStorage.getItem("restocash_auth_user")) {
+          localStorage.setItem("restocash_auth_user", normalizedEmail);
         }
-
-        // Queue profile email sync to Supabase
-        await queueUserChange({
-          kind: "upsert",
-          userId: updatedUser.id,
-          username: updatedUser.username,
-          profile: {
-            id: updatedUser.id,
-            username: updatedUser.username,
-            email: normalizedEmail,
-            full_name: updatedUser.full_name,
-            phone: updatedUser.phone,
-            role: updatedUser.role,
-            permissions: updatedUser.permissions,
-          },
-        }).catch(() => undefined);
+        sessionStorage.setItem("restocash_auth_user", normalizedEmail);
       }
 
+      // Also update the linked HR employee's email if found
+      const matchedEmp = (erpStore.getState().employees || []).find(
+        (emp) =>
+          (resolvedUser.employee_code &&
+            emp.employee_code === resolvedUser.employee_code) ||
+          emp.name.trim() === resolvedUser.full_name.trim(),
+      );
+      if (matchedEmp) {
+        erpStore.updateEmployee(matchedEmp.id, {
+          email: normalizedEmail,
+        });
+      }
+
+      // Queue profile email + new password sync to Supabase (merges into pending create if created offline!)
+      await queueUserChange({
+        kind: "upsert",
+        userId: resolvedUser.id,
+        username: resolvedUser.username,
+        password: normalizedPassword,
+        profile: {
+          id: resolvedUser.id,
+          employee_code: resolvedUser.employee_code,
+          username: resolvedUser.username,
+          email: normalizedEmail,
+          full_name: resolvedUser.full_name,
+          phone: resolvedUser.phone,
+          role: resolvedUser.role,
+          must_change_password: false,
+          password_changed_at: nowIso,
+          permissions: resolvedUser.permissions,
+        },
+      }).catch(() => undefined);
+
       const resolvedUsername = String(
-        matchedLocalUser?.username || targetUsername || "",
+        resolvedUser.username || targetUsername || "",
       )
         .trim()
         .toLowerCase();
@@ -464,8 +564,10 @@ function ResetPasswordPage() {
         sessionStorage.removeItem(FORCE_PASSWORD_RESET_SESSION_KEY);
       }
 
-      // Push updated directory snapshot immediately to Supabase
-      await pushUsersDirectorySnapshotToSupabase().catch(() => undefined);
+      // Push updated directory snapshot immediately to Supabase when online
+      if (isBrowserOnline) {
+        await pushUsersDirectorySnapshotToSupabase().catch(() => undefined);
+      }
 
       setSuccess(true);
       setPassword("");

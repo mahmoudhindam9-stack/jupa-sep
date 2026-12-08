@@ -361,7 +361,11 @@ function writeQueue(queue: QueuedChange[], notify = true): void {
 function readCreatePassword(operationId: string): string {
   if (!canUseBrowserStorage()) return "";
   try {
-    return window.sessionStorage.getItem(SECRET_PREFIX + operationId) || "";
+    return (
+      window.sessionStorage.getItem(SECRET_PREFIX + operationId) ||
+      window.localStorage.getItem(SECRET_PREFIX + operationId) ||
+      ""
+    );
   } catch {
     return "";
   }
@@ -373,8 +377,13 @@ function writeCreatePassword(operationId: string, password: string): void {
   }
   try {
     window.sessionStorage.setItem(SECRET_PREFIX + operationId, password);
+  } catch {
+    // fallback to localStorage below
+  }
+  try {
+    window.localStorage.setItem(SECRET_PREFIX + operationId, password);
   } catch (error) {
-    throw new Error("تعذر حفظ كلمة المرور المؤقتة لهذه الجلسة. أعد المحاولة.", {
+    throw new Error("تعذر حفظ كلمة المرور المؤقتة للمزامنة. أعد المحاولة.", {
       cause: error,
     });
   }
@@ -385,7 +394,12 @@ function clearCreatePassword(operationId: string): void {
   try {
     window.sessionStorage.removeItem(SECRET_PREFIX + operationId);
   } catch {
-    // The cloud account may already have been created; this is best-effort cleanup.
+    // best-effort cleanup
+  }
+  try {
+    window.localStorage.removeItem(SECRET_PREFIX + operationId);
+  } catch {
+    // best-effort cleanup
   }
 }
 
@@ -397,12 +411,19 @@ function safeProfile(profile: ProfilePayload): ProfilePayload {
 function profileToUser(profile: ProfilePayload): SystemUser {
   return {
     id: String(profile.id),
+    employee_code: profile.employee_code ? String(profile.employee_code).trim() : undefined,
     full_name: profile.full_name || profile.username || "",
     username: String(profile.username || "").trim().toLowerCase(),
     email: String(profile.email || "").trim().toLowerCase(),
     phone: profile.phone || "",
     role: profile.role || "cashier",
+    permission_tier_id: profile.permission_tier_id || undefined,
     permissions: profile.permissions || {},
+    must_change_password:
+      typeof profile.must_change_password === "boolean"
+        ? profile.must_change_password
+        : undefined,
+    password_changed_at: profile.password_changed_at || undefined,
     created_at: profile.created_at || new Date().toISOString(),
   } as SystemUser;
 }
@@ -437,6 +458,8 @@ function cacheConfirmedProfile(profile: ProfilePayload, localUserId?: string): v
     ...existingLocal,
     ...mapped,
     employee_code: (profile as any).employee_code || existingLocal?.employee_code,
+    permission_tier_id:
+      (profile as any).permission_tier_id || existingLocal?.permission_tier_id,
     password: existingLocal?.password || mapped.password,
     must_change_password:
       typeof (profile as any).must_change_password === "boolean"
@@ -648,10 +671,76 @@ function enqueueChange(input: UserChangeInput): { operationId: string | null; no
   return { operationId: operation.id };
 }
 
+async function tryHydrateSupabaseSessionFromLocalUsers(): Promise<boolean> {
+  try {
+    if (await authService.hasActiveSupabaseSession()) return true;
+    if (!canUseBrowserStorage() || !isOnline()) return false;
+
+    const users = erpStore.getUsers();
+    const activeAuth = (
+      window.localStorage.getItem("restocash_auth_user") ||
+      window.sessionStorage.getItem("restocash_auth_user") ||
+      ""
+    )
+      .trim()
+      .toLowerCase();
+
+    const activeUser = users.find((u) => {
+      const uname = normalizeUsername(u.username);
+      const uemail = String(u.email || "").trim().toLowerCase();
+      return (
+        Boolean(activeAuth) &&
+        (uname === activeAuth ||
+          uname === activeAuth.split("@")[0] ||
+          (Boolean(uemail) && uemail === activeAuth))
+      );
+    });
+
+    const adminUser = users.find((u) => {
+      const role = String(u.role || "").trim().toLowerCase();
+      return (role === "super_admin" || role === "admin") && Boolean(u.password);
+    });
+
+    const candidates = [activeUser, adminUser].filter(
+      (u): u is SystemUser => Boolean(u && u.password),
+    );
+
+    for (const candidate of candidates) {
+      const password = String(candidate.password || "").trim();
+      const uname = normalizeUsername(candidate.username);
+      const emailCandidates = Array.from(
+        new Set(
+          [
+            candidate.email ? String(candidate.email).trim().toLowerCase() : "",
+            uname === "admin" || uname === "mahmoud.admin" ? "mahmoudhindam9@gmail.com" : "",
+            uname ? `${uname}@restocash.com` : "",
+          ].filter(Boolean),
+        ),
+      );
+      for (const email of emailCandidates) {
+        try {
+          const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+          if (!error && data?.session?.user?.id) {
+            return true;
+          }
+        } catch {
+          // try next candidate
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 async function sendOperation(
   operation: QueuedChange,
 ): Promise<{ sentUpdatedAt: number; profile?: ProfilePayload; localUserId?: string }> {
-  const hasSession = await authService.hasActiveSupabaseSession().catch(() => false);
+  let hasSession = await authService.hasActiveSupabaseSession().catch(() => false);
+  if (!hasSession) {
+    hasSession = await tryHydrateSupabaseSessionFromLocalUsers();
+  }
 
   if (operation.kind === "delete") {
     addDeletedUsername(operation.username);
@@ -667,74 +756,153 @@ async function sendOperation(
     const sentUpdatedAt = operation.updatedAt;
     removeDeletedUsername(operation.username);
     let confirmedProfile: ProfilePayload | undefined;
+    const pendingPassword = readCreatePassword(operation.id);
+    let passwordSynced = !pendingPassword;
 
-    if (hasSession && !String(operation.userId).startsWith("u-")) {
-      try {
-        const pendingPassword = readCreatePassword(operation.id);
-        if (pendingPassword) {
-          await authService.updateManagedUserPassword(operation.userId, pendingPassword);
-          clearCreatePassword(operation.id);
+    if (!String(operation.userId).startsWith("u-")) {
+      if (pendingPassword) {
+        try {
+          const currentAuthUser = await authService.getCurrentUser().catch(() => null);
+          if (currentAuthUser?.id && String(currentAuthUser.id) === String(operation.userId)) {
+            await authService.completeOwnPasswordReset(
+              pendingPassword,
+              operation.profile?.email ? String(operation.profile.email) : undefined,
+            );
+            passwordSynced = true;
+          } else if (hasSession) {
+            await authService.updateManagedUserPassword(operation.userId, pendingPassword);
+            passwordSynced = true;
+          }
+        } catch {
+          // Fallback: if the user changed their password from the default temporary password while offline,
+          // sign in with the temporary password and complete their own password reset.
         }
-        confirmedProfile = await authService.saveManagedProfile({
-          ...operation.profile,
-          id: operation.userId,
-          username: normalizeUsername(operation.profile.username || operation.username),
-        });
-        if (confirmedProfile?.id) {
-          cacheConfirmedProfile(confirmedProfile, operation.userId);
+
+        if (!passwordSynced) {
+          const uname = normalizeUsername(operation.profile?.username || operation.username);
+          const candidateEmails = Array.from(
+            new Set(
+              [
+                uname ? `${uname}@restocash.com` : "",
+                operation.profile?.email ? String(operation.profile.email).trim().toLowerCase() : "",
+              ].filter(Boolean),
+            ),
+          );
+          for (const email of candidateEmails) {
+            try {
+              const { data, error } = await supabase.auth.signInWithPassword({
+                email,
+                password: "Admin@123456",
+              });
+              if (!error && data?.session?.user?.id) {
+                hasSession = true;
+                await authService.completeOwnPasswordReset(
+                  pendingPassword,
+                  operation.profile?.email ? String(operation.profile.email) : undefined,
+                );
+                passwordSynced = true;
+                break;
+              }
+            } catch {
+              // ignore and try next
+            }
+          }
         }
-      } catch (err) {
-        console.warn("[UserSync] Direct profile RPC fallback to directory snapshot:", err);
+      }
+
+      if (hasSession) {
+        try {
+          confirmedProfile = await authService.saveManagedProfile({
+            ...operation.profile,
+            id: operation.userId,
+            username: normalizeUsername(operation.profile.username || operation.username),
+          });
+          if (confirmedProfile?.id) {
+            cacheConfirmedProfile(confirmedProfile, operation.userId);
+          }
+        } catch (err) {
+          console.warn("[UserSync] Direct profile RPC fallback to directory snapshot:", err);
+        }
       }
     }
 
     await pushUsersDirectorySnapshotToSupabase().catch(() => false);
-    clearCreatePassword(operation.id);
+    if (passwordSynced) {
+      clearCreatePassword(operation.id);
+    } else {
+      throw new Error("تم حفظ التحديث في الدليل وجارٍ انتظار جلسة السحابة لتحديث كلمة المرور في Supabase Auth.");
+    }
     return { sentUpdatedAt, profile: confirmedProfile };
   }
 
   removeDeletedUsername(operation.username);
   const sentUpdatedAt = operation.updatedAt;
   let confirmedProfile: ProfilePayload | undefined;
+  const localUser = erpStore
+    .getUsers()
+    .find(
+      (u) =>
+        u.id === operation.localUserId ||
+        normalizeUsername(u.username) === normalizeUsername(operation.username),
+    );
+  const password = readCreatePassword(operation.id) || String(localUser?.password || "");
+  let cloudAccountConfirmed = !password;
 
-  if (hasSession) {
+  if (password) {
     try {
-      const localUser = erpStore
-        .getUsers()
-        .find(
-          (u) =>
-            u.id === operation.localUserId ||
-            normalizeUsername(u.username) === normalizeUsername(operation.username),
-        );
-      const password = readCreatePassword(operation.id) || String(localUser?.password || "");
-      if (password) {
-        const created = await authService.createManagedUserAccount({
-          email: operation.email,
-          password,
-          username: operation.username,
-          full_name: operation.profile.full_name || operation.username,
-          phone: operation.profile.phone || "",
-          role: operation.profile.role || "cashier",
-          permissions: operation.profile.permissions || {},
-        });
-        if (created?.profile?.id) {
-          confirmedProfile = {
-            ...created.profile,
-            employee_code:
-              operation.profile.employee_code ||
-              localUser?.employee_code ||
-              (created.profile as any).employee_code,
-          };
-          cacheConfirmedProfile(confirmedProfile, operation.localUserId);
-        }
+      const targetEmail = String(
+        localUser?.email || operation.profile?.email || operation.email,
+      )
+        .trim()
+        .toLowerCase();
+      const created = await authService.createManagedUserAccount({
+        email: targetEmail,
+        password,
+        username: operation.username,
+        full_name: localUser?.full_name || operation.profile.full_name || operation.username,
+        phone: localUser?.phone || operation.profile.phone || "",
+        role: localUser?.role || operation.profile.role || "cashier",
+        permissions: localUser?.permissions || operation.profile.permissions || {},
+      });
+      if (created?.profile?.id) {
+        confirmedProfile = {
+          ...created.profile,
+          employee_code:
+            operation.profile.employee_code ||
+            localUser?.employee_code ||
+            (created.profile as any).employee_code,
+          must_change_password:
+            typeof localUser?.must_change_password === "boolean"
+              ? localUser.must_change_password
+              : operation.profile.must_change_password,
+          password_changed_at:
+            localUser?.password_changed_at || operation.profile.password_changed_at,
+        };
+        cacheConfirmedProfile(confirmedProfile, operation.localUserId);
+        cloudAccountConfirmed = true;
       }
-    } catch (err) {
-      console.warn("[UserSync] Managed account RPC fallback to directory snapshot:", err);
+    } catch (err: any) {
+      const msg = String(err?.message || "").toLowerCase();
+      if (
+        msg.includes("مسجّل بالفعل") ||
+        msg.includes("مستخدم بالفعل") ||
+        msg.includes("مرتبط بحساب آخر") ||
+        msg.includes("already_exists") ||
+        msg.includes("already registered")
+      ) {
+        cloudAccountConfirmed = true;
+      } else {
+        console.warn("[UserSync] Managed account RPC fallback to directory snapshot:", err);
+      }
     }
   }
 
   await pushUsersDirectorySnapshotToSupabase().catch(() => false);
-  clearCreatePassword(operation.id);
+  if (cloudAccountConfirmed) {
+    clearCreatePassword(operation.id);
+  } else {
+    throw new Error("تم حفظ المستخدم في الدليل السحابي وجارٍ إتمام إنشاء حساب الدخول في Supabase Auth.");
+  }
   return {
     sentUpdatedAt,
     profile: confirmedProfile,

@@ -8,19 +8,19 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "dev": "vite",
-    "dev:host": "vite dev --host 0.0.0.0 --port 8080",
-    "build": "vite build && node scripts/build-complete.js",
-    "build:dev": "vite build --mode development",
-    "preview": "vite preview",
-    "lint": "eslint .",
+    "dev": "vite --config config/vite.config.ts",
+    "dev:host": "vite dev --config config/vite.config.ts --host 0.0.0.0 --port 8080",
+    "build": "vite build --config config/vite.config.ts && node scripts/build-complete.js",
+    "build:dev": "vite build --config config/vite.config.ts --mode development",
+    "preview": "vite preview --config config/vite.config.ts",
+    "lint": "eslint -c config/eslint.config.js .",
     "typecheck": "tsc --noEmit",
     "verify:financial": "node scripts/verify-financial-sync.cjs",
     "verify:journal": "node scripts/verify-journal-numbering-and-account-report.cjs",
     "verify:cleanup": "node scripts/verify-cleanup.cjs",
     "verify:restaurant-flow": "node scripts/verify-restaurant-flow.cjs",
-    "format": "prettier --write .",
-    "test": "vitest"
+    "format": "prettier --config config/.prettierrc --ignore-path config/.prettierignore --write .",
+    "test": "vitest --config config/vitest.config.ts"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",

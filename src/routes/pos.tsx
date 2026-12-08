@@ -59,7 +59,11 @@ import { menuService } from "@/features/menu/services/menuService";
 import { inventoryService } from "@/features/inventory/services/inventoryService";
 import { useToast } from "@/hooks/use-toast";
 import { useTableOrders } from "@/shared/hooks/useTableOrders";
-import { tableOrdersStore, TableOrder } from "@/shared/services/tableOrdersStore";
+import {
+  tableOrdersStore,
+  TableOrder,
+  generatePermanentOrderUuid,
+} from "@/shared/services/tableOrdersStore";
 import { MenuExportModal } from "@/components/MenuExportModal";
 import { AppMainNavbar } from "@/components/navigation/AppMainNavbar";
 import { AppBreadcrumbBar } from "@/components/navigation/AppBreadcrumbBar";
@@ -301,6 +305,8 @@ function Index() {
   const [editingCartLine, setEditingCartLine] = useState<CartLine | null>(null);
   const [activeTableOrderSentToKitchen, setActiveTableOrderSentToKitchen] =
     useState<boolean>(false);
+  const [activeTableOrderKitchenCompleted, setActiveTableOrderKitchenCompleted] =
+    useState<boolean>(false);
   const [activeTableKitchenOrderId, setActiveTableKitchenOrderId] = useState<string | null>(null);
   const [activeTableOrderId, setActiveTableOrderId] = useState<string | null>(null);
   const [activeTableNumber, setActiveTableNumber] = useState<number | null>(null);
@@ -312,9 +318,7 @@ function Index() {
       try {
         const { data, error } = await (supabase as any)
           .from("orders")
-          .select(
-            "id,order_number,table_id,total,subtotal,tax,pricing_currency,payment_currency,payment_exchange_rate,payment_amount,status,items,notes,order_type,created_at",
-          )
+          .select("*")
           .in("status", ["pending", "preparing", "ready"])
           .ilike("notes", "%[SENT_TO_CASHIER]%")
           .order("created_at", { ascending: false })
@@ -392,7 +396,11 @@ function Index() {
                   ? Number((row as any).payment_amount)
                   : undefined,
               status: "sent_to_cashier",
-              sentToKitchen: notesStr.includes("[SENT_TO_KITCHEN]") || row.status === "preparing",
+              sentToKitchen:
+                notesStr.includes("[SENT_TO_KITCHEN]") ||
+                row.status === "preparing" ||
+                row.status === "ready",
+              kitchenCompleted: row.status === "ready" || row.status === "delivered",
               sentToCashier: true,
               is_self_order:
                 notesStr.includes("[SELF_ORDER_ACTIVE]") ||
@@ -486,6 +494,7 @@ function Index() {
     setOrderType(tableOrder.order_type || "dine_in");
     setOrderNotes(cleanedNotes);
     setActiveTableOrderSentToKitchen(!!tableOrder.sentToKitchen);
+    setActiveTableOrderKitchenCompleted(!!tableOrder.kitchenCompleted);
     setActiveTableKitchenOrderId(resolvedDbOrderId);
     setActiveTableOrderId(tableOrder.id);
     setActiveTableNumber(tableOrder.table_number || null);
@@ -1048,60 +1057,137 @@ function Index() {
           : null) ||
         (activeTableOrderId && uuidRegex.test(activeTableOrderId) ? activeTableOrderId : null);
 
+      const permanentOrderId = existingSupabaseOrderId || generatePermanentOrderUuid();
+
       const isFromCaptainOrSelfOrder = Boolean(
         existingSupabaseOrderId || activeTableOrderId || activeTableOrderSentToKitchen,
       );
 
-      const paidPayload = {
-        ...payload,
-        // Once Cashier finishes checkout and collects cash for a Captain/Self-Order, mark it 'served'
-        // so it disappears from Captain's pending list immediately!
-        status: isFromCaptainOrSelfOrder ? "served" : payload.status,
-        notes: isFromCaptainOrSelfOrder
-          ? `${payload.notes ? payload.notes + " | " : ""}[CASHIER_PAID]`
-          : payload.notes,
+      // Determine table number label for kitchen/captain routing
+      const matchedTableForNotes = (tablesQuery.data || []).find(
+        (t) =>
+          (selectedTable && t.id === selectedTable) ||
+          (activeTableNumber && Number(t.number) === Number(activeTableNumber)),
+      );
+      const resolvedTableNumForNotes =
+        activeTableNumber ||
+        matchedTableForNotes?.number ||
+        parseInt(String(selectedTable || "").replace(/^tbl-/, ""), 10) ||
+        0;
+
+      // Keep order in 'preparing' status for the kitchen/oven unless the kitchen already marked it completed!
+      const targetOrderStatus = activeTableOrderKitchenCompleted ? "served" : "preparing";
+
+      let enrichedNotes = payload.notes || "";
+      if (
+        orderType === "dine_in" &&
+        resolvedTableNumForNotes > 0 &&
+        !enrichedNotes.includes("[طاولة:")
+      ) {
+        enrichedNotes = `[طاولة: ${resolvedTableNumForNotes}]${enrichedNotes ? " | " + enrichedNotes : ""}`;
+      }
+      if (!activeTableOrderKitchenCompleted && !enrichedNotes.includes("[SENT_TO_KITCHEN]")) {
+        enrichedNotes = `[SENT_TO_KITCHEN]${enrichedNotes ? " | " + enrichedNotes : ""}`;
+      }
+      if (!enrichedNotes.includes("[CASHIER_PAID]")) {
+        enrichedNotes = `${enrichedNotes ? enrichedNotes + " | " : ""}[CASHIER_PAID]`;
+      }
+
+      const basePaidPayload: Record<string, any> = {
+        id: permanentOrderId,
+        subtotal: payload.subtotal,
+        tax: payload.tax,
+        total: payload.total,
+        payment_method: payload.payment_method,
+        order_type: payload.order_type,
+        table_id: payload.table_id,
+        status: targetOrderStatus,
+        notes: enrichedNotes || null,
+        items: payload.items,
+      };
+
+      const paidPayload: Record<string, any> = {
+        ...basePaidPayload,
+        pricing_currency: payload.pricing_currency,
+        payment_currency: payload.payment_currency,
+        payment_exchange_rate: payload.payment_exchange_rate,
+        payment_amount: payload.payment_amount,
       };
 
       let data: any = null;
       try {
-        if (existingSupabaseOrderId) {
-          const updateRes = await (supabase as any)
+        const firstTry = await (supabase as any)
+          .from("orders")
+          .upsert(paidPayload, { onConflict: "id" })
+          .select("*")
+          .single();
+
+        if (!firstTry.error && firstTry.data) {
+          data = firstTry.data;
+        } else {
+          // Fallback to base columns if optional currency columns are not migrated on live DB
+          const fallbackTry = await (supabase as any)
             .from("orders")
-            .update(paidPayload)
-            .eq("id", existingSupabaseOrderId)
-            .select(
-              "id,order_number,subtotal,tax,total,pricing_currency,payment_currency,payment_exchange_rate,payment_amount,payment_method,order_type,table_id,status,notes,items,created_at",
-            )
+            .upsert(basePaidPayload, { onConflict: "id" })
+            .select("*")
             .single();
 
-          if (!updateRes.error && updateRes.data) {
-            data = updateRes.data;
-          }
-        }
-
-        if (!data) {
-          const res = await (supabase as any)
-            .from("orders")
-            .insert(paidPayload)
-            .select(
-              "id,order_number,subtotal,tax,total,pricing_currency,payment_currency,payment_exchange_rate,payment_amount,payment_method,order_type,table_id,status,notes,items,created_at",
-            )
-            .single();
-          if (res.error) throw res.error;
-          data = res.data;
+          if (fallbackTry.error) throw fallbackTry.error;
+          data = {
+            ...paidPayload,
+            ...fallbackTry.data,
+          };
         }
       } catch (sbErr) {
-        console.warn("Supabase order save failed, using local fallback:", sbErr);
-        const localId = existingSupabaseOrderId || "local-" + Date.now();
+        console.warn("Supabase order save failed, queueing offline sync & using local fallback:", sbErr);
         const localOrderNumber = 1000 + Math.floor(Math.random() * 9000);
+        const nowIso = new Date().toISOString();
         data = {
-          id: localId,
-          order_number: localOrderNumber,
           ...paidPayload,
+          id: permanentOrderId,
+          order_number: localOrderNumber,
           shift_id: currentShift.id,
           shift_number: currentShift.shift_number,
-          created_at: new Date().toISOString(),
+          created_at: nowIso,
         };
+        tableOrdersStore.enqueueOfflineOrderSync({
+          id: permanentOrderId,
+          operation: "upsert",
+          payload: {
+            ...paidPayload,
+            created_at: nowIso,
+          },
+        });
+      }
+
+      // Broadcast to Kitchen/Oven immediately if order still needs kitchen preparation
+      if (!activeTableOrderKitchenCompleted) {
+        if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+          try {
+            const bc = new BroadcastChannel("restocash_self_orders_bc");
+            bc.postMessage({
+              type: "NEW_OVEN_ORDER",
+              payload: {
+                id: data.id,
+                order_id: data.id,
+                order_number: data.order_number,
+                table_id: data.table_id,
+                table_number: resolvedTableNumForNotes || null,
+                order_type: data.order_type,
+                status: data.status,
+                notes: data.notes,
+                items: data.items || payload.items,
+                subtotal: data.subtotal,
+                tax: data.tax,
+                total: data.total,
+                created_at: data.created_at,
+              },
+            });
+            bc.close();
+          } catch {
+            // ignore BroadcastChannel error
+          }
+        }
       }
 
       try {
@@ -1157,22 +1243,22 @@ function Index() {
         console.error("Inventory deduction failed during order placement:", deductionResult.error);
       }
 
-      // Ensure both activeTableKitchenOrderId and activeTableOrderId are marked served in Supabase
+      // Ensure any secondary linked UUIDs are synced without prematurely hiding an order still preparing in kitchen
       const idsToClose = Array.from(
         new Set([activeTableKitchenOrderId, activeTableOrderId, existingSupabaseOrderId]),
-      ).filter((id): id is string => Boolean(id && uuidRegex.test(id)));
+      ).filter((id): id is string => Boolean(id && uuidRegex.test(id) && id !== data.id));
 
       for (const closeId of idsToClose) {
         try {
           await supabase
             .from("orders")
             .update({
-              status: "served",
-              notes: `${payload.notes ? payload.notes + " | " : ""}[CASHIER_PAID]`,
+              status: targetOrderStatus,
+              notes: enrichedNotes,
             })
             .eq("id", closeId);
         } catch (err) {
-          console.error("Failed to mark order served:", err);
+          console.error("Failed to sync linked order status:", err);
         }
       }
 
@@ -1273,6 +1359,7 @@ function Index() {
         tableNumber: activeTableNumber,
       });
       setActiveTableOrderSentToKitchen(false);
+      setActiveTableOrderKitchenCompleted(false);
       setActiveTableKitchenOrderId(null);
       setActiveTableOrderId(null);
       setActiveTableNumber(null);
@@ -2756,25 +2843,13 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
         title: "طباعة مباشرة",
         description: "تم إرسال الإيصال مباشرة إلى الطابعة الحرارية المتصلة 🖨️",
       });
-      printerService.printReceipt(receiptData);
     } else {
       toast({
         title: "جاري إرسال أمر الطباعة",
         description: "جاري فتح نافذة طباعة الإيصال 🖨️",
       });
-
-      // Execute window.print() synchronously immediately
-      try {
-        window.print();
-      } catch (err) {
-        console.warn("window.print failed, opening print popup window:", err);
-      }
-
-      // Also open popup fallback if iframe blocks window.print
-      setTimeout(() => {
-        printerService.printHtmlWindow(receiptData);
-      }, 100);
     }
+    void printerService.printReceipt(receiptData);
   };
 
   return (

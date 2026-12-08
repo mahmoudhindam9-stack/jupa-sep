@@ -6339,6 +6339,7 @@ export class ERPStore {
         unit_price: number;
         total?: number;
       }>;
+      is_custody?: boolean;
     },
   ) {
     const voucher = this.state.vouchers.find((v) => v.id === voucherId);
@@ -6548,6 +6549,9 @@ export class ERPStore {
     }
     if (updates.employee_name !== undefined) {
       voucher.employee_name = updates.employee_name || undefined;
+    }
+    if (updates.is_custody !== undefined) {
+      voucher.is_custody = Boolean(updates.is_custody);
     }
     voucher.notes = updates.notes !== undefined ? updates.notes : voucher.notes;
     if (updates.attachment !== undefined) voucher.attachment = updates.attachment;
@@ -11142,12 +11146,56 @@ export class ERPStore {
     cashier_name?: string;
     items_summary?: string;
   }): RestaurantRefundRecord {
+    const orderNum = Number(payload.order_number || 0);
+    const refundAmt = Number(payload.refund_amount || 0);
+    if (!Number.isFinite(refundAmt) || refundAmt <= 0) {
+      throw new Error("يجب أن يكون مبلغ المرتجع أكبر من صفر.");
+    }
+
+    const journalRef = `REF-${orderNum}`;
+    const orderSaleRef = `INV-${orderNum}`;
+
+    if (!this.state.restaurantRefundRecords) {
+      this.state.restaurantRefundRecords = [];
+    }
+
+    const existingRefundsForOrder = this.state.restaurantRefundRecords.filter(
+      (r) => Number(r.order_number) === orderNum,
+    );
+    const alreadyRefundedAmount = existingRefundsForOrder.reduce(
+      (sum, r) => sum + Number(r.refund_amount || 0),
+      0,
+    );
+
+    const hasRefundTxInTreasury = (this.state.treasuryTransactions || []).some(
+      (tx) => tx.type === "refund" && tx.related_entity_id === journalRef,
+    );
+
+    const originalSaleTx = (this.state.treasuryTransactions || []).find(
+      (tx) =>
+        tx.type === "sales" &&
+        (tx.related_entity_id === orderSaleRef ||
+          (typeof tx.note === "string" && tx.note.includes(`طلب رقم #${orderNum}`))),
+    );
+
+    if (originalSaleTx) {
+      const maxRefundable = Number(originalSaleTx.amount || 0);
+      if (alreadyRefundedAmount >= maxRefundable - 0.005) {
+        throw new Error(`الطلب رقم #${orderNum} تم استرجاعه بالكامل مسبقاً ولا يمكن استرجاعه مرتين.`);
+      }
+      if (alreadyRefundedAmount + refundAmt > maxRefundable + 0.01) {
+        throw new Error(
+          `مبلغ المرتجع (${refundAmt}) يتجاوز الرصيد القابل للاسترداد للطلب #${orderNum} (${(maxRefundable - alreadyRefundedAmount).toFixed(2)}).`,
+        );
+      }
+    } else if (existingRefundsForOrder.length > 0 || hasRefundTxInTreasury) {
+      throw new Error(`الطلب رقم #${orderNum} تم استرجاعه مسبقاً ولا يمكن استرجاعه مرتين.`);
+    }
+
     const currentShift = this.getActiveRestaurantShift() || this.getOrCreateActiveRestaurantShift();
     const currency = payload.currency || "EGP";
     const paymentMethod = payload.payment_method || "cash";
-    const refundAmt = Number(payload.refund_amount);
     const cashierName = payload.cashier_name || currentShift.cashier_name || "كاشير المطعم";
-    const journalRef = `REF-${payload.order_number}`;
 
     const refundRecord: RestaurantRefundRecord = {
       id: "ref-" + Date.now(),
@@ -11164,9 +11212,6 @@ export class ERPStore {
       items_summary: payload.items_summary,
     };
 
-    if (!this.state.restaurantRefundRecords) {
-      this.state.restaurantRefundRecords = [];
-    }
     this.state.restaurantRefundRecords.unshift(refundRecord);
 
     if (currentShift.generated_journal_refs) {

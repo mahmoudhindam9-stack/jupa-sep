@@ -813,14 +813,68 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
     }
 
     if (!options?.force) {
-      const { data: markerRow } = await (supabase as any)
-        .from("erp_store_state")
-        .select("id, state")
-        .eq("id", GOLIVE_RESET_CLOUD_MARKER_ID)
-        .maybeSingle();
+      const localState = erpStore.getState() as any;
+      const hasLocalOperationalData =
+        Boolean(localState?.production_golive_reset_2026_12_06) &&
+        ((localState?.vouchers?.length || 0) > 0 ||
+          (localState?.employeeCustodies?.length || 0) > 0 ||
+          (localState?.restaurantShifts?.length || 0) > 0 ||
+          (localState?.parkShifts?.length || 0) > 0 ||
+          (localState?.journalEntries?.length || 0) > 0 ||
+          (localState?.employees?.length || 0) > 1 ||
+          (localState?.users?.length || 0) > 1);
 
-      if (markerRow?.id === GOLIVE_RESET_CLOUD_MARKER_ID) {
+      const [{ data: markerRow }, { data: globalRow }] = await Promise.all([
+        (supabase as any)
+          .from("erp_store_state")
+          .select("id, state")
+          .eq("id", GOLIVE_RESET_CLOUD_MARKER_ID)
+          .maybeSingle(),
+        (supabase as any)
+          .from("erp_store_state")
+          .select("id, state")
+          .eq("id", GLOBAL_ERP_STATE_ROW_ID)
+          .maybeSingle(),
+      ]);
+
+      const remoteState = globalRow?.state;
+      const hasRemoteGoLiveOrData =
+        Boolean(remoteState?.production_golive_reset_2026_12_06) ||
+        (remoteState?.vouchers?.length || 0) > 0 ||
+        (remoteState?.employeeCustodies?.length || 0) > 0 ||
+        (remoteState?.restaurantShifts?.length || 0) > 0 ||
+        (remoteState?.parkShifts?.length || 0) > 0;
+
+      if (
+        markerRow?.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
+        hasLocalOperationalData ||
+        hasRemoteGoLiveOrData ||
+        Boolean(localState?.production_golive_reset_2026_12_06)
+      ) {
         cloudGoLiveResetChecked = true;
+        if (markerRow?.id !== GOLIVE_RESET_CLOUD_MARKER_ID) {
+          const nowIso = new Date().toISOString();
+          await (supabase as any)
+            .from("erp_store_state")
+            .upsert(
+              {
+                id: GOLIVE_RESET_CLOUD_MARKER_ID,
+                state: {
+                  executed: true,
+                  executed_at: nowIso,
+                  executed_by: session.user.id,
+                  productionResetEpoch:
+                    localState?.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH,
+                  primaryEmployeeId: MAHMOUD_HENDAM_EMPLOYEE_ID,
+                  linkedUserId: session.user.id,
+                },
+                updated_at: nowIso,
+                updated_by: session.user.id,
+              },
+              { onConflict: "id" },
+            )
+            .catch(() => undefined);
+        }
         const linkedProfile = await resolveAndLinkSingleCloudUser(session.user.id);
         return { executed: false, linkedUserEmail: linkedProfile?.email || null };
       }
