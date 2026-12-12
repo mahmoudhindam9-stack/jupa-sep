@@ -1,5 +1,5 @@
 // @ts-nocheck
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { supabase } from "@/integrations/supabase/client";
 import { currentUserHasPermission, signOutCurrentUser } from "@/shared/services/userAuthorization";
@@ -39,6 +39,27 @@ export const Route = createFileRoute("/oven")({
   component: OvenPage,
 });
 
+function extractTableNumber(row: any): number | null {
+  if (row?.table_number && Number(row.table_number) > 0 && Number(row.table_number) !== 999) {
+    return Number(row.table_number);
+  }
+  const itemsArr = Array.isArray(row?.items) ? row.items : [];
+  const metaNum = itemsArr[0]?.meta?.table_number;
+  if (metaNum && Number(metaNum) > 0 && Number(metaNum) !== 999) {
+    return Number(metaNum);
+  }
+  const notesStr = String(row?.notes || "");
+  const matchBracket = notesStr.match(/\[طاولة:\s*(\d+)\]/);
+  if (matchBracket && Number(matchBracket[1]) > 0) {
+    return Number(matchBracket[1]);
+  }
+  const matchHash = notesStr.match(/طاولة\s*#?(\d+)/);
+  if (matchHash && Number(matchHash[1]) > 0) {
+    return Number(matchHash[1]);
+  }
+  return null;
+}
+
 function OvenPage() {
   const [orders, setOrders] = useState<any[]>([]);
   const [filterOvenOnly, setFilterOvenOnly] = useState<boolean>(false);
@@ -53,6 +74,10 @@ function OvenPage() {
     qualitySpecs: ReturnType<typeof erpStore.getMenuItemQualitySpecs>;
   } | null>(null);
   const { toast } = useToast();
+
+  const dbOrdersRef = useRef<Map<string, any>>(new Map());
+  const broadcastOrdersRef = useRef<Map<string, any>>(new Map());
+  const completedLocallyRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const loadReferenceData = async () => {
@@ -70,21 +95,201 @@ function OvenPage() {
     void loadReferenceData();
   }, []);
 
+  const normalizeBroadcastOvenOrder = useCallback((raw: any) => {
+    if (!raw) return null;
+    const oid = raw.id || raw.order_id;
+    if (!oid) return null;
+    const rawItems = Array.isArray(raw.items) ? raw.items : [];
+    return {
+      ...raw,
+      id: oid,
+      status: raw.status || "preparing",
+      table_number: raw.table_number || extractTableNumber(raw),
+      created_at: raw.kitchen_started_at || raw.created_at || new Date().toISOString(),
+      items: rawItems.map((i: any) => ({
+        id: i?.item?.id || i?.id || Math.random().toString(),
+        menu_item_id: i?.item?.id || i?.menu_item_id || i?.id,
+        name_ar: i?.item?.name_ar || i?.name_ar || i?.name || "عنصر غير معروف",
+        quantity: Number(i?.quantity || 1),
+        notes: i?.notes || i?.note || "",
+        selectedOptions: i?.selectedOptions || i?.item?.selectedOptions || [],
+        selectedAdditions: i?.selectedAdditions || i?.item?.selectedAdditions || [],
+        requires_oven: Boolean(i?.item?.requires_oven || i?.requires_oven),
+      })),
+    };
+  }, []);
+
+  const rebuildMergedOrders = useCallback(() => {
+    const allLocal = tableOrdersStore.getAllOrders();
+    const localCompletedIds = new Set<string>(completedLocallyRef.current);
+    for (const lo of allLocal) {
+      if (lo.kitchenCompleted) {
+        if (lo.id) localCompletedIds.add(lo.id);
+        if (lo.kitchenOrderId) localCompletedIds.add(lo.kitchenOrderId);
+      }
+    }
+
+    let posLocalOrders: any[] = [];
+    try {
+      const rawPosLocal =
+        typeof localStorage !== "undefined" ? localStorage.getItem("pos_local_orders") : null;
+      const parsedPosLocal = rawPosLocal ? JSON.parse(rawPosLocal) : [];
+      if (Array.isArray(parsedPosLocal)) {
+        for (const po of parsedPosLocal) {
+          if (po?.id && ["ready", "served", "delivered", "cancelled"].includes(po.status)) {
+            localCompletedIds.add(po.id);
+          }
+        }
+        posLocalOrders = parsedPosLocal
+          .filter(
+            (po: any) =>
+              po &&
+              po.id &&
+              ["pending", "preparing", "in_kitchen"].includes(po.status) &&
+              !localCompletedIds.has(po.id) &&
+              !tableOrdersStore.shouldIgnoreRemoteOrder(po.id, po.created_at) &&
+              !isNonKitchenNotificationOrder(po),
+          )
+          .map((po: any) => ({
+            ...po,
+            table_number: po.table_number || extractTableNumber(po),
+            created_at: po.kitchen_started_at || po.created_at || new Date().toISOString(),
+          }));
+      }
+    } catch {
+      posLocalOrders = [];
+    }
+
+    const localStoreOrders = allLocal
+      .filter(
+        (o) =>
+          (o.status === "draft" || o.status === "sent_to_cashier" || o.status === "in_checkout") &&
+          o.sentToKitchen &&
+          !o.kitchenCompleted &&
+          !localCompletedIds.has(o.id) &&
+          !localCompletedIds.has(o.kitchenOrderId || "") &&
+          !isNonKitchenNotificationOrder(o),
+      )
+      .map((lo) => ({
+        id: lo.kitchenOrderId || lo.id,
+        table_id: lo.table_id,
+        table_number: lo.table_number || extractTableNumber(lo),
+        order_type: lo.order_type || "dine_in",
+        status: "preparing",
+        notes: lo.notes || `طاولة #${lo.table_number}`,
+        created_at: lo.kitchen_started_at || lo.created_at || new Date().toISOString(),
+        items: Array.isArray(lo.items)
+          ? lo.items.map((i: any) => ({
+              id: i?.item?.id || i?.id || Math.random().toString(),
+              menu_item_id: i?.item?.id || i?.menu_item_id || i?.id,
+              name_ar: i?.item?.name_ar || i?.name_ar || i?.name || "عنصر غير معروف",
+              quantity: i?.quantity || 1,
+              notes: i?.notes || i?.note || "",
+              selectedOptions: i?.selectedOptions || i?.item?.selectedOptions || [],
+              selectedAdditions: i?.selectedAdditions || i?.item?.selectedAdditions || [],
+              requires_oven: i?.item?.requires_oven || i?.requires_oven || false,
+            }))
+          : [],
+        isLocalStore: true,
+        localStoreId: lo.id,
+      }));
+
+    const mergedMap = new Map<string, any>();
+
+    for (const o of dbOrdersRef.current.values()) {
+      if (
+        o?.id &&
+        !localCompletedIds.has(o.id) &&
+        !tableOrdersStore.shouldIgnoreRemoteOrder(o.id, o.created_at)
+      ) {
+        mergedMap.set(o.id, o);
+      }
+    }
+    for (const l of localStoreOrders) {
+      if (l?.id) mergedMap.set(l.id, mergedMap.get(l.id) ? { ...mergedMap.get(l.id), ...l } : l);
+    }
+    for (const p of posLocalOrders) {
+      if (p?.id && !mergedMap.has(p.id)) mergedMap.set(p.id, p);
+    }
+    for (const b of broadcastOrdersRef.current.values()) {
+      if (
+        b?.id &&
+        !mergedMap.has(b.id) &&
+        !localCompletedIds.has(b.id) &&
+        !tableOrdersStore.shouldIgnoreRemoteOrder(b.id, b.created_at) &&
+        !isNonKitchenNotificationOrder(b)
+      ) {
+        mergedMap.set(b.id, b);
+      }
+    }
+
+    const combined = Array.from(mergedMap.values()).sort(
+      (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime(),
+    );
+    setOrders(combined);
+  }, []);
+
   useEffect(() => {
-    fetchPendingOrders();
-    const pollInterval = setInterval(fetchPendingOrders, 3000);
+    rebuildMergedOrders();
+    void fetchPendingOrders();
+    const pollInterval = setInterval(() => void fetchPendingOrders(), 3000);
 
     const unsubscribeStore = tableOrdersStore.subscribe(() => {
-      fetchPendingOrders();
+      rebuildMergedOrders();
     });
+
+    const handleStorageEvent = (e: StorageEvent) => {
+      if (
+        !e.key ||
+        e.key === "pos_local_orders" ||
+        e.key === "restocash_table_orders_v1" ||
+        e.key === "restocash_cancelled_order_ids_v1"
+      ) {
+        rebuildMergedOrders();
+      }
+    };
+    const handleForceRefresh = () => {
+      rebuildMergedOrders();
+    };
+    const handlePendingOrdersCleared = (ev?: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (detail?.clearedBeforeTs || detail?.cancelledIds) {
+        tableOrdersStore.applyRemoteClearedBeforeTs(detail.clearedBeforeTs, detail.cancelledIds);
+      }
+      dbOrdersRef.current.clear();
+      broadcastOrdersRef.current.clear();
+      completedLocallyRef.current.clear();
+      rebuildMergedOrders();
+    };
+    window.addEventListener("storage", handleStorageEvent);
+    window.addEventListener("force_oven_refresh", handleForceRefresh);
+    window.addEventListener("restocash-pending-orders-cleared", handlePendingOrdersCleared);
 
     const channel = supabase
       .channel("oven_orders_channel")
       .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => {
-        fetchPendingOrders();
+        void fetchPendingOrders();
       })
-      .on("broadcast", { event: "NEW_OVEN_ORDER" }, () => {
-        fetchPendingOrders();
+      .on("broadcast", { event: "NEW_OVEN_ORDER" }, (msg: any) => {
+        const norm = normalizeBroadcastOvenOrder(msg?.payload);
+        if (norm?.id && !tableOrdersStore.shouldIgnoreRemoteOrder(norm.id, norm.created_at)) {
+          completedLocallyRef.current.delete(norm.id);
+          broadcastOrdersRef.current.set(norm.id, norm);
+          rebuildMergedOrders();
+        }
+        void fetchPendingOrders();
+      })
+      .on("broadcast", { event: "PENDING_ORDERS_CLEARED" }, (msg: any) => {
+        if (msg?.payload) {
+          tableOrdersStore.applyRemoteClearedBeforeTs(
+            msg.payload.clearedBeforeTs,
+            msg.payload.cancelledIds,
+          );
+        }
+        dbOrdersRef.current.clear();
+        broadcastOrdersRef.current.clear();
+        completedLocallyRef.current.clear();
+        rebuildMergedOrders();
       })
       .subscribe();
 
@@ -93,12 +298,36 @@ function OvenPage() {
       try {
         bc = new BroadcastChannel("restocash_self_orders_bc");
         bc.onmessage = (ev) => {
-          if (
-            ev.data?.type === "NEW_OVEN_ORDER" ||
-            ev.data?.type === "NEW_ORDER" ||
-            ev.data?.type === "ORDER_UPDATED"
-          ) {
-            fetchPendingOrders();
+          if (ev.data?.type === "PENDING_ORDERS_CLEARED") {
+            if (ev.data?.payload) {
+              tableOrdersStore.applyRemoteClearedBeforeTs(
+                ev.data.payload.clearedBeforeTs,
+                ev.data.payload.cancelledIds,
+              );
+            }
+            dbOrdersRef.current.clear();
+            broadcastOrdersRef.current.clear();
+            completedLocallyRef.current.clear();
+            rebuildMergedOrders();
+          } else if (ev.data?.type === "NEW_OVEN_ORDER") {
+            const norm = normalizeBroadcastOvenOrder(ev.data?.payload);
+            if (norm?.id && !tableOrdersStore.shouldIgnoreRemoteOrder(norm.id, norm.created_at)) {
+              completedLocallyRef.current.delete(norm.id);
+              broadcastOrdersRef.current.set(norm.id, norm);
+            }
+            rebuildMergedOrders();
+            void fetchPendingOrders();
+          } else if (ev.data?.type === "ORDER_READY_FROM_KITCHEN") {
+            const oid = ev.data?.payload?.orderId;
+            if (oid) {
+              completedLocallyRef.current.add(oid);
+              broadcastOrdersRef.current.delete(oid);
+              dbOrdersRef.current.delete(oid);
+            }
+            rebuildMergedOrders();
+          } else if (ev.data?.type === "NEW_ORDER" || ev.data?.type === "ORDER_UPDATED") {
+            rebuildMergedOrders();
+            void fetchPendingOrders();
           }
         };
       } catch {
@@ -109,6 +338,9 @@ function OvenPage() {
     return () => {
       clearInterval(pollInterval);
       unsubscribeStore();
+      window.removeEventListener("storage", handleStorageEvent);
+      window.removeEventListener("force_oven_refresh", handleForceRefresh);
+      window.removeEventListener("restocash-pending-orders-cleared", handlePendingOrdersCleared);
       supabase.removeChannel(channel);
       if (bc) {
         try {
@@ -118,28 +350,7 @@ function OvenPage() {
         }
       }
     };
-  }, []);
-
-  const extractTableNumber = (row: any): number | null => {
-    if (row?.table_number && Number(row.table_number) > 0 && Number(row.table_number) !== 999) {
-      return Number(row.table_number);
-    }
-    const itemsArr = Array.isArray(row?.items) ? row.items : [];
-    const metaNum = itemsArr[0]?.meta?.table_number;
-    if (metaNum && Number(metaNum) > 0 && Number(metaNum) !== 999) {
-      return Number(metaNum);
-    }
-    const notesStr = String(row?.notes || "");
-    const matchBracket = notesStr.match(/\[طاولة:\s*(\d+)\]/);
-    if (matchBracket && Number(matchBracket[1]) > 0) {
-      return Number(matchBracket[1]);
-    }
-    const matchHash = notesStr.match(/طاولة\s*#?(\d+)/);
-    if (matchHash && Number(matchHash[1]) > 0) {
-      return Number(matchHash[1]);
-    }
-    return null;
-  };
+  }, [rebuildMergedOrders, normalizeBroadcastOvenOrder]);
 
   const getKitchenNotes = (rawNotes: string | null | undefined): string => {
     return sanitizeKitchenNotes(rawNotes);
@@ -163,8 +374,11 @@ function OvenPage() {
   };
 
   const fetchPendingOrders = async () => {
+    // 1. Always refresh local + broadcast orders synchronously in <1ms first!
+    rebuildMergedOrders();
+
+    // 2. Then refresh Supabase orders asynchronously in background and merge
     try {
-      let dbOrders: any[] = [];
       const { data, error } = await supabase
         .from("orders")
         .select("*")
@@ -172,125 +386,41 @@ function OvenPage() {
         .order("created_at", { ascending: true });
 
       if (!error && Array.isArray(data)) {
-        dbOrders = data
-          .filter((row) => {
-            if (tableOrdersStore.shouldIgnoreRemoteOrder(row.id, row.created_at)) {
-              return false;
-            }
-            if (isNonKitchenNotificationOrder(row)) {
-              return false;
-            }
-            const notesStr = String(row.notes || "");
-            if (notesStr.includes("[CANCELLED_BY_CAPTAIN]")) {
-              return false;
-            }
-            // QR Self-Orders must be reviewed and approved by Captain ([SENT_TO_KITCHEN] / status: preparing) before entering kitchen
-            const isQrSelfOrder =
-              notesStr.includes("[SELF_ORDER_PENDING_CAPTAIN]") ||
-              notesStr.includes("[SELF_ORDER_ACTIVE]") ||
-              Boolean((row as any).is_qr_order);
-            if (
-              isQrSelfOrder &&
-              !notesStr.includes("[SENT_TO_KITCHEN]") &&
-              row.status !== "preparing" &&
-              row.status !== "in_kitchen"
-            ) {
-              return false;
-            }
-            return true;
-          })
-          .map((row) => {
-            const notesStr = String(row.notes || "");
-            const kitchenStartMatch = notesStr.match(/\[KITCHEN_START:([^\]]+)\]/);
-            const kitchenStartedAt =
-              row.kitchen_started_at ||
-              kitchenStartMatch?.[1] ||
-              row.created_at ||
-              new Date().toISOString();
-            return {
-              ...row,
-              table_number: extractTableNumber(row),
-              created_at: kitchenStartedAt,
-            };
+        const nextDbMap = new Map<string, any>();
+        for (const row of data) {
+          if (tableOrdersStore.shouldIgnoreRemoteOrder(row.id, row.created_at)) continue;
+          if (isNonKitchenNotificationOrder(row)) continue;
+          const notesStr = String(row.notes || "");
+          if (notesStr.includes("[CANCELLED_BY_CAPTAIN]")) continue;
+          const isQrSelfOrder =
+            notesStr.includes("[SELF_ORDER_PENDING_CAPTAIN]") ||
+            notesStr.includes("[SELF_ORDER_ACTIVE]") ||
+            Boolean((row as any).is_qr_order);
+          if (
+            isQrSelfOrder &&
+            !notesStr.includes("[SENT_TO_KITCHEN]") &&
+            row.status !== "preparing" &&
+            row.status !== "in_kitchen"
+          ) {
+            continue;
+          }
+          const kitchenStartMatch = notesStr.match(/\[KITCHEN_START:([^\]]+)\]/);
+          const kitchenStartedAt =
+            row.kitchen_started_at ||
+            kitchenStartMatch?.[1] ||
+            row.created_at ||
+            new Date().toISOString();
+          nextDbMap.set(row.id, {
+            ...row,
+            table_number: extractTableNumber(row),
+            created_at: kitchenStartedAt,
           });
-      }
-
-      const allLocal = tableOrdersStore.getAllOrders();
-      const localStoreOrders = allLocal
-        .filter(
-          (o) =>
-            (o.status === "draft" || o.status === "sent_to_cashier" || o.status === "in_checkout") &&
-            o.sentToKitchen &&
-            !o.kitchenCompleted &&
-            !isNonKitchenNotificationOrder(o),
-        )
-        .map((lo) => ({
-          id: lo.kitchenOrderId || lo.id,
-          table_id: lo.table_id,
-          table_number: lo.table_number || extractTableNumber(lo),
-          order_type: lo.order_type || "dine_in",
-          status: "preparing",
-          notes: lo.notes || `طاولة #${lo.table_number}`,
-          created_at: lo.kitchen_started_at || lo.created_at || new Date().toISOString(),
-          items: Array.isArray(lo.items)
-            ? lo.items.map((i) => ({
-                id: i?.item?.id || i?.id || Math.random().toString(),
-                menu_item_id: i?.item?.id || i?.menu_item_id || i?.id,
-                name_ar: i?.item?.name_ar || i?.name_ar || i?.name || "عنصر غير معروف",
-                quantity: i?.quantity || 1,
-                notes: i?.notes || i?.note || "",
-                selectedOptions: i?.selectedOptions || i?.item?.selectedOptions || [],
-                selectedAdditions: i?.selectedAdditions || i?.item?.selectedAdditions || [],
-                requires_oven: i?.item?.requires_oven || i?.requires_oven || false,
-              }))
-            : [],
-          isLocalStore: true,
-          localStoreId: lo.id,
-        }));
-
-      let posLocalOrders: any[] = [];
-      try {
-        const rawPosLocal =
-          typeof localStorage !== "undefined" ? localStorage.getItem("pos_local_orders") : null;
-        const parsedPosLocal = rawPosLocal ? JSON.parse(rawPosLocal) : [];
-        if (Array.isArray(parsedPosLocal)) {
-          posLocalOrders = parsedPosLocal
-            .filter(
-              (po: any) =>
-                po &&
-                po.id &&
-                ["pending", "preparing", "in_kitchen"].includes(po.status) &&
-                !tableOrdersStore.shouldIgnoreRemoteOrder(po.id, po.created_at) &&
-                !isNonKitchenNotificationOrder(po),
-            )
-            .map((po: any) => ({
-              ...po,
-              table_number: po.table_number || extractTableNumber(po),
-              created_at: po.kitchen_started_at || po.created_at || new Date().toISOString(),
-            }));
         }
-      } catch {
-        posLocalOrders = [];
+        dbOrdersRef.current = nextDbMap;
+        rebuildMergedOrders();
       }
-
-      const mergedMap = new Map<string, any>();
-      for (const o of dbOrders) {
-        if (o?.id) mergedMap.set(o.id, o);
-      }
-      for (const l of localStoreOrders) {
-        if (l?.id && !mergedMap.has(l.id)) mergedMap.set(l.id, l);
-      }
-      for (const p of posLocalOrders) {
-        if (p?.id && !mergedMap.has(p.id)) mergedMap.set(p.id, p);
-      }
-
-      const combined = Array.from(mergedMap.values()).sort(
-        (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime(),
-      );
-
-      setOrders(combined);
     } catch (err) {
-      console.error("fetchPendingOrders error:", err);
+      console.warn("fetchPendingOrders background sync warning:", err);
     }
   };
 
@@ -298,35 +428,14 @@ function OvenPage() {
     try {
       const nowIso = new Date().toISOString();
       const targetStatus = "ready";
+
+      // 1. Instant local state update (<5ms)
       if (order.id) {
-        try {
-          const { error } = await supabase
-            .from("orders")
-            .update({ status: targetStatus, ready_at: nowIso } as any)
-            .eq("id", order.id);
-          if (error) {
-            const fallbackRes = await supabase
-              .from("orders")
-              .update({ status: targetStatus })
-              .eq("id", order.id);
-            if (fallbackRes.error) {
-              tableOrdersStore.enqueueOfflineOrderSync({
-                id: order.id,
-                operation: "update",
-                payload: { status: targetStatus },
-              });
-            }
-          }
-        } catch {
-          tableOrdersStore.enqueueOfflineOrderSync({
-            id: order.id,
-            operation: "update",
-            payload: { status: targetStatus },
-          });
-        }
+        completedLocallyRef.current.add(order.id);
+        broadcastOrdersRef.current.delete(order.id);
+        dbOrdersRef.current.delete(order.id);
       }
 
-      // Also update pos_local_orders so offline/local POS orders mark ready immediately
       try {
         if (typeof localStorage !== "undefined") {
           const rawPos = localStorage.getItem("pos_local_orders");
@@ -366,8 +475,39 @@ function OvenPage() {
         }
       }
 
+      rebuildMergedOrders();
       toast({ title: "الطلب جاهز! 👨‍🍳", description: "تم تحديث حالة الطلب إلى جاهز للتسليم." });
-      fetchPendingOrders();
+
+      // 2. Non-blocking background Supabase update with offline sync queue fallback
+      if (order.id) {
+        void (async () => {
+          try {
+            const { error } = await supabase
+              .from("orders")
+              .update({ status: targetStatus, ready_at: nowIso } as any)
+              .eq("id", order.id);
+            if (error) {
+              const fallbackRes = await supabase
+                .from("orders")
+                .update({ status: targetStatus })
+                .eq("id", order.id);
+              if (fallbackRes.error) {
+                tableOrdersStore.enqueueOfflineOrderSync({
+                  id: order.id,
+                  operation: "update",
+                  payload: { status: targetStatus },
+                });
+              }
+            }
+          } catch {
+            tableOrdersStore.enqueueOfflineOrderSync({
+              id: order.id,
+              operation: "update",
+              payload: { status: targetStatus },
+            });
+          }
+        })();
+      }
     } catch (e: any) {
       toast({ title: "خطأ", description: e.message || "فشل تحديث الطلب", variant: "destructive" });
     }
@@ -390,12 +530,15 @@ function OvenPage() {
 
   const clearAllOrders = async () => {
     try {
+      dbOrdersRef.current.clear();
+      broadcastOrdersRef.current.clear();
+      completedLocallyRef.current.clear();
       await tableOrdersStore.clearAllPendingOrders();
+      rebuildMergedOrders();
       toast({
         title: "تم حذف كافة الطلبات",
-        description: "تم مسح وإلغاء جميع الطلبات المعلقة نهائياً بنجاح.",
+        description: "تم مسح وإلغاء جميع الطلبات المعلقة نهائياً من النظام وقاعدة البيانات.",
       });
-      fetchPendingOrders();
     } catch (e: any) {
       toast({ title: "خطأ", description: e.message || "فشل حذف الطلبات", variant: "destructive" });
     }

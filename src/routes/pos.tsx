@@ -4,6 +4,7 @@ import {
   signOutCurrentUser,
   getCurrentUserIdentitySync,
   canCurrentUserCloseShift,
+  canCurrentUserEditExchangeRate,
 } from "@/shared/services/userAuthorization";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
 import { RestocashLogo } from "@/components/RestocashLogo";
@@ -57,6 +58,7 @@ import * as XLSX from "xlsx";
 import { useSettings, translations } from "@/hooks/use-settings";
 import { menuService } from "@/features/menu/services/menuService";
 import { inventoryService } from "@/features/inventory/services/inventoryService";
+import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
 import { useToast } from "@/hooks/use-toast";
 import { useTableOrders } from "@/shared/hooks/useTableOrders";
 import {
@@ -218,6 +220,7 @@ function Index() {
   const currentIdentity = getCurrentUserIdentitySync();
   const isCashier = currentIdentity.isCashier;
   const canCloseShifts = canCurrentUserCloseShift();
+  const canEditExchangeRate = canCurrentUserEditExchangeRate();
   const activeRestaurantShift = erpStore.getActiveRestaurantShift();
   const openRestaurantShifts = isCashier
     ? (() => {
@@ -243,40 +246,65 @@ function Index() {
 
   const [lockedOrderCurrency, setLockedOrderCurrency] = useState<string | null>(null);
   const [lockedOrderRate, setLockedOrderRate] = useState<number | null>(null);
-  const effectiveCurrency = lockedOrderCurrency || currency;
+  const [checkoutCurrencyOverride, setCheckoutCurrencyOverride] = useState<"USD" | "SSP" | null>(
+    null,
+  );
+  const effectiveCurrency = checkoutCurrencyOverride || lockedOrderCurrency || currency;
+
+  const shiftSspRate = useMemo(() => {
+    return erpStore.getActiveRestaurantShiftSspRate(activeRestaurantShift);
+  }, [activeRestaurantShift, erpState.restaurantActiveShift, erpState.restaurantShifts, exchangeRates]);
 
   const mainCurrencyRate = useMemo(() => {
     if (effectiveCurrency === "USD") return 1;
+    if (effectiveCurrency === "SSP") return shiftSspRate;
     return Number(
       erpStore.getExchangeRate(effectiveCurrency) || exchangeRates[effectiveCurrency] || 1,
     );
-  }, [effectiveCurrency, exchangeRates]);
+  }, [effectiveCurrency, shiftSspRate, exchangeRates]);
 
   const [checkoutExchangeRate, setCheckoutExchangeRate] = useState<number>(mainCurrencyRate);
 
   useEffect(() => {
-    if (lockedOrderCurrency) {
-      setCheckoutExchangeRate(
-        lockedOrderCurrency === "USD" ? 1 : Number(lockedOrderRate || mainCurrencyRate || 1),
+    if (checkoutOpen) {
+      // Reset per-order currency override only when opening a fresh checkout
+      setCheckoutCurrencyOverride(
+        lockedOrderCurrency === "SSP"
+          ? "SSP"
+          : lockedOrderCurrency === "USD"
+            ? "USD"
+            : currency === "SSP"
+              ? "SSP"
+              : "USD",
       );
+    }
+  }, [checkoutOpen]);
+
+  useEffect(() => {
+    if (effectiveCurrency === "USD") {
+      setCheckoutExchangeRate(1);
+    } else if (effectiveCurrency === "SSP") {
+      setCheckoutExchangeRate(shiftSspRate);
+    } else if (lockedOrderCurrency && lockedOrderRate && lockedOrderRate > 0) {
+      setCheckoutExchangeRate(Number(lockedOrderRate));
     } else {
       setCheckoutExchangeRate(mainCurrencyRate);
     }
-  }, [mainCurrencyRate, currency, checkoutOpen, lockedOrderCurrency, lockedOrderRate]);
+  }, [effectiveCurrency, shiftSspRate, mainCurrencyRate, checkoutOpen, lockedOrderCurrency, lockedOrderRate]);
 
   const effectiveCheckoutRate =
     effectiveCurrency === "USD"
       ? 1
-      : lockedOrderCurrency && lockedOrderRate && lockedOrderRate > 0
-        ? lockedOrderRate
-        : Number(checkoutExchangeRate) > 0
-          ? Number(checkoutExchangeRate)
+      : canEditExchangeRate && Number(checkoutExchangeRate) > 0
+        ? Number(checkoutExchangeRate)
+        : effectiveCurrency === "SSP"
+          ? shiftSspRate
           : mainCurrencyRate;
 
   const isCheckoutRateWarning = useMemo(() => {
-    if (effectiveCurrency === "USD" || mainCurrencyRate <= 0 || lockedOrderCurrency) return false;
+    if (effectiveCurrency === "USD" || mainCurrencyRate <= 0) return false;
     return Math.abs(effectiveCheckoutRate - mainCurrencyRate) / mainCurrencyRate > 0.1;
-  }, [effectiveCurrency, effectiveCheckoutRate, mainCurrencyRate, lockedOrderCurrency]);
+  }, [effectiveCurrency, effectiveCheckoutRate, mainCurrencyRate]);
 
   const formatCheckoutPrice = (amountUsd: number) =>
     formatOrderAmount(amountUsd, effectiveCurrency, effectiveCheckoutRate, lang);
@@ -311,9 +339,131 @@ function Index() {
   const [activeTableOrderId, setActiveTableOrderId] = useState<string | null>(null);
   const [activeTableNumber, setActiveTableNumber] = useState<number | null>(null);
 
-  // Sync any orders sent to cashier via Supabase (cross-device Captain -> Cashier sync)
+  // Sync any orders sent to cashier via BroadcastChannel, Supabase Realtime, and polling fallback
   useEffect(() => {
     let active = true;
+
+    const ingestIncomingCashierOrder = (row: any) => {
+      if (!active || !row) return;
+      const orderId = row.kitchenOrderId || row.id;
+      if (!orderId) return;
+      const notesStr = String(row.notes || "");
+      if (
+        notesStr.includes("[CASHIER_PAID]") ||
+        notesStr.includes("[CANCELLED_BY_CAPTAIN]") ||
+        row.status === "cancelled" ||
+        tableOrdersStore.isPaidAtCashier(orderId) ||
+        tableOrdersStore.shouldIgnoreRemoteOrder(orderId, row.created_at)
+      ) {
+        return;
+      }
+
+      const currentLocal = tableOrdersStore.getAllOrders();
+      const existingLocal = currentLocal.find(
+        (lo) => lo.id === orderId || lo.kitchenOrderId === orderId,
+      );
+
+      // Update if missing OR if it was still a local "draft" before Captain sent it to Cashier
+      if (
+        existingLocal &&
+        existingLocal.status === "sent_to_cashier" &&
+        Number(existingLocal.total ?? 0) === Number(row.total ?? existingLocal.total ?? 0) &&
+        (existingLocal.items?.length ?? 0) === (Array.isArray(row.items) ? row.items.length : 0)
+      ) {
+        return;
+      }
+
+      const tableMatch = notesStr.match(/\[طاولة:\s*([^\]]+)\]/);
+      const parsedNum = tableMatch ? parseInt(tableMatch[1].trim(), 10) : NaN;
+      const rawTableNum = Number(row.table_number ?? 0);
+      const tableNum =
+        rawTableNum > 0 && rawTableNum !== 999
+          ? rawTableNum
+          : !isNaN(parsedNum) && parsedNum > 0
+            ? parsedNum
+            : 999;
+      const tableId = row.table_id || `tbl-${tableNum}`;
+
+      tableOrdersStore.saveOrder(
+        {
+          id: orderId,
+          kitchenOrderId: orderId,
+          table_id: tableId,
+          table_number: tableNum,
+          table_name: row.table_name || (tableNum !== 999 ? `طاولة ${tableNum}` : "طلب سفري / عام"),
+          items: (Array.isArray(row.items) ? row.items : []).map((line: any, idx: number) => {
+            const selectedOpts = line?.selectedOptions || [];
+            const selectedAdds = line?.selectedAdditions || [];
+            const addsSum = getAdditionsUnitPrice(selectedAdds);
+            const rawPrice = Number(line?.price ?? line?.item?.price ?? 0);
+            const inferredBasePrice =
+              line?.base_price !== undefined
+                ? Number(line.base_price)
+                : line?.item?.price !== undefined
+                  ? Number(line.item.price)
+                  : Math.max(0, Number((rawPrice - addsSum).toFixed(2)));
+            const itemObj = line?.item || {
+              id: line?.menu_item_id || line?.id || `item-${idx}`,
+              name_ar: line?.name_ar || line?.name || "صنف",
+              price: inferredBasePrice,
+              category_id: line?.category_id || "all",
+              image_url: line?.image_url || null,
+              requires_oven: Boolean(line?.requires_oven),
+            };
+            const lineNote = line?.notes || line?.note || "";
+            return {
+              ...line,
+              lineKey:
+                line?.lineKey ||
+                buildCartLineKey({
+                  itemId: itemObj.id,
+                  selectedOptions: selectedOpts,
+                  selectedAdditions: selectedAdds,
+                  notes: lineNote,
+                }),
+              item: itemObj,
+              quantity: Number(line?.quantity ?? 1),
+              notes: lineNote,
+              selectedOptions: selectedOpts,
+              selectedAdditions: selectedAdds,
+            };
+          }),
+          order_type: (row.order_type as OrderType) || "dine_in",
+          notes: notesStr,
+          selectedAdditions: [],
+          subtotal: Number(row.subtotal ?? row.total ?? 0),
+          tax: Number(row.tax ?? 0),
+          total: Number(row.total ?? 0),
+          pricing_currency: (row as any).pricing_currency || "USD",
+          payment_currency: (row as any).payment_currency || undefined,
+          payment_exchange_rate:
+            (row as any).payment_exchange_rate != null
+              ? Number((row as any).payment_exchange_rate)
+              : undefined,
+          payment_amount:
+            (row as any).payment_amount != null
+              ? Number((row as any).payment_amount)
+              : undefined,
+          status: "sent_to_cashier",
+          sentToKitchen:
+            Boolean(row.sentToKitchen) ||
+            notesStr.includes("[SENT_TO_KITCHEN]") ||
+            row.status === "preparing" ||
+            row.status === "ready",
+          kitchenCompleted:
+            Boolean(row.kitchenCompleted) ||
+            row.status === "ready" ||
+            row.status === "delivered",
+          sentToCashier: true,
+          is_self_order:
+            Boolean(row.is_self_order) ||
+            notesStr.includes("[SELF_ORDER_ACTIVE]") ||
+            notesStr.includes("[SELF_ORDER_PENDING_CAPTAIN]"),
+        },
+        { skipRemoteSync: true, skipBroadcast: true },
+      );
+    };
+
     const syncRemoteCashierOrders = async () => {
       try {
         const { data, error } = await (supabase as any)
@@ -325,99 +475,73 @@ function Index() {
           .limit(30);
 
         if (error || !active || !Array.isArray(data)) return;
-        const currentLocal = tableOrdersStore.getAllOrders();
-
         for (const row of data) {
-          const notesStr = String(row.notes || "");
-          if (notesStr.includes("[CASHIER_PAID]")) continue;
-          const existsLocally = currentLocal.some(
-            (lo) => lo.id === row.id || lo.kitchenOrderId === row.id,
-          );
-          if (!existsLocally) {
-            const tableMatch = notesStr.match(/\[طاولة:\s*([^\]]+)\]/);
-            const parsedNum = tableMatch ? parseInt(tableMatch[1].trim(), 10) : NaN;
-            const tableNum = !isNaN(parsedNum) && parsedNum > 0 ? parsedNum : 999;
-            const tableId = row.table_id || `tbl-${tableNum}`;
-            tableOrdersStore.saveOrder({
-              id: row.id,
-              kitchenOrderId: row.id,
-              table_id: tableId,
-              table_number: tableNum,
-              table_name: tableNum !== 999 ? `طاولة ${tableNum}` : "طلب سفري / عام",
-              items: (Array.isArray(row.items) ? row.items : []).map((line: any, idx: number) => {
-                const selectedOpts = line?.selectedOptions || [];
-                const selectedAdds = line?.selectedAdditions || [];
-                const addsSum = getAdditionsUnitPrice(selectedAdds);
-                const rawPrice = Number(line?.price ?? 0);
-                const inferredBasePrice =
-                  line?.base_price !== undefined
-                    ? Number(line.base_price)
-                    : Math.max(0, Number((rawPrice - addsSum).toFixed(2)));
-                const itemObj = line?.item || {
-                  id: line?.menu_item_id || line?.id || `item-${idx}`,
-                  name_ar: line?.name_ar || line?.name || "صنف",
-                  price: inferredBasePrice,
-                  category_id: line?.category_id || "all",
-                  image_url: line?.image_url || null,
-                  requires_oven: Boolean(line?.requires_oven),
-                };
-                const lineNote = line?.notes || line?.note || "";
-                return {
-                  ...line,
-                  lineKey:
-                    line?.lineKey ||
-                    buildCartLineKey({
-                      itemId: itemObj.id,
-                      selectedOptions: selectedOpts,
-                      selectedAdditions: selectedAdds,
-                      notes: lineNote,
-                    }),
-                  item: itemObj,
-                  quantity: Number(line?.quantity ?? 1),
-                  notes: lineNote,
-                  selectedOptions: selectedOpts,
-                  selectedAdditions: selectedAdds,
-                };
-              }),
-              order_type: (row.order_type as OrderType) || "dine_in",
-              notes: notesStr,
-              selectedAdditions: [],
-              subtotal: Number(row.subtotal ?? row.total ?? 0),
-              tax: Number(row.tax ?? 0),
-              total: Number(row.total ?? 0),
-              pricing_currency: (row as any).pricing_currency || "USD",
-              payment_currency: (row as any).payment_currency || undefined,
-              payment_exchange_rate:
-                (row as any).payment_exchange_rate != null
-                  ? Number((row as any).payment_exchange_rate)
-                  : undefined,
-              payment_amount:
-                (row as any).payment_amount != null
-                  ? Number((row as any).payment_amount)
-                  : undefined,
-              status: "sent_to_cashier",
-              sentToKitchen:
-                notesStr.includes("[SENT_TO_KITCHEN]") ||
-                row.status === "preparing" ||
-                row.status === "ready",
-              kitchenCompleted: row.status === "ready" || row.status === "delivered",
-              sentToCashier: true,
-              is_self_order:
-                notesStr.includes("[SELF_ORDER_ACTIVE]") ||
-                notesStr.includes("[SELF_ORDER_PENDING_CAPTAIN]"),
-            });
-          }
+          ingestIncomingCashierOrder(row);
         }
       } catch {
         // ignore polling error
       }
     };
 
+    // Instant same-device cross-tab listener
+    let bc: BroadcastChannel | null = null;
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      try {
+        bc = new BroadcastChannel("restocash_self_orders_bc");
+        bc.onmessage = (ev) => {
+          if (ev.data?.type === "NEW_CASHIER_ORDER" && ev.data?.payload) {
+            ingestIncomingCashierOrder(ev.data.payload);
+          } else if (ev.data?.type === "PENDING_ORDERS_CLEARED") {
+            tableOrdersStore.applyRemoteClearedBeforeTs(
+              ev.data?.payload?.clearedBeforeTs,
+              ev.data?.payload?.cancelledIds,
+            );
+            queryClient.invalidateQueries({ queryKey: ["orders"] });
+            queryClient.invalidateQueries({ queryKey: ["tables"] });
+          }
+        };
+      } catch {
+        // ignore BroadcastChannel errors
+      }
+    }
+
+    // Instant cross-device Supabase Realtime listener (broadcast + postgres_changes)
+    const channel = supabase
+      .channel("orders_channel")
+      .on("broadcast", { event: "NEW_CASHIER_ORDER" }, (msg: any) => {
+        if (msg?.payload) {
+          ingestIncomingCashierOrder(msg.payload);
+        }
+      })
+      .on("broadcast", { event: "PENDING_ORDERS_CLEARED" }, (msg: any) => {
+        tableOrdersStore.applyRemoteClearedBeforeTs(
+          msg?.payload?.clearedBeforeTs,
+          msg?.payload?.cancelledIds,
+        );
+        queryClient.invalidateQueries({ queryKey: ["orders"] });
+        queryClient.invalidateQueries({ queryKey: ["tables"] });
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, (payload: any) => {
+        const row = payload?.new;
+        if (row && String(row.notes || "").includes("[SENT_TO_CASHIER]")) {
+          ingestIncomingCashierOrder(row);
+        }
+      })
+      .subscribe();
+
     void syncRemoteCashierOrders();
     const timer = setInterval(syncRemoteCashierOrders, 3000);
     return () => {
       active = false;
       clearInterval(timer);
+      supabase.removeChannel(channel);
+      if (bc) {
+        try {
+          bc.close();
+        } catch {
+          // ignore
+        }
+      }
     };
   }, []);
 
@@ -763,19 +887,28 @@ function Index() {
             : "No active restaurant shift! Please open a shift first to record sales.",
         );
       }
-      // 1. Fetch SUB-STORE (Oven & Kitchen) and MAIN-STORE inventory levels for validation
-      const OPERATIONAL_WH = await inventoryService.getOperationalWarehouseId();
-      const kitchenInv = await inventoryService.getWarehouseInventory(OPERATIONAL_WH);
-      const mainStoreInv = await inventoryService.getWarehouseInventory("wh-main-default");
+
+      // 1. Instant synchronous read of operational warehouse & inventory levels (zero network blocking!)
+      const warehouses = localWarehouseStore.getWarehouses();
+      const kitchenWh = warehouses.find(
+        (w) =>
+          w.id === "wh-sub-kitchen" ||
+          w.name.includes("المطبخ") ||
+          w.name.includes("الفرن") ||
+          w.name.includes("تشغيل"),
+      );
+      const OPERATIONAL_WH = kitchenWh?.id || "wh-sub-kitchen";
+      const allWhInv = localWarehouseStore.getWarehouseInventory();
+      const kitchenInv = allWhInv.filter((r) => r.warehouse_id === OPERATIONAL_WH);
+      const mainStoreInv = allWhInv.filter((r) => r.warehouse_id === "wh-main-default");
 
       const kitchenInvMap = Object.fromEntries((kitchenInv ?? []).map((i) => [i.inventory_id, i]));
       const mainInvMap = Object.fromEntries((mainStoreInv ?? []).map((i) => [i.inventory_id, i]));
 
-      // Get names and units from general inventory list
-      const allInv = await inventoryService.getInventory();
+      const allInv = localWarehouseStore.getInventory();
       const allInvMap = Object.fromEntries((allInv ?? []).map((i) => [i.id, i]));
 
-      // 2. Load recipes/ingredients for all cart items
+      // 2. Load recipes/ingredients synchronously from localStorage + already-loaded itemsQuery.data
       let localRecipes: Record<string, any[]> = {};
       try {
         localRecipes = JSON.parse(localStorage.getItem("local_menu_ingredients") || "{}");
@@ -783,11 +916,10 @@ function Index() {
         console.error("Error reading local recipes:", e);
       }
 
-      const menuItems = await menuService.getMenuItems();
-      const menuMap = Object.fromEntries((menuItems ?? []).map((m) => [m.id, m]));
+      const menuItems = itemsQuery.data ?? [];
+      const menuMap = Object.fromEntries(menuItems.map((m) => [m.id, m]));
 
       // 3. Aggregate required ingredient quantities and costs for this order
-      // We track requirements for the operational warehouse: Oven & Kitchen
       const requiredByWarehouse: Record<
         string,
         {
@@ -830,22 +962,21 @@ function Index() {
       };
 
       for (const cartItem of cart) {
-        const menuItem = menuMap[cartItem.item.id];
+        const menuItem = menuMap[cartItem.item.id] || cartItem.item;
 
         let ingredients =
-          Array.isArray(menuItem?.ingredients) && menuItem.ingredients.length > 0
-            ? (menuItem.ingredients as any[])
+          Array.isArray((menuItem as any)?.ingredients) && (menuItem as any).ingredients.length > 0
+            ? ((menuItem as any).ingredients as any[])
             : localRecipes[cartItem.item.id] || [];
 
-        // If no ingredients, check if it's a tracked product directly
         if (
           ingredients.length === 0 &&
-          menuItem?.inventory_tracking &&
-          menuItem.inventory_tracking !== "not_tracked"
+          (menuItem as any)?.inventory_tracking &&
+          (menuItem as any).inventory_tracking !== "not_tracked"
         ) {
           ingredients = [
             {
-              inventory_id: menuItem.inventory_tracking,
+              inventory_id: (menuItem as any).inventory_tracking,
               weight: 1,
               unit: "unit",
             },
@@ -857,7 +988,6 @@ function Index() {
           pushRequiredInv(masterInvItem, Number(ing.weight), ing.unit, cartItem.quantity);
         }
 
-        // Include inventory-linked additions on this cart line
         const lineAdds = Array.isArray(cartItem.selectedAdditions) ? cartItem.selectedAdditions : [];
         for (const add of lineAdds) {
           if (!add || typeof add !== "object") continue;
@@ -874,11 +1004,9 @@ function Index() {
         }
       }
 
-      // 4. Validate and check if any ingredient is insufficient in OPERATIONAL_WH
-      const insufficient: { name: string; required: number; available: number; unit: string }[] =
-        [];
-
-      for (const [key, detail] of Object.entries(requiredByWarehouse)) {
+      // 4. Validate stock synchronously
+      const insufficient: { name: string; required: number; available: number; unit: string }[] = [];
+      for (const [, detail] of Object.entries(requiredByWarehouse)) {
         if (detail.required > detail.subAvailable) {
           insufficient.push({
             name: detail.name,
@@ -907,7 +1035,6 @@ function Index() {
               : `Sorry, insufficient stock in Kitchen Warehouse for the following ingredients:\n${warnings}`,
           );
         } else {
-          // Just show a warning toast if allowed to go negative
           setTimeout(() => {
             toast({
               title: lang === "ar" ? "تنبيه نقص مخزون" : "Stock Shortage Warning",
@@ -979,22 +1106,20 @@ function Index() {
         notes: finalNotes || null,
 
         items: cart.map((c) => {
-          // Calculate individual item cost (recipe + inventory-linked additions) for reports
-          const menuItem = menuMap[c.item.id];
+          const menuItem = menuMap[c.item.id] || c.item;
           let ingredients =
-            Array.isArray(menuItem?.ingredients) && menuItem.ingredients.length > 0
-              ? (menuItem.ingredients as any[])
+            Array.isArray((menuItem as any)?.ingredients) && (menuItem as any).ingredients.length > 0
+              ? ((menuItem as any).ingredients as any[])
               : localRecipes[c.item.id] || [];
 
-          // If no ingredients, check if it's a tracked product directly
           if (
             ingredients.length === 0 &&
-            menuItem?.inventory_tracking &&
-            menuItem.inventory_tracking !== "not_tracked"
+            (menuItem as any)?.inventory_tracking &&
+            (menuItem as any).inventory_tracking !== "not_tracked"
           ) {
             ingredients = [
               {
-                inventory_id: menuItem.inventory_tracking,
+                inventory_id: (menuItem as any).inventory_tracking,
                 weight: 1,
                 unit: "unit",
               },
@@ -1049,6 +1174,7 @@ function Index() {
           };
         }),
       };
+
       const uuidRegex =
         /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
       const existingSupabaseOrderId =
@@ -1058,10 +1184,6 @@ function Index() {
         (activeTableOrderId && uuidRegex.test(activeTableOrderId) ? activeTableOrderId : null);
 
       const permanentOrderId = existingSupabaseOrderId || generatePermanentOrderUuid();
-
-      const isFromCaptainOrSelfOrder = Boolean(
-        existingSupabaseOrderId || activeTableOrderId || activeTableOrderSentToKitchen,
-      );
 
       // Determine table number label for kitchen/captain routing
       const matchedTableForNotes = (tablesQuery.data || []).find(
@@ -1077,6 +1199,7 @@ function Index() {
 
       // Keep order in 'preparing' status for the kitchen/oven unless the kitchen already marked it completed!
       const targetOrderStatus = activeTableOrderKitchenCompleted ? "served" : "preparing";
+      const shouldSendToOven = !activeTableOrderKitchenCompleted;
 
       let enrichedNotes = payload.notes || "";
       if (
@@ -1086,11 +1209,28 @@ function Index() {
       ) {
         enrichedNotes = `[طاولة: ${resolvedTableNumForNotes}]${enrichedNotes ? " | " + enrichedNotes : ""}`;
       }
-      if (!activeTableOrderKitchenCompleted && !enrichedNotes.includes("[SENT_TO_KITCHEN]")) {
+      if (shouldSendToOven && !enrichedNotes.includes("[SENT_TO_KITCHEN]")) {
         enrichedNotes = `[SENT_TO_KITCHEN]${enrichedNotes ? " | " + enrichedNotes : ""}`;
       }
       if (!enrichedNotes.includes("[CASHIER_PAID]")) {
         enrichedNotes = `${enrichedNotes ? enrichedNotes + " | " : ""}[CASHIER_PAID]`;
+      }
+
+      const nowIso = new Date().toISOString();
+
+      // Generate immediate sequential local order number (1001, 1002, ...)
+      let nextOrderNumber = 1001;
+      try {
+        const prevLocal = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
+        if (Array.isArray(prevLocal) && prevLocal.length > 0) {
+          const maxNum = prevLocal.reduce((mx: number, o: any) => {
+            const n = Number(o?.order_number || 0);
+            return Number.isFinite(n) && n > mx ? n : mx;
+          }, 1000);
+          nextOrderNumber = maxNum + 1;
+        }
+      } catch {
+        nextOrderNumber = 1000 + Math.floor(Math.random() * 9000);
       }
 
       const basePaidPayload: Record<string, any> = {
@@ -1114,114 +1254,64 @@ function Index() {
         payment_amount: payload.payment_amount,
       };
 
-      let data: any = null;
-      try {
-        const firstTry = await (supabase as any)
-          .from("orders")
-          .upsert(paidPayload, { onConflict: "id" })
-          .select("*")
-          .single();
+      const instantOrderData: Record<string, any> = {
+        ...paidPayload,
+        id: permanentOrderId,
+        order_number: nextOrderNumber,
+        table_number: resolvedTableNumForNotes || null,
+        shift_id: currentShift.id,
+        shift_number: currentShift.shift_number,
+        created_at: nowIso,
+        kitchen_started_at: shouldSendToOven ? nowIso : undefined,
+      };
 
-        if (!firstTry.error && firstTry.data) {
-          data = firstTry.data;
-        } else {
-          // Fallback to base columns if optional currency columns are not migrated on live DB
-          const fallbackTry = await (supabase as any)
-            .from("orders")
-            .upsert(basePaidPayload, { onConflict: "id" })
-            .select("*")
-            .single();
-
-          if (fallbackTry.error) throw fallbackTry.error;
-          data = {
-            ...paidPayload,
-            ...fallbackTry.data,
-          };
-        }
-      } catch (sbErr) {
-        console.warn("Supabase order save failed, queueing offline sync & using local fallback:", sbErr);
-        const localOrderNumber = 1000 + Math.floor(Math.random() * 9000);
-        const nowIso = new Date().toISOString();
-        data = {
-          ...paidPayload,
-          id: permanentOrderId,
-          order_number: localOrderNumber,
-          shift_id: currentShift.id,
-          shift_number: currentShift.shift_number,
-          created_at: nowIso,
-        };
-        tableOrdersStore.enqueueOfflineOrderSync({
-          id: permanentOrderId,
-          operation: "upsert",
-          payload: {
-            ...paidPayload,
-            created_at: nowIso,
-          },
-        });
-      }
-
-      // Broadcast to Kitchen/Oven immediately if order still needs kitchen preparation
-      if (!activeTableOrderKitchenCompleted) {
-        if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-          try {
-            const bc = new BroadcastChannel("restocash_self_orders_bc");
-            bc.postMessage({
-              type: "NEW_OVEN_ORDER",
-              payload: {
-                id: data.id,
-                order_id: data.id,
-                order_number: data.order_number,
-                table_id: data.table_id,
-                table_number: resolvedTableNumForNotes || null,
-                order_type: data.order_type,
-                status: data.status,
-                notes: data.notes,
-                items: data.items || payload.items,
-                subtotal: data.subtotal,
-                tax: data.tax,
-                total: data.total,
-                created_at: data.created_at,
-              },
-            });
-            bc.close();
-          } catch {
-            // ignore BroadcastChannel error
-          }
-        }
-      }
-
+      // 5. Persist to localStorage FIRST (before broadcasting!) so Oven/Reports read it immediately
       try {
         const existing = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
-        const enrichedOrder = {
-          ...data,
-          pricing_currency: data?.pricing_currency || "USD",
-          payment_currency: data?.payment_currency || txCurrency,
-          payment_exchange_rate: Number(data?.payment_exchange_rate || txRate),
-          payment_amount: Number(data?.payment_amount ?? paymentAmount),
-          shift_id: currentShift.id,
-          shift_number: currentShift.shift_number,
-        };
         const filteredExisting = Array.isArray(existing)
           ? existing.filter(
-              (o: any) => o?.id !== enrichedOrder.id && o?.order_number !== enrichedOrder.order_number,
+              (o: any) =>
+                o?.id !== instantOrderData.id &&
+                o?.order_number !== instantOrderData.order_number,
             )
           : [];
         localStorage.setItem(
           "pos_local_orders",
-          JSON.stringify([enrichedOrder, ...filteredExisting]),
+          JSON.stringify([instantOrderData, ...filteredExisting]),
         );
+        window.dispatchEvent(new Event("force_oven_refresh"));
       } catch (lErr) {
         console.warn("Local storage save error:", lErr);
       }
 
-      // Post to ERP automated journal entries and update treasury balances (Cashier / Bank) in exact order currency
+      // 6. Broadcast to Kitchen/Oven IMMEDIATELY via BOTH BroadcastChannel AND Supabase Realtime
+      if (shouldSendToOven) {
+        tableOrdersStore.broadcastOvenPayload({
+          id: instantOrderData.id,
+          order_id: instantOrderData.id,
+          order_number: instantOrderData.order_number,
+          table_id: instantOrderData.table_id,
+          table_number: resolvedTableNumForNotes || null,
+          order_type: instantOrderData.order_type,
+          status: instantOrderData.status,
+          notes: instantOrderData.notes,
+          items: instantOrderData.items,
+          subtotal: instantOrderData.subtotal,
+          tax: instantOrderData.tax,
+          total: instantOrderData.total,
+          created_at: instantOrderData.created_at,
+          kitchen_started_at: nowIso,
+        });
+      }
+
+      // 7. Post to ERP automated journal entries & treasury balances synchronously
       try {
         erpStore.postSalesInvoiceJournal(
-          data.order_number,
+          instantOrderData.order_number,
           paymentAmount,
           paymentSubtotal,
           paymentTax,
-          data.payment_method,
+          instantOrderData.payment_method,
           erpStore.getState().currentBranchId,
           txCurrency,
           selectedTreasury,
@@ -1231,50 +1321,21 @@ function Index() {
         console.error("Error posting sales to ERP system from POS:", erpErr);
       }
 
-      // 5. Deduct ingredients from the operational warehouse
-      const deductionResult = await inventoryService.deductOrderIngredients(
-        data.id,
-        data.items || payload.items,
-        data.order_number,
-        allowNegative,
-      );
-
-      if (!deductionResult.success) {
-        console.error("Inventory deduction failed during order placement:", deductionResult.error);
-      }
-
-      // Ensure any secondary linked UUIDs are synced without prematurely hiding an order still preparing in kitchen
-      const idsToClose = Array.from(
-        new Set([activeTableKitchenOrderId, activeTableOrderId, existingSupabaseOrderId]),
-      ).filter((id): id is string => Boolean(id && uuidRegex.test(id) && id !== data.id));
-
-      for (const closeId of idsToClose) {
-        try {
-          await supabase
-            .from("orders")
-            .update({
-              status: targetOrderStatus,
-              notes: enrichedNotes,
-            })
-            .eq("id", closeId);
-        } catch (err) {
-          console.error("Failed to sync linked order status:", err);
-        }
-      }
-
-      // Automatically switch the table status to "cleaning" (تنظيف) after payment
+      // 8. Switch table to "cleaning" locally and notify Captain instantaneously
+      let resolvedTblIdForBg = "";
+      let resolvedTblNumForBg = 0;
       if (selectedTable || activeTableNumber) {
         const matchedTableObj = (tablesQuery.data || []).find(
           (t) =>
             (selectedTable && t.id === selectedTable) ||
             (activeTableNumber && Number(t.number) === Number(activeTableNumber)),
         );
-        const resolvedTblNum =
+        resolvedTblNumForBg =
           activeTableNumber ||
           matchedTableObj?.number ||
           parseInt(String(selectedTable || "").replace(/^tbl-/, ""), 10) ||
           0;
-        const resolvedTblId = selectedTable || matchedTableObj?.id || "";
+        resolvedTblIdForBg = selectedTable || matchedTableObj?.id || "";
 
         try {
           if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
@@ -1284,19 +1345,19 @@ function Index() {
             let updatedLocal = false;
             const nextLocal = currentLocal.map((lt) => {
               if (
-                (resolvedTblId && lt.id === resolvedTblId) ||
-                (resolvedTblNum > 0 && Number(lt.number) === Number(resolvedTblNum))
+                (resolvedTblIdForBg && lt.id === resolvedTblIdForBg) ||
+                (resolvedTblNumForBg > 0 && Number(lt.number) === Number(resolvedTblNumForBg))
               ) {
                 updatedLocal = true;
                 return { ...lt, status: "cleaning", status_updated_at: nowTs };
               }
               return lt;
             });
-            if (!updatedLocal && (resolvedTblId || resolvedTblNum > 0)) {
+            if (!updatedLocal && (resolvedTblIdForBg || resolvedTblNumForBg > 0)) {
               nextLocal.push({
-                id: resolvedTblId || `tbl-${resolvedTblNum}`,
-                number: resolvedTblNum || 1,
-                name: matchedTableObj?.name || `طاولة ${resolvedTblNum || 1}`,
+                id: resolvedTblIdForBg || `tbl-${resolvedTblNumForBg}`,
+                number: resolvedTblNumForBg || 1,
+                name: matchedTableObj?.name || `طاولة ${resolvedTblNumForBg || 1}`,
                 capacity: 4,
                 status: "cleaning",
                 status_updated_at: nowTs,
@@ -1308,28 +1369,13 @@ function Index() {
           console.warn("Local table status cleaning update warning:", localErr);
         }
 
-        const validTableUuid = cleanTableId(resolvedTblId);
-        try {
-          if (validTableUuid) {
-            await supabase.from("tables").update({ status: "cleaning" }).eq("id", validTableUuid);
-          }
-          if (resolvedTblNum > 0) {
-            await supabase
-              .from("tables")
-              .update({ status: "cleaning" })
-              .eq("number", resolvedTblNum);
-          }
-        } catch {
-          // ignore table status update warning
-        }
-
         if (typeof window !== "undefined" && "BroadcastChannel" in window) {
           try {
             const bc = new BroadcastChannel("restocash_self_orders_bc");
             bc.postMessage({
               type: "TABLE_PAID_AND_CLEANING",
-              tableId: resolvedTblId,
-              tableNumber: resolvedTblNum,
+              tableId: resolvedTblIdForBg,
+              tableNumber: resolvedTblNumForBg,
               orderId: activeTableOrderId,
             });
             bc.close();
@@ -1339,12 +1385,119 @@ function Index() {
         }
       }
 
+      // Capture snapshots for non-blocking background persistence & inventory deduction
+      const bgIdsToClose = Array.from(
+        new Set([activeTableKitchenOrderId, activeTableOrderId, existingSupabaseOrderId]),
+      ).filter((id): id is string => Boolean(id && uuidRegex.test(id) && id !== permanentOrderId));
+      const bgTableUuid = cleanTableId(resolvedTblIdForBg);
+
+      // 9. Fire-and-forget background cloud sync & inventory deduction (NEVER blocks UI/Receipt!)
+      void (async () => {
+        try {
+          let syncedRemoteOrder: any = null;
+          const firstTry = await (supabase as any)
+            .from("orders")
+            .upsert(paidPayload, { onConflict: "id" })
+            .select("*")
+            .single();
+
+          if (!firstTry.error && firstTry.data) {
+            syncedRemoteOrder = firstTry.data;
+          } else {
+            const fallbackTry = await (supabase as any)
+              .from("orders")
+              .upsert(basePaidPayload, { onConflict: "id" })
+              .select("*")
+              .single();
+            if (!fallbackTry.error && fallbackTry.data) {
+              syncedRemoteOrder = fallbackTry.data;
+            } else {
+              tableOrdersStore.enqueueOfflineOrderSync({
+                id: permanentOrderId,
+                operation: "upsert",
+                payload: { ...paidPayload, created_at: nowIso },
+              });
+            }
+          }
+
+          // Update local order record if Supabase assigned an official DB order_number
+          if (syncedRemoteOrder?.order_number) {
+            try {
+              const curr = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
+              if (Array.isArray(curr)) {
+                const updated = curr.map((o: any) =>
+                  o?.id === permanentOrderId
+                    ? { ...o, order_number: syncedRemoteOrder.order_number }
+                    : o,
+                );
+                localStorage.setItem("pos_local_orders", JSON.stringify(updated));
+              }
+            } catch {
+              // ignore
+            }
+          }
+        } catch (sbErr) {
+          console.warn("Background Supabase order sync queued offline:", sbErr);
+          tableOrdersStore.enqueueOfflineOrderSync({
+            id: permanentOrderId,
+            operation: "upsert",
+            payload: { ...paidPayload, created_at: nowIso },
+          });
+        }
+
+        // Deduct ingredients asynchronously from operational warehouse
+        try {
+          const deductionResult = await inventoryService.deductOrderIngredients(
+            permanentOrderId,
+            payload.items,
+            nextOrderNumber,
+            allowNegative,
+          );
+          if (!deductionResult.success) {
+            console.error("Background inventory deduction warning:", deductionResult.error);
+          }
+        } catch (invErr) {
+          console.warn("Background inventory deduction error:", invErr);
+        }
+
+        // Sync linked order UUIDs if any
+        for (const closeId of bgIdsToClose) {
+          try {
+            await supabase
+              .from("orders")
+              .update({ status: targetOrderStatus, notes: enrichedNotes })
+              .eq("id", closeId);
+          } catch {
+            // ignore
+          }
+        }
+
+        // Sync table status to Supabase in background
+        try {
+          if (bgTableUuid) {
+            await supabase.from("tables").update({ status: "cleaning" }).eq("id", bgTableUuid);
+          }
+          if (resolvedTblNumForBg > 0) {
+            await supabase
+              .from("tables")
+              .update({ status: "cleaning" })
+              .eq("number", resolvedTblNumForBg);
+          }
+        } catch {
+          // ignore
+        }
+
+        queryClient.invalidateQueries({ queryKey: ["orders"] });
+        queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
+        queryClient.invalidateQueries({ queryKey: ["admin", "inventory_transactions"] });
+      })();
+
       return {
-        ...data,
-        pricing_currency: data?.pricing_currency || "USD",
-        payment_currency: data?.payment_currency || txCurrency,
-        payment_exchange_rate: Number(data?.payment_exchange_rate || txRate),
-        payment_amount: Number(data?.payment_amount ?? paymentAmount),
+        ...instantOrderData,
+        pricing_currency: "USD",
+        payment_currency: txCurrency,
+        payment_exchange_rate: Number(txRate),
+        payment_amount: Number(paymentAmount),
         discount: finalDiscount,
         service_fee: finalServiceFee,
         delivery_fee: finalDeliveryFee,
@@ -1352,11 +1505,13 @@ function Index() {
       } as unknown as CompletedOrder;
     },
     onSuccess: (order) => {
+      const completedOrderId = (order as CompletedOrder & { id?: string })?.id || null;
       tableOrdersStore.completeCashierOrder({
-        orderId: activeTableOrderId,
-        kitchenOrderId: activeTableKitchenOrderId,
+        orderId: activeTableOrderId || completedOrderId,
+        kitchenOrderId: activeTableKitchenOrderId || completedOrderId,
         tableId: selectedTable || null,
         tableNumber: activeTableNumber,
+        keepInKitchen: !activeTableOrderKitchenCompleted,
       });
       setActiveTableOrderSentToKitchen(false);
       setActiveTableOrderKitchenCompleted(false);
@@ -1379,34 +1534,36 @@ function Index() {
       queryClient.invalidateQueries({ queryKey: ["admin", "tables"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
       queryClient.invalidateQueries({ queryKey: ["admin", "reports", "orders"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "inventory_transactions"] });
     },
   });
 
   const handleResetSalesAndPendingOrders = async () => {
     try {
-      // 1. Hard delete pending & served orders from Supabase orders table
+      // 1. Permanently clear all pending/local orders, offline queue, held orders, and sync watermark across all devices
+      await tableOrdersStore.clearAllPendingOrders({ includeCompletedLocalPosOrders: true });
+
+      // 2. Also delete any remaining historical orders in Supabase `orders` table (update-before-delete safe)
+      await supabase
+        .from("orders")
+        .update({ status: "cancelled", notes: "[CANCELLED_BY_CAPTAIN] [CASHIER_PAID]" })
+        .in("status", ["pending", "preparing", "in_kitchen", "ready"]);
       const { error } = await supabase
         .from("orders")
         .delete()
         .neq("id", "00000000-0000-0000-0000-000000000000");
       if (error) console.warn("Supabase orders delete warning:", error);
 
-      // 2. Clear local table orders store
-      tableOrdersStore.clearAll();
-
-      // 3. Clear sales counters in localStorage
+      // 3. Clear sales counters & held orders in localStorage
       localStorage.removeItem("restocash_sales_v1");
       localStorage.removeItem("pos_sales_counter");
       localStorage.removeItem("completed_orders_v1");
       localStorage.removeItem("daily_sales_v1");
-
-      // 4. Reset ERP store sales invoices and sales income transactions
+      localStorage.removeItem("pos_held_orders");
+      localStorage.removeItem("pending_cashier_order");
 
       toast({
-        title: "تم تصفير المبيعات وحذف كافة الطلبات المعلقة 🧹",
-        description: "تم حذف جميع الطلبات المعلقة والسابقة وتصفير عداد المبيعات بنجاح.",
+        title: "تم تصفير المبيعات وحذف كافة الطلبات المعلقة نهائياً 🧹",
+        description: "تم مسح جميع الطلبات والعمليات المعلقة من النظام وقاعدة البيانات ومزامنة المسح مع كل الأجهزة.",
       });
 
       setCart([]);
@@ -2076,45 +2233,75 @@ function Index() {
                 <div className="p-2.5 rounded-xl bg-primary/5 border border-primary/20 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <Label className="text-xs font-bold flex items-center gap-1.5">
-                      <span>{lang === "ar" ? "عملة الطلب" : "Order Currency"}</span>
-                      {lockedOrderCurrency && (
-                        <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-amber-700 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded-md">
-                          <Lock size={10} />
-                          {lang === "ar" ? "مثبتة من الطلب" : "Locked"}
-                        </span>
-                      )}
+                      <span>{lang === "ar" ? "عملة الدفع للطلب" : "Payment Currency"}</span>
                     </Label>
-                    <span className="px-2.5 py-0.5 rounded-lg bg-primary/10 text-primary font-black text-xs border border-primary/20">
-                      {effectiveCurrency === "USD"
-                        ? "دولار أمريكي (USD $)"
-                        : effectiveCurrency === "SSP"
-                          ? "جنيه ج.س (SSP)"
-                          : effectiveCurrency === "EGP"
-                            ? "جنيه مصري (EGP)"
-                            : effectiveCurrency}
-                    </span>
+                    <div
+                      className="inline-flex items-center gap-1 rounded-xl bg-background p-0.5 border border-border"
+                      data-testid="restaurant-checkout-currency-switcher"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCheckoutCurrencyOverride("USD");
+                          setLockedOrderCurrency(null);
+                          setLockedOrderRate(null);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
+                          effectiveCurrency === "USD"
+                            ? "bg-primary text-primary-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        دولار (USD $)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCheckoutCurrencyOverride("SSP");
+                          setLockedOrderCurrency(null);
+                          setLockedOrderRate(null);
+                          setCheckoutExchangeRate(shiftSspRate);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
+                          effectiveCurrency === "SSP"
+                            ? "bg-primary text-primary-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground"
+                        }`}
+                      >
+                        سوداني (SSP)
+                      </button>
+                    </div>
                   </div>
 
                   {effectiveCurrency !== "USD" && (
                     <div className="space-y-1.5 pt-1.5 border-t border-primary/15">
                       <div className="flex items-center justify-between gap-2">
-                        <Label className="text-[11px] font-bold">
-                          {lang === "ar"
-                            ? `المعامل ($1 = ${effectiveCheckoutRate} ${effectiveCurrency}):`
-                            : `Exchange Rate ($1 = ${effectiveCheckoutRate} ${effectiveCurrency}):`}
+                        <Label className="text-[11px] font-bold flex items-center gap-1">
+                          {!canEditExchangeRate && <Lock size={11} className="text-amber-600" />}
+                          <span>
+                            {lang === "ar"
+                              ? `معامل الوردية ($1 = ${shiftSspRate} ${effectiveCurrency}):`
+                              : `Shift Rate ($1 = ${shiftSspRate} ${effectiveCurrency}):`}
+                          </span>
                         </Label>
                         <div className="flex items-center gap-1">
                           <input
+                            data-testid="restaurant-checkout-exchange-rate-input"
                             type="number"
                             step="any"
                             min="0.0001"
                             value={effectiveCheckoutRate}
-                            readOnly={Boolean(lockedOrderCurrency && lockedOrderRate)}
-                            onChange={(e) =>
-                              !lockedOrderCurrency &&
-                              setCheckoutExchangeRate(parseFloat(e.target.value) || 0)
-                            }
-                            className={`w-24 h-8 rounded-lg border border-input px-2 text-xs font-mono font-bold text-center focus:outline-none focus:border-primary ${lockedOrderCurrency ? "bg-muted text-muted-foreground cursor-not-allowed" : "bg-background"}`}
+                            readOnly={!canEditExchangeRate}
+                            disabled={!canEditExchangeRate}
+                            onChange={(e) => {
+                              if (!canEditExchangeRate) return;
+                              setCheckoutExchangeRate(parseFloat(e.target.value) || 0);
+                            }}
+                            className={`w-24 h-8 rounded-lg border border-input px-2 text-xs font-mono font-bold text-center focus:outline-none focus:border-primary ${
+                              !canEditExchangeRate
+                                ? "bg-muted text-muted-foreground cursor-not-allowed"
+                                : "bg-background"
+                            }`}
                           />
                           <span className="text-[11px] font-bold text-muted-foreground">
                             {effectiveCurrency}
@@ -2122,12 +2309,25 @@ function Index() {
                         </div>
                       </div>
 
+                      {!canEditExchangeRate ? (
+                        <div className="text-[10px] font-bold text-muted-foreground flex items-center gap-1">
+                          <Lock size={10} className="text-amber-600 shrink-0" />
+                          <span>
+                            تم تثبيت المعامل من بداية الوردية — تعديل المعامل من صلاحيات المدير فقط
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                          صلاحية المدير: يمكنك تعديل المعامل لهذا الطلب فقط
+                        </div>
+                      )}
+
                       {isCheckoutRateWarning && (
                         <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 text-[11px] font-bold flex items-start gap-1.5">
                           <AlertCircle size={13} className="shrink-0 mt-0.5" />
                           <span>
-                            تنبيه: المعامل الجديد ({effectiveCheckoutRate}) يتخطى 10% من المعامل
-                            الرئيسي ({mainCurrencyRate})
+                            تنبيه: المعامل الجديد ({effectiveCheckoutRate}) يتخطى 10% من معامل
+                            الوردية ({mainCurrencyRate})
                           </span>
                         </div>
                       )}

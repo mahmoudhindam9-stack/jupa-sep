@@ -27,7 +27,10 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import { erpStore, ParkShift, Employee } from "@/shared/services/erpStore";
-import { getCurrentUserIdentitySync } from "@/shared/services/userAuthorization";
+import {
+  getCurrentUserIdentitySync,
+  canCurrentUserEditExchangeRate,
+} from "@/shared/services/userAuthorization";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
 import { toast } from "sonner";
 
@@ -53,20 +56,24 @@ export function ParkShiftLauncherModal({
   );
   const isCashier = currentIdentity.isCashier;
   const canCloseShifts = currentIdentity.canCloseShifts;
+  const canEditExchangeRate = canCurrentUserEditExchangeRate();
+  const referenceSspRate = Number(erpStore.getExchangeRate("SSP") || 0);
 
-  // Unified New Shift Form State (Currency strictly locked to USD)
+  // Unified New Shift Form State (Base currency USD + mandatory SSP exchange rate)
   const [autoShiftNumber, setAutoShiftNumber] = useState("");
   const [customShiftNumber, setCustomShiftNumber] = useState("");
   const [openingBalance, setOpeningBalance] = useState<string>("0");
+  const [shiftExchangeRate, setShiftExchangeRate] = useState<string>("");
   const [selectedCashierType, setSelectedCashierType] = useState<"hr" | "manual">("hr");
   const [selectedHrEmployeeId, setSelectedHrEmployeeId] = useState<string>("");
   const [manualCashierName, setManualCashierName] = useState<string>("");
   const [shiftNotes, setShiftNotes] = useState<string>("");
 
-  // Edit Shift State
+  // Edit Shift State (Manager only)
   const [editingShift, setEditingShift] = useState<ParkShift | null>(null);
   const [editShiftNumber, setEditShiftNumber] = useState("");
   const [editCashierName, setEditCashierName] = useState("");
+  const [editExchangeRate, setEditExchangeRate] = useState("");
   const [editNotes, setEditNotes] = useState("");
 
   // Delete Confirmation State
@@ -94,6 +101,7 @@ export function ParkShiftLauncherModal({
         `وردية حديقة #${shiftIndex} - ${new Date().toLocaleDateString("ar-EG")}`,
       );
       setOpeningBalance("0");
+      setShiftExchangeRate("");
       setShiftNotes("");
 
       if (isCashier) {
@@ -155,6 +163,14 @@ export function ParkShiftLauncherModal({
       return;
     }
 
+    const parsedShiftRate = Number(shiftExchangeRate);
+    if (!shiftExchangeRate.trim() || !Number.isFinite(parsedShiftRate) || parsedShiftRate <= 0) {
+      toast.error(
+        "إدخال معامل الصرف (سعر الدولار مقابل الجنيه السوداني) إجباري في بداية الوردية وبقيمة أكبر من صفر",
+      );
+      return;
+    }
+
     if (isCashier && cashierActiveShift) {
       toast.error("لديك وردية مفتوحة بالفعل");
       return;
@@ -189,13 +205,15 @@ export function ParkShiftLauncherModal({
         cashier_username: finalCashierUsername,
         cashier_type: isCashier ? "account" : (selectedCashierType as "hr" | "manual"),
         currency: "USD",
-        exchange_rate: 1,
+        exchange_rate: parsedShiftRate,
+        ssp_exchange_rate: parsedShiftRate,
+        require_exchange_rate: true,
         opening_balance: parsedOpeningBalance,
         opening_notes: shiftNotes.trim() || undefined,
         notes: shiftNotes.trim() || undefined,
       });
 
-      toast.success(`تم فتح ${newShift.shift_number}`);
+      toast.success(`تم فتح ${newShift.shift_number} — المعامل: $1 = ${parsedShiftRate} SSP`);
       onClose();
       if (onOpenPOS) onOpenPOS(newShift);
     } catch (err: any) {
@@ -216,8 +234,17 @@ export function ParkShiftLauncherModal({
 
   const handleSaveShiftEdit = () => {
     if (!editingShift) return;
+    if (!canEditExchangeRate) {
+      toast.error("تعديل بيانات الوردية ومعامل الصرف من صلاحيات المدير فقط");
+      return;
+    }
     if (!editShiftNumber.trim() || !editCashierName.trim()) {
       toast.error("يرجى إدخال اسم الوردية واسم الكاشير");
+      return;
+    }
+    const parsedEditRate = Number(editExchangeRate);
+    if (!editExchangeRate.trim() || !Number.isFinite(parsedEditRate) || parsedEditRate <= 0) {
+      toast.error("يرجى إدخال معامل صرف صحيح أكبر من صفر");
       return;
     }
 
@@ -225,9 +252,11 @@ export function ParkShiftLauncherModal({
       erpStore.updateParkShift(editingShift.id, {
         shift_number: editShiftNumber.trim(),
         cashier_name: editCashierName.trim(),
+        exchange_rate: parsedEditRate,
+        ssp_exchange_rate: parsedEditRate,
         notes: editNotes.trim() || undefined,
       });
-      toast.success("تم تحديث بيانات الوردية");
+      toast.success("تم تحديث بيانات الوردية ومعامل الصرف");
       setEditingShift(null);
     } catch (err: any) {
       toast.error(err.message || "فشل تعديل بيانات الوردية");
@@ -315,6 +344,39 @@ export function ParkShiftLauncherModal({
                       </div>
 
                       <div className="space-y-1.5">
+                        <Label className="text-xs font-black text-foreground flex items-center gap-1">
+                          <span>معامل الصرف (1$ = ? جنيه سوداني SSP)</span>
+                          <span className="text-rose-600">*</span>
+                          <span className="text-[10px] font-bold text-rose-600">(إجباري)</span>
+                        </Label>
+                        <Input
+                          data-testid="park-shift-exchange-rate-input"
+                          type="number"
+                          min="0.01"
+                          step="any"
+                          required
+                          value={shiftExchangeRate}
+                          onChange={(e) => setShiftExchangeRate(e.target.value)}
+                          placeholder={
+                            referenceSspRate > 0
+                              ? `أدخل المعامل (المرجعي: ${referenceSspRate})`
+                              : "أدخل سعر الدولار مقابل الجنيه السوداني..."
+                          }
+                          className={`h-10 rounded-xl text-xs font-mono font-black bg-background ${
+                            !shiftExchangeRate.trim()
+                              ? "border-amber-500/70 focus-visible:ring-amber-500/30"
+                              : "border-emerald-500/60"
+                          }`}
+                        />
+                        {referenceSspRate > 0 && (
+                          <p className="text-[10px] text-muted-foreground font-semibold">
+                            السعر المرجعي بالنظام: $1 = {referenceSspRate.toLocaleString()} SSP — لا
+                            يمكن تعديل المعامل بعد فتح الوردية إلا بصلاحية المدير
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
                         <Label className="text-xs font-black text-foreground">
                           الرصيد الافتتاحي (USD $)
                         </Label>
@@ -329,7 +391,7 @@ export function ParkShiftLauncherModal({
                         />
                       </div>
 
-                      <div className="space-y-1.5">
+                      <div className="space-y-1.5 sm:col-span-2">
                         <Label className="text-xs font-black text-foreground">ملاحظات الفتح</Label>
                         <Input
                           value={shiftNotes}
@@ -464,6 +526,10 @@ export function ParkShiftLauncherModal({
                             {(shift.opening_balance || 0).toLocaleString()} USD
                           </span>
                           <span>•</span>
+                          <span className="flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400">
+                            1$ = {erpStore.getActiveParkShiftSspRate(shift).toLocaleString()} SSP
+                          </span>
+                          <span>•</span>
                           <span className="flex items-center gap-1 text-primary font-black">
                             <ShoppingBag size={12} />
                             {completedTxs.length} تذكرة
@@ -481,7 +547,7 @@ export function ParkShiftLauncherModal({
                           <span>دخول الوردية</span>
                         </Button>
 
-                        {!isCashier && (
+                        {canEditExchangeRate && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -489,6 +555,9 @@ export function ParkShiftLauncherModal({
                               setEditingShift(shift);
                               setEditShiftNumber(shift.shift_number);
                               setEditCashierName(shift.cashier_name);
+                              setEditExchangeRate(
+                                String(erpStore.getActiveParkShiftSspRate(shift)),
+                              );
                               setEditNotes(shift.notes || "");
                             }}
                             className="rounded-xl text-xs font-bold gap-1 cursor-pointer h-8"
@@ -566,6 +635,19 @@ export function ParkShiftLauncherModal({
                   value={editCashierName}
                   onChange={(e) => setEditCashierName(e.target.value)}
                   className="rounded-xl h-9 font-bold"
+                />
+              </div>
+              <div>
+                <Label className="font-bold mb-1 block">
+                  معامل الصرف للوردية (1$ = ? SSP) — صلاحية المدير
+                </Label>
+                <Input
+                  type="number"
+                  min="0.01"
+                  step="any"
+                  value={editExchangeRate}
+                  onChange={(e) => setEditExchangeRate(e.target.value)}
+                  className="rounded-xl h-9 font-mono font-black border-amber-500/50"
                 />
               </div>
               <div>

@@ -528,6 +528,8 @@ function CaptainPage() {
   });
 
   const tablesList = tablesQuery.data || getLocalTables() || [];
+  const tablesListRef = useRef<Table[]>(tablesList);
+  tablesListRef.current = tablesList;
 
 
 
@@ -710,6 +712,12 @@ function CaptainPage() {
 
   const handleClearAllPendingOrders = useCallback(async () => {
     await tableOrdersStore.clearAllPendingOrders();
+    setAssistanceAlerts([]);
+    try {
+      localStorage.removeItem(ASSISTANCE_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
     const currentTables = getLocalTables();
     const nowTs = Date.now();
     const resetLocal = currentTables.map((t) => ({
@@ -732,8 +740,8 @@ function CaptainPage() {
       title: lang === "ar" ? "تم مسح جميع الطلبات المعلقة 🧹" : "All Pending Orders Cleared",
       description:
         lang === "ar"
-          ? "تم مسح كافة الطلبات المعلقة وإعادة جميع الطاولات إلى حالة متاح."
-          : "All pending orders have been cleared.",
+          ? "تم مسح كافة الطلبات المعلقة نهائياً من الجهاز وقاعدة البيانات وإعادة جميع الطاولات إلى متاح."
+          : "All pending orders have been permanently cleared.",
     });
   }, [lang, queryClient, toast]);
 
@@ -773,8 +781,11 @@ function CaptainPage() {
         return;
       }
 
-      // Skip any order that was cancelled by the Captain or cleared via "مسح الطلبات المعلقة"
-      if (tableOrdersStore.shouldIgnoreRemoteOrder(order.id, order.created_at)) {
+      // Skip any order that was cancelled, paid at cashier, or cleared via "مسح الطلبات المعلقة"
+      if (
+        tableOrdersStore.isPaidAtCashier(order.id) ||
+        tableOrdersStore.shouldIgnoreRemoteOrder(order.id, order.created_at)
+      ) {
         return;
       }
 
@@ -782,7 +793,7 @@ function CaptainPage() {
       const rawId = order.table_id || order.items?.[0]?.meta?.table_id || "";
       const hasExplicitTableAssignment = Boolean(rawId && rawId !== "tbl-999") || extractedNum > 0;
       const tblMatch =
-        tablesList.find(
+        tablesListRef.current.find(
           (t) =>
             (rawId && t.id === rawId) ||
             (extractedNum > 0 && Number(t.number) === Number(extractedNum)),
@@ -876,40 +887,44 @@ function CaptainPage() {
         return;
       }
 
-      tableOrdersStore.saveOrder({
-        id: order.id,
-        kitchenOrderId: order.id,
-        table_id: finalTblId,
-        table_number: finalTblNum,
-        table_name: finalTblName,
-        items: existingLocal ? existingLocal.items : normalizedItems,
-        order_type: order.order_type || "dine_in",
-        notes: order.notes || `طاولة #${finalTblNum}`,
-        selectedAdditions: existingLocal?.selectedAdditions || [],
-        subtotal: Number(order.subtotal ?? order.total ?? 0),
-        tax: Number(order.tax ?? 0),
-        total: Number(order.total ?? 0),
-        pricing_currency: order.pricing_currency || existingLocal?.pricing_currency || "USD",
-        payment_currency: order.payment_currency || existingLocal?.payment_currency,
-        payment_exchange_rate:
-          order.payment_exchange_rate ?? existingLocal?.payment_exchange_rate,
-        payment_amount: order.payment_amount ?? existingLocal?.payment_amount,
-        status: sentToCashierFlag ? "sent_to_cashier" : "draft",
-        sentToKitchen: sentToKitchenFlag,
-        kitchenCompleted: kitchenCompletedFlag,
-        sentToCashier: sentToCashierFlag,
-        submitted_at: order.submitted_at || existingLocal?.submitted_at || order.created_at,
-        captain_confirmed_at:
-          order.captain_confirmed_at ||
-          existingLocal?.captain_confirmed_at ||
-          (sentToKitchenFlag || sentToCashierFlag ? order.updated_at : undefined),
-        kitchen_started_at: resolvedKitchenStartedAt,
-        ready_at: resolvedReadyAt,
-        delivered_at: resolvedDeliveredAt,
-        is_self_order:
-          notesStr.includes("[SELF_ORDER") || Boolean(order.is_self_order || existingLocal?.is_self_order),
-        created_at: order.created_at || existingLocal?.created_at || new Date().toISOString(),
-      });
+      tableOrdersStore.saveOrder(
+        {
+          id: order.id,
+          kitchenOrderId: order.id,
+          table_id: finalTblId,
+          table_number: finalTblNum,
+          table_name: finalTblName,
+          items: existingLocal ? existingLocal.items : normalizedItems,
+          order_type: order.order_type || "dine_in",
+          notes: order.notes || `طاولة #${finalTblNum}`,
+          selectedAdditions: existingLocal?.selectedAdditions || [],
+          subtotal: Number(order.subtotal ?? order.total ?? 0),
+          tax: Number(order.tax ?? 0),
+          total: Number(order.total ?? 0),
+          pricing_currency: order.pricing_currency || existingLocal?.pricing_currency || "USD",
+          payment_currency: order.payment_currency || existingLocal?.payment_currency,
+          payment_exchange_rate:
+            order.payment_exchange_rate ?? existingLocal?.payment_exchange_rate,
+          payment_amount: order.payment_amount ?? existingLocal?.payment_amount,
+          status: sentToCashierFlag ? "sent_to_cashier" : "draft",
+          sentToKitchen: sentToKitchenFlag,
+          kitchenCompleted: kitchenCompletedFlag,
+          sentToCashier: sentToCashierFlag,
+          submitted_at: order.submitted_at || existingLocal?.submitted_at || order.created_at,
+          captain_confirmed_at:
+            order.captain_confirmed_at ||
+            existingLocal?.captain_confirmed_at ||
+            (sentToKitchenFlag || sentToCashierFlag ? order.updated_at : undefined),
+          kitchen_started_at: resolvedKitchenStartedAt,
+          ready_at: resolvedReadyAt,
+          delivered_at: resolvedDeliveredAt,
+          is_self_order:
+            notesStr.includes("[SELF_ORDER") ||
+            Boolean(order.is_self_order || existingLocal?.is_self_order),
+          created_at: order.created_at || existingLocal?.created_at || new Date().toISOString(),
+        },
+        { skipRemoteSync: true, skipBroadcast: true },
+      );
 
       if (!isAlreadyInStore && order.id && !notifiedOrderIdsRef.current.has(order.id)) {
         notifiedOrderIdsRef.current.add(order.id);
@@ -956,12 +971,41 @@ function CaptainPage() {
     syncRecentSelfOrdersFromDb(true);
     const pollTimer = setInterval(() => syncRecentSelfOrdersFromDb(false), 2500);
 
+    const handlePendingOrdersClearedLocal = (detail?: any) => {
+      if (detail?.clearedBeforeTs || detail?.cancelledIds) {
+        tableOrdersStore.applyRemoteClearedBeforeTs(detail.clearedBeforeTs, detail.cancelledIds);
+      }
+      setAssistanceAlerts([]);
+      notifiedOrderIdsRef.current.clear();
+      const resetLocal = getLocalTables().map((t) => ({
+        ...t,
+        status: "available" as const,
+        status_updated_at: detail?.clearedBeforeTs || Date.now(),
+      }));
+      saveLocalTables(resetLocal);
+      queryClient.setQueryData(["tables"], resetLocal);
+      queryClient.invalidateQueries({ queryKey: ["tables"] });
+    };
+
     const channel = supabase
       .channel("orders_channel")
       .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, (payload) => {
         if (payload.new) {
           attachIncomingSelfOrderToTable(payload.new, true);
         }
+      })
+      .on("broadcast", { event: "NEW_ORDER" }, (msg: any) => {
+        if (msg?.payload) {
+          attachIncomingSelfOrderToTable(msg.payload, true);
+        }
+      })
+      .on("broadcast", { event: "NEW_SELF_ORDER" }, (msg: any) => {
+        if (msg?.payload) {
+          attachIncomingSelfOrderToTable(msg.payload, true);
+        }
+      })
+      .on("broadcast", { event: "PENDING_ORDERS_CLEARED" }, (msg: any) => {
+        handlePendingOrdersClearedLocal(msg?.payload);
       })
       .subscribe();
 
@@ -976,14 +1020,23 @@ function CaptainPage() {
         // ignore
       }
     };
+    const onPendingClearedEvent = (ev: Event) => {
+      handlePendingOrdersClearedLocal((ev as CustomEvent)?.detail);
+    };
     window.addEventListener("captain-assistance-updated", handleLocalStorageAssistanceUpdate);
+    window.addEventListener("restocash-pending-orders-cleared", onPendingClearedEvent);
 
     let bc: BroadcastChannel | null = null;
     if (typeof window !== "undefined" && "BroadcastChannel" in window) {
       try {
         bc = new BroadcastChannel("restocash_self_orders_bc");
         bc.onmessage = (ev) => {
-          if ((ev.data?.type === "NEW_SELF_ORDER" || ev.data?.type === "NEW_ORDER") && (ev.data?.order || ev.data?.payload)) {
+          if (ev.data?.type === "PENDING_ORDERS_CLEARED") {
+            handlePendingOrdersClearedLocal(ev.data?.payload);
+          } else if (
+            (ev.data?.type === "NEW_SELF_ORDER" || ev.data?.type === "NEW_ORDER") &&
+            (ev.data?.order || ev.data?.payload)
+          ) {
             attachIncomingSelfOrderToTable(ev.data.order || ev.data.payload, true);
           } else if (ev.data?.type === "TABLE_ASSISTANCE_REQUEST" && ev.data?.payload) {
             upsertAssistanceAlert(ev.data.payload, true);
@@ -1031,6 +1084,7 @@ function CaptainPage() {
       clearInterval(pollTimer);
       supabase.removeChannel(channel);
       window.removeEventListener("captain-assistance-updated", handleLocalStorageAssistanceUpdate);
+      window.removeEventListener("restocash-pending-orders-cleared", onPendingClearedEvent);
       if (bc) {
         try {
           bc.close();
@@ -1039,7 +1093,7 @@ function CaptainPage() {
         }
       }
     };
-  }, [tablesList, queryClient, toast, handleChangeTableStatus, upsertAssistanceAlert]);
+  }, [queryClient, toast, handleChangeTableStatus, upsertAssistanceAlert]);
 
   useEffect(() => {
     const channel = supabase

@@ -1035,6 +1035,17 @@ export function canCurrentUserCloseShift(): boolean {
   return getCurrentUserIdentitySync().canCloseShifts;
 }
 
+export function canCurrentUserEditExchangeRate(): boolean {
+  const identity = getCurrentUserIdentitySync();
+  if (identity.isCashier) return false;
+  return (
+    identity.canCloseShifts ||
+    identity.role === "admin" ||
+    identity.role === "super_admin" ||
+    identity.role === "manager"
+  );
+}
+
 export async function signOutCurrentUser(): Promise<void> {
   // TEMP_ROLE_PREVIEW: Always clear temporary role preview on sign-out
   clearTempRolePreview();

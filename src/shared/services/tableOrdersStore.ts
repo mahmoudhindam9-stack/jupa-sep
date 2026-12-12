@@ -47,10 +47,19 @@ export interface TableOrder {
 const STORAGE_KEY = "restocash_table_orders_v1";
 const TABLE_PAYMENT_NOTICES_KEY = "restocash_table_payment_notifications_v1";
 const CANCELLED_IDS_KEY = "restocash_cancelled_order_ids_v1";
+const PAID_CASHIER_IDS_KEY = "restocash_paid_cashier_ids_v1";
 const CLEARED_BEFORE_TS_KEY = "restocash_orders_cleared_before_ts_v1";
 const OFFLINE_ORDER_SYNC_QUEUE_KEY = "restocash_offline_order_queue_v1";
+const POS_LOCAL_ORDERS_KEY = "pos_local_orders";
+const POS_HELD_ORDERS_KEY = "pos_held_orders";
+const PENDING_CASHIER_ORDER_KEY = "pending_cashier_order";
+const CAPTAIN_ASSISTANCE_ALERTS_KEY = "restocash_captain_assistance_alerts_v1";
+const CUSTOMER_SELF_ORDERS_HISTORY_KEY = "customer_self_orders_history_v1";
+const LOCAL_TABLES_KEY = "restocash_local_tables_v1";
 const OVEN_CHANNEL = "oven_orders_channel";
+const ORDERS_CHANNEL = "orders_channel";
 const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const PENDING_DB_STATUSES = ["pending", "preparing", "in_kitchen", "ready"];
 
 export function generatePermanentOrderUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -79,6 +88,7 @@ class TableOrdersStore {
   private orders: TableOrder[] = [];
   private listeners = new Set<() => void>();
   private persistingKitchenIds = new Set<string>();
+  private persistingCashierIds = new Set<string>();
   private isFlushingOfflineQueue = false;
 
   constructor() {
@@ -158,7 +168,17 @@ class TableOrdersStore {
     const remaining: OfflineOrderSyncOperation[] = [];
 
     try {
+      const cancelledIds = this.getCancelledIds();
+      const clearedBeforeTs = this.getClearedBeforeTs();
       for (const item of queue) {
+        const itemTs = new Date(item.payload?.created_at || item.queued_at || 0).getTime();
+        if (
+          cancelledIds.has(item.id) ||
+          (clearedBeforeTs > 0 && !isNaN(itemTs) && itemTs > 0 && itemTs <= clearedBeforeTs)
+        ) {
+          // Drop stale or permanently cleared operations so they NEVER resurrect in Supabase
+          continue;
+        }
         try {
           const basePayload: Record<string, any> = {
             id: item.id,
@@ -261,15 +281,254 @@ class TableOrdersStore {
     }
   }
 
+  public getPaidCashierIds(): Set<string> {
+    try {
+      if (typeof window === "undefined" || typeof localStorage === "undefined") return new Set();
+      const raw = localStorage.getItem(PAID_CASHIER_IDS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return new Set(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      return new Set();
+    }
+  }
+
+  public markIdsPaidAtCashier(ids: (string | undefined | null)[]) {
+    try {
+      if (typeof window === "undefined" || typeof localStorage === "undefined") return;
+      const validIds = ids.filter((id): id is string => Boolean(id && String(id).trim()));
+      if (validIds.length === 0) return;
+      const current = Array.from(this.getPaidCashierIds());
+      const merged = Array.from(new Set([...validIds, ...current])).slice(0, 300);
+      localStorage.setItem(PAID_CASHIER_IDS_KEY, JSON.stringify(merged));
+    } catch {
+      // ignore
+    }
+  }
+
+  public isPaidAtCashier(orderId?: string | null): boolean {
+    if (!orderId) return false;
+    return this.getPaidCashierIds().has(orderId);
+  }
+
+  public getClearedBeforeTs(): number {
+    try {
+      if (typeof window === "undefined" || typeof localStorage === "undefined") return 0;
+      const raw = localStorage.getItem(CLEARED_BEFORE_TS_KEY);
+      const parsed = Number(raw || 0);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  public setClearedBeforeTs(ts: number): number {
+    const safeTs = Number(ts || 0);
+    const nextTs = Math.max(this.getClearedBeforeTs(), Number.isFinite(safeTs) ? safeTs : 0);
+    try {
+      if (typeof window !== "undefined" && typeof localStorage !== "undefined" && nextTs > 0) {
+        localStorage.setItem(CLEARED_BEFORE_TS_KEY, String(nextTs));
+      }
+    } catch {
+      // ignore
+    }
+    return nextTs;
+  }
+
+  private isPendingOrderStatus(status?: string | null): boolean {
+    const normalized = String(status || "").toLowerCase().trim();
+    return (
+      !normalized ||
+      normalized === "pending" ||
+      normalized === "preparing" ||
+      normalized === "in_kitchen" ||
+      normalized === "ready" ||
+      normalized === "draft" ||
+      normalized === "sent_to_cashier" ||
+      normalized === "in_checkout"
+    );
+  }
+
+  private purgeLocalPendingRecords(options: {
+    clearedBeforeTs: number;
+    cancelledIds: Set<string>;
+    includeCompletedLocalPosOrders?: boolean;
+    resetTablesToAvailable?: boolean;
+  }) {
+    const { clearedBeforeTs, cancelledIds, includeCompletedLocalPosOrders, resetTablesToAvailable } =
+      options;
+
+    // 1. Filter in-memory table orders
+    this.orders = this.orders.filter((o) => {
+      if (!o) return false;
+      if (o.id && cancelledIds.has(o.id)) return false;
+      if (o.kitchenOrderId && cancelledIds.has(o.kitchenOrderId)) return false;
+      const ts = new Date(o.created_at || o.updated_at || 0).getTime();
+      if (clearedBeforeTs > 0 && !isNaN(ts) && ts > 0 && ts <= clearedBeforeTs) {
+        return false;
+      }
+      return true;
+    });
+
+    if (typeof window === "undefined" || typeof localStorage === "undefined") return;
+
+    // 2. Purge offline sync queue so cleared orders NEVER re-upsert to Supabase after reload
+    try {
+      const queue = this.getOfflineQueue();
+      const filteredQueue = queue.filter((op) => {
+        if (!op || !op.id) return false;
+        if (cancelledIds.has(op.id)) return false;
+        const ts = new Date(op.payload?.created_at || op.queued_at || 0).getTime();
+        if (clearedBeforeTs > 0 && !isNaN(ts) && ts > 0 && ts <= clearedBeforeTs) return false;
+        return true;
+      });
+      if (filteredQueue.length !== queue.length) {
+        this.saveOfflineQueue(filteredQueue);
+      }
+    } catch {
+      // ignore
+    }
+
+    // 3. Purge pending/preparing/in_kitchen/ready rows from pos_local_orders (or all if requested)
+    try {
+      const rawPos = localStorage.getItem(POS_LOCAL_ORDERS_KEY);
+      if (rawPos) {
+        const parsedPos = JSON.parse(rawPos);
+        if (Array.isArray(parsedPos)) {
+          const nextPos = includeCompletedLocalPosOrders
+            ? []
+            : parsedPos.filter((po: any) => {
+                if (!po) return false;
+                const poId = String(po.id || "");
+                const isCancelled = poId && cancelledIds.has(poId);
+                if (isCancelled && this.isPendingOrderStatus(po.status)) return false;
+                if (this.isPendingOrderStatus(po.status) && clearedBeforeTs > 0) {
+                  const ts = new Date(po.created_at || po.updated_at || 0).getTime();
+                  if (!isNaN(ts) && ts > 0 && ts <= clearedBeforeTs) return false;
+                }
+                return true;
+              });
+          if (nextPos.length !== parsedPos.length) {
+            localStorage.setItem(POS_LOCAL_ORDERS_KEY, JSON.stringify(nextPos));
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+
+    // 4. Clear held orders, pending cashier handoff, payment notices & old assistance alerts
+    if (clearedBeforeTs > 0) {
+      try {
+        localStorage.removeItem(POS_HELD_ORDERS_KEY);
+        localStorage.removeItem(PENDING_CASHIER_ORDER_KEY);
+        localStorage.removeItem(TABLE_PAYMENT_NOTICES_KEY);
+      } catch {
+        // ignore
+      }
+
+      try {
+        const rawAlerts = localStorage.getItem(CAPTAIN_ASSISTANCE_ALERTS_KEY);
+        if (rawAlerts) {
+          const parsedAlerts = JSON.parse(rawAlerts);
+          if (Array.isArray(parsedAlerts)) {
+            const keptAlerts = parsedAlerts.filter((a: any) => {
+              const ts = new Date(a?.created_at || 0).getTime();
+              return !isNaN(ts) && ts > clearedBeforeTs;
+            });
+            localStorage.setItem(CAPTAIN_ASSISTANCE_ALERTS_KEY, JSON.stringify(keptAlerts));
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      try {
+        const rawHistory = localStorage.getItem(CUSTOMER_SELF_ORDERS_HISTORY_KEY);
+        if (rawHistory) {
+          const parsedHistory = JSON.parse(rawHistory);
+          if (Array.isArray(parsedHistory)) {
+            const keptHistory = parsedHistory.filter((h: any) => {
+              if (!h) return false;
+              if (h.id && cancelledIds.has(String(h.id))) return false;
+              const ts = new Date(h.created_at || h.submitted_at || 0).getTime();
+              if (this.isPendingOrderStatus(h.status) && !isNaN(ts) && ts > 0 && ts <= clearedBeforeTs) {
+                return false;
+              }
+              return true;
+            });
+            localStorage.setItem(CUSTOMER_SELF_ORDERS_HISTORY_KEY, JSON.stringify(keptHistory));
+            window.dispatchEvent(new Event("customer_self_orders_updated"));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 5. Reset local dining tables to available when explicitly clearing all pending orders
+    if (resetTablesToAvailable) {
+      try {
+        const rawTables = localStorage.getItem(LOCAL_TABLES_KEY);
+        if (rawTables) {
+          const parsedTables = JSON.parse(rawTables);
+          if (Array.isArray(parsedTables)) {
+            const resetTables = parsedTables.map((t: any) => ({
+              ...t,
+              status: "available",
+              status_updated_at: clearedBeforeTs || Date.now(),
+            }));
+            localStorage.setItem(LOCAL_TABLES_KEY, JSON.stringify(resetTables));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public applyRemoteClearedBeforeTs(
+    remoteTs?: number | null,
+    remoteCancelledIds?: string[] | null,
+    remotePaidCashierIds?: string[] | null,
+  ): boolean {
+    const prevTs = this.getClearedBeforeTs();
+    const incomingTs = Number(remoteTs || 0);
+    const hasIncomingIds = Array.isArray(remoteCancelledIds) && remoteCancelledIds.length > 0;
+    const hasIncomingPaid = Array.isArray(remotePaidCashierIds) && remotePaidCashierIds.length > 0;
+
+    if (hasIncomingIds) {
+      this.markIdsCancelled(remoteCancelledIds);
+    }
+    if (hasIncomingPaid) {
+      this.markIdsPaidAtCashier(remotePaidCashierIds);
+    }
+
+    const effectiveTs = incomingTs > prevTs ? this.setClearedBeforeTs(incomingTs) : prevTs;
+    if (effectiveTs <= 0 && !hasIncomingIds) return false;
+
+    const beforeCount = this.orders.length;
+    this.purgeLocalPendingRecords({
+      clearedBeforeTs: effectiveTs,
+      cancelledIds: this.getCancelledIds(),
+      resetTablesToAvailable: incomingTs > prevTs,
+    });
+
+    if (incomingTs > prevTs || this.orders.length !== beforeCount || hasIncomingIds) {
+      this.saveState();
+      this.notify();
+      return true;
+    }
+    return false;
+  }
+
   public shouldIgnoreRemoteOrder(orderId?: string | null, createdAt?: string | null): boolean {
     try {
       if (typeof window === "undefined" || typeof localStorage === "undefined") return false;
       if (orderId && this.getCancelledIds().has(orderId)) return true;
-      const clearedBeforeStr = localStorage.getItem(CLEARED_BEFORE_TS_KEY);
-      if (clearedBeforeStr && createdAt) {
-        const clearedBeforeTs = Number(clearedBeforeStr);
+      const clearedBeforeTs = this.getClearedBeforeTs();
+      if (clearedBeforeTs > 0 && createdAt) {
         const orderTs = new Date(createdAt).getTime();
-        if (!isNaN(clearedBeforeTs) && !isNaN(orderTs) && orderTs <= clearedBeforeTs) {
+        if (!isNaN(orderTs) && orderTs > 0 && orderTs <= clearedBeforeTs) {
           return true;
         }
       }
@@ -287,7 +546,19 @@ class TableOrdersStore {
       }
       const raw = localStorage.getItem(STORAGE_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
-      this.orders = Array.isArray(parsed) ? parsed : [];
+      const list = Array.isArray(parsed) ? [...parsed] : [];
+      const cancelledIds = this.getCancelledIds();
+      const clearedBeforeTs = this.getClearedBeforeTs();
+      this.orders = list.filter((o: any) => {
+        if (!o) return false;
+        if (o.id && cancelledIds.has(o.id)) return false;
+        if (o.kitchenOrderId && cancelledIds.has(o.kitchenOrderId)) return false;
+        if (clearedBeforeTs > 0) {
+          const ts = new Date(o.created_at || o.updated_at || 0).getTime();
+          if (!isNaN(ts) && ts > 0 && ts <= clearedBeforeTs) return false;
+        }
+        return true;
+      });
     } catch (e) {
       console.error("Failed to load table orders:", e);
       this.orders = [];
@@ -305,37 +576,10 @@ class TableOrdersStore {
     }
   }
 
-  private broadcastKitchenOrder(order: TableOrder) {
-    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-      try {
-        const bc = new BroadcastChannel("restocash_self_orders_bc");
-        bc.postMessage({
-          type: "NEW_OVEN_ORDER",
-          payload: {
-            id: order.kitchenOrderId || order.id,
-            order_id: order.kitchenOrderId || order.id,
-            table_id: order.table_id,
-            table_number: order.table_number,
-            order_type: order.order_type,
-            status: "preparing",
-            notes: order.notes,
-            items: order.items,
-            subtotal: Number(order.subtotal || 0),
-            tax: Number(order.tax || 0),
-            total: Number(order.total || 0),
-            created_at: order.created_at,
-            kitchen_started_at: order.kitchen_started_at,
-          },
-        });
-        bc.close();
-      } catch {
-        // ignore
-      }
-    }
-
+  private sendRealtimeBroadcast(channelName: string, event: string, payload: Record<string, any>) {
     void (async () => {
       try {
-        const channel = supabase.channel(OVEN_CHANNEL);
+        const channel = supabase.channel(channelName);
         await new Promise<void>((resolve) => {
           let settled = false;
           const finish = () => {
@@ -349,19 +593,8 @@ class TableOrdersStore {
               try {
                 await channel.send({
                   type: "broadcast",
-                  event: "NEW_OVEN_ORDER",
-                  payload: {
-                    order_id: order.kitchenOrderId || order.id,
-                    table_id: order.table_id,
-                    table_number: order.table_number,
-                    order_type: order.order_type,
-                    notes: order.notes,
-                    items: order.items,
-                    subtotal: Number(order.subtotal || 0),
-                    tax: Number(order.tax || 0),
-                    total: Number(order.total || 0),
-                    created_at: order.created_at,
-                  },
+                  event,
+                  payload,
                 });
               } finally {
                 supabase.removeChannel(channel);
@@ -375,9 +608,83 @@ class TableOrdersStore {
           }, 5000);
         });
       } catch (error) {
-        console.warn("Kitchen broadcast failed; database/local bridge remains active:", error);
+        console.warn(`Realtime broadcast (${channelName}/${event}) failed; local bridge remains active:`, error);
       }
     })();
+  }
+
+  public broadcastOvenPayload(payload: Record<string, any>) {
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      try {
+        const bc = new BroadcastChannel("restocash_self_orders_bc");
+        bc.postMessage({
+          type: "NEW_OVEN_ORDER",
+          payload,
+        });
+        bc.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.sendRealtimeBroadcast(OVEN_CHANNEL, "NEW_OVEN_ORDER", payload);
+  }
+
+  public broadcastKitchenOrder(order: TableOrder) {
+    const payload = {
+      id: order.kitchenOrderId || order.id,
+      order_id: order.kitchenOrderId || order.id,
+      table_id: order.table_id,
+      table_number: order.table_number,
+      order_type: order.order_type,
+      status: "preparing",
+      notes: order.notes,
+      items: order.items,
+      subtotal: Number(order.subtotal || 0),
+      tax: Number(order.tax || 0),
+      total: Number(order.total || 0),
+      created_at: order.created_at,
+      kitchen_started_at: order.kitchen_started_at,
+    };
+    this.broadcastOvenPayload(payload);
+  }
+
+  public broadcastCashierOrder(order: TableOrder) {
+    const payload = {
+      ...order,
+      id: order.kitchenOrderId || order.id,
+      kitchenOrderId: order.kitchenOrderId || order.id,
+      status: "sent_to_cashier",
+      sentToCashier: true,
+    };
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      try {
+        const bc = new BroadcastChannel("restocash_self_orders_bc");
+        bc.postMessage({
+          type: "NEW_CASHIER_ORDER",
+          payload,
+        });
+        bc.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.sendRealtimeBroadcast(ORDERS_CHANNEL, "NEW_CASHIER_ORDER", payload);
+  }
+
+  public broadcastCustomerOrder(payload: Record<string, any>) {
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      try {
+        const bc = new BroadcastChannel("restocash_self_orders_bc");
+        bc.postMessage({
+          type: "NEW_ORDER",
+          payload,
+        });
+        bc.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.sendRealtimeBroadcast(ORDERS_CHANNEL, "NEW_ORDER", payload);
   }
 
   private persistKitchenOrderToDatabase(order: TableOrder) {
@@ -478,14 +785,16 @@ class TableOrdersStore {
           (o) => o.id === order.id || o.id === permanentId || o.kitchenOrderId === permanentId,
         );
         if (index >= 0) {
-          this.orders[index] = {
+          const updatedItem: TableOrder = {
             ...this.orders[index],
             id: savedId,
             kitchenOrderId: savedId,
             updated_at: new Date().toISOString(),
           };
+          this.orders = this.orders.map((o, idx) => (idx === index ? updatedItem : o));
           this.saveState();
-          this.broadcastKitchenOrder(this.orders[index]);
+          this.notify();
+          this.broadcastKitchenOrder(updatedItem);
         }
       } catch (error) {
         console.warn("Kitchen DB bridge failed; queuing offline sync:", error);
@@ -503,9 +812,120 @@ class TableOrdersStore {
             items: order.items,
           },
         });
-        this.broadcastKitchenOrder(order);
       } finally {
         this.persistingKitchenIds.delete(permanentId);
+      }
+    })();
+  }
+
+  private persistCashierOrderToDatabase(order: TableOrder) {
+    if (order.status !== "sent_to_cashier" && !order.sentToCashier) return;
+
+    const permanentId =
+      (isValidOrderUuid(order.kitchenOrderId) ? order.kitchenOrderId : null) ||
+      (isValidOrderUuid(order.id) ? order.id : null) ||
+      generatePermanentOrderUuid();
+
+    if (this.persistingCashierIds.has(permanentId)) return;
+    this.persistingCashierIds.add(permanentId);
+
+    void (async () => {
+      try {
+        const cleanNotes = String(order.notes || "")
+          .replace(/\[SELF_ORDER_PENDING_CAPTAIN\]/g, "")
+          .trim();
+        const notesWithCashier = cleanNotes.includes("[SENT_TO_CASHIER]")
+          ? cleanNotes
+          : cleanNotes
+            ? `[SENT_TO_CASHIER] ${cleanNotes}`
+            : `[SENT_TO_CASHIER] [طاولة: ${order.table_number}]`;
+
+        const mappedItems = (order.items || []).map((line: any) => ({
+          id: line?.item?.id || line?.id,
+          menu_item_id: line?.item?.id || line?.menu_item_id || line?.id,
+          lineKey: line?.lineKey,
+          name_ar: line?.item?.name_ar || line?.name_ar || line?.name || "صنف",
+          price: Number(
+            getLineUnitPrice(
+              Number(line?.item?.price ?? line?.price ?? 0),
+              line?.selectedAdditions,
+            ).toFixed(2),
+          ),
+          quantity: Number(line?.quantity ?? 1),
+          notes: line?.notes || "",
+          selectedOptions: line?.selectedOptions || [],
+          selectedAdditions: line?.selectedAdditions || [],
+          requires_oven: Boolean(line?.item?.requires_oven ?? line?.requires_oven),
+        }));
+
+        const dbStatus = order.kitchenCompleted
+          ? "ready"
+          : order.sentToKitchen
+            ? "preparing"
+            : "pending";
+
+        const basePayload: Record<string, any> = {
+          id: permanentId,
+          subtotal: Number(order.subtotal || 0),
+          tax: Number(order.tax || 0),
+          total: Number(order.total || 0),
+          payment_method: "cash",
+          order_type: order.order_type || "dine_in",
+          table_id: order.table_id && UUID_REGEX.test(order.table_id) ? order.table_id : null,
+          status: dbStatus,
+          notes: notesWithCashier,
+          items: mappedItems,
+        };
+
+        const extendedPayload: Record<string, any> = {
+          ...basePayload,
+          ...(order.pricing_currency ? { pricing_currency: order.pricing_currency } : {}),
+          ...(order.payment_currency ? { payment_currency: order.payment_currency } : {}),
+          ...(order.payment_exchange_rate !== undefined
+            ? { payment_exchange_rate: Number(order.payment_exchange_rate) }
+            : {}),
+          ...(order.payment_amount !== undefined
+            ? { payment_amount: Number(order.payment_amount) }
+            : {}),
+          ...(order.captain_confirmed_at
+            ? { captain_confirmed_at: order.captain_confirmed_at }
+            : {}),
+        };
+
+        const firstTry = await (supabase as any)
+          .from("orders")
+          .upsert(extendedPayload, { onConflict: "id" });
+
+        if (firstTry.error) {
+          const secondTry = await (supabase as any)
+            .from("orders")
+            .upsert(basePayload, { onConflict: "id" });
+          if (secondTry.error) {
+            this.enqueueOfflineOrderSync({
+              id: permanentId,
+              operation: "upsert",
+              payload: extendedPayload,
+            });
+          }
+        }
+      } catch (error) {
+        console.warn("Cashier DB bridge failed; queuing offline sync:", error);
+        this.enqueueOfflineOrderSync({
+          id: permanentId,
+          operation: "upsert",
+          payload: {
+            id: permanentId,
+            subtotal: Number(order.subtotal || 0),
+            tax: Number(order.tax || 0),
+            total: Number(order.total || 0),
+            order_type: order.order_type || "dine_in",
+            status: order.sentToKitchen ? "preparing" : "pending",
+            notes: order.notes,
+            items: order.items,
+          },
+        });
+      } finally {
+        this.persistingCashierIds.delete(permanentId);
       }
     })();
   }
@@ -539,7 +959,10 @@ class TableOrdersStore {
     return this.orders.filter((o) => o.status === "sent_to_cashier");
   }
 
-  public saveOrder(orderData: Partial<TableOrder>): TableOrder {
+  public saveOrder(
+    orderData: Partial<TableOrder>,
+    options?: { skipRemoteSync?: boolean; skipBroadcast?: boolean },
+  ): TableOrder {
     const now = new Date().toISOString();
     const existingIndex = this.orders.findIndex(
       (o) =>
@@ -591,7 +1014,7 @@ class TableOrdersStore {
         payment_amount: orderData.payment_amount ?? prev.payment_amount,
         updated_at: now,
       } as TableOrder;
-      this.orders[existingIndex] = updated;
+      this.orders = this.orders.map((item, idx) => (idx === existingIndex ? updated : item));
       if (updated.status === "sent_to_cashier" || updated.sentToCashier) {
         this.writeTablePaymentStatus(
           { tableId: updated.table_id, tableNumber: updated.table_number },
@@ -602,9 +1025,22 @@ class TableOrdersStore {
       this.saveState();
       this.syncCustomerHistoryTimestamps(updated);
       this.notify();
-      if (updated.sentToKitchen && !prev.sentToKitchen) {
-        this.persistKitchenOrderToDatabase(updated);
+
+      const sendingToKitchenNow = Boolean(orderData.sentToKitchen) && !updated.kitchenCompleted;
+      const sendingToCashierNow =
+        orderData.status === "sent_to_cashier" || Boolean(orderData.sentToCashier);
+
+      if (sendingToKitchenNow && !options?.skipBroadcast) {
         this.broadcastKitchenOrder(updated);
+      }
+      if (sendingToKitchenNow && !options?.skipRemoteSync) {
+        this.persistKitchenOrderToDatabase(updated);
+      }
+      if (sendingToCashierNow && !options?.skipBroadcast) {
+        this.broadcastCashierOrder(updated);
+      }
+      if (sendingToCashierNow && !options?.skipRemoteSync && !sendingToKitchenNow) {
+        this.persistCashierOrderToDatabase(updated);
       }
       return updated;
     }
@@ -615,6 +1051,9 @@ class TableOrdersStore {
       generatePermanentOrderUuid();
 
     const isSentToKitchen = Boolean(orderData.sentToKitchen);
+    const isSentToCashier = Boolean(
+      orderData.sentToCashier || orderData.status === "sent_to_cashier",
+    );
     const newOrder: TableOrder = {
       id: permanentUuid,
       table_id: orderData.table_id || "",
@@ -633,7 +1072,7 @@ class TableOrdersStore {
       payment_amount: orderData.payment_amount,
       status: orderData.status || "draft",
       sentToKitchen: isSentToKitchen,
-      sentToCashier: Boolean(orderData.sentToCashier || orderData.status === "sent_to_cashier"),
+      sentToCashier: isSentToCashier,
       kitchenCompleted: Boolean(orderData.kitchenCompleted),
       kitchenOrderId: permanentUuid,
       submitted_at: orderData.submitted_at || orderData.created_at || now,
@@ -648,7 +1087,7 @@ class TableOrdersStore {
       updated_at: now,
     };
 
-    this.orders.push(newOrder);
+    this.orders = [...this.orders, newOrder];
     if (newOrder.status === "sent_to_cashier" || newOrder.sentToCashier) {
       this.writeTablePaymentStatus(
         { tableId: newOrder.table_id, tableNumber: newOrder.table_number },
@@ -660,68 +1099,100 @@ class TableOrdersStore {
     this.syncCustomerHistoryTimestamps(newOrder);
     this.notify();
 
-    if (newOrder.sentToKitchen) {
-      this.persistKitchenOrderToDatabase(newOrder);
-      this.broadcastKitchenOrder(newOrder);
+    if (newOrder.sentToKitchen && !newOrder.kitchenCompleted) {
+      if (!options?.skipBroadcast) this.broadcastKitchenOrder(newOrder);
+      if (!options?.skipRemoteSync) this.persistKitchenOrderToDatabase(newOrder);
+    }
+    if (isSentToCashier) {
+      if (!options?.skipBroadcast) this.broadcastCashierOrder(newOrder);
+      if (!options?.skipRemoteSync && !newOrder.sentToKitchen) {
+        this.persistCashierOrderToDatabase(newOrder);
+      }
     }
 
     return newOrder;
   }
 
   public sendOrderToKitchen(orderId: string) {
-    const target = this.orders.find((o) => o.id === orderId || o.kitchenOrderId === orderId);
-    if (!target) return;
+    const idx = this.orders.findIndex((o) => o.id === orderId || o.kitchenOrderId === orderId);
+    if (idx < 0) return;
+    const target = this.orders[idx];
     const now = new Date().toISOString();
     const unifiedId =
       (isValidOrderUuid(target.kitchenOrderId) ? target.kitchenOrderId : null) ||
       (isValidOrderUuid(target.id) ? target.id : null) ||
       generatePermanentOrderUuid();
-    target.id = unifiedId;
-    target.kitchenOrderId = unifiedId;
-    target.sentToKitchen = true;
-    target.kitchenCompleted = false;
-    target.captain_confirmed_at = target.captain_confirmed_at || now;
-    target.kitchen_started_at = target.kitchen_started_at || now;
-    target.updated_at = now;
+    const updatedTarget: TableOrder = {
+      ...target,
+      id: unifiedId,
+      kitchenOrderId: unifiedId,
+      sentToKitchen: true,
+      kitchenCompleted: false,
+      captain_confirmed_at: target.captain_confirmed_at || now,
+      kitchen_started_at: target.kitchen_started_at || now,
+      updated_at: now,
+    };
+    this.orders = this.orders.map((o, i) => (i === idx ? updatedTarget : o));
     this.saveState();
-    this.syncCustomerHistoryTimestamps(target);
+    this.syncCustomerHistoryTimestamps(updatedTarget);
     this.notify();
-    this.persistKitchenOrderToDatabase(target);
-    this.broadcastKitchenOrder(target);
+    this.broadcastKitchenOrder(updatedTarget);
+    this.persistKitchenOrderToDatabase(updatedTarget);
   }
 
   public completeKitchenOrder(orderId: string) {
-    const target = this.orders.find((o) => o.id === orderId);
-    if (!target) return;
+    const idx = this.orders.findIndex((o) => o.id === orderId || o.kitchenOrderId === orderId);
+    if (idx < 0) return;
+    const target = this.orders[idx];
     const now = new Date().toISOString();
-    target.kitchenCompleted = true;
-    target.ready_at = target.ready_at || now;
-    target.updated_at = now;
+    const updatedTarget: TableOrder = {
+      ...target,
+      kitchenCompleted: true,
+      ready_at: target.ready_at || now,
+      updated_at: now,
+    };
+    this.orders = this.orders.map((o, i) => (i === idx ? updatedTarget : o));
     this.saveState();
-    this.syncCustomerHistoryTimestamps(target);
+    this.syncCustomerHistoryTimestamps(updatedTarget);
     this.notify();
   }
 
   public updateStatus(orderId: string, status: TableOrder["status"]) {
-    const target = this.orders.find((o) => o.id === orderId);
-    if (!target) return;
+    const idx = this.orders.findIndex((o) => o.id === orderId || o.kitchenOrderId === orderId);
+    if (idx < 0) return;
+    const target = this.orders[idx];
     const now = new Date().toISOString();
-    target.status = status;
+    const updatedTarget: TableOrder = {
+      ...target,
+      status,
+      ...(status === "sent_to_cashier"
+        ? {
+            captain_confirmed_at: target.captain_confirmed_at || now,
+            sentToCashier: true,
+          }
+        : {}),
+      ...(status === "completed"
+        ? {
+            delivered_at: target.delivered_at || now,
+          }
+        : {}),
+      updated_at: now,
+    };
+    this.orders = this.orders.map((o, i) => (i === idx ? updatedTarget : o));
     if (status === "sent_to_cashier") {
-      target.captain_confirmed_at = target.captain_confirmed_at || now;
-      target.sentToCashier = true;
       this.writeTablePaymentStatus(
-        { tableId: target.table_id, tableNumber: target.table_number },
+        { tableId: updatedTarget.table_id, tableNumber: updatedTarget.table_number },
         "awaiting_payment",
         false,
       );
-    } else if (status === "completed") {
-      target.delivered_at = target.delivered_at || now;
     }
-    target.updated_at = now;
     this.saveState();
-    this.syncCustomerHistoryTimestamps(target);
+    this.syncCustomerHistoryTimestamps(updatedTarget);
     this.notify();
+    if (status === "sent_to_cashier") {
+      this.broadcastCashierOrder(updatedTarget);
+      this.persistCashierOrderToDatabase(updatedTarget);
+    }
   }
 
   private readPaymentStatusMap(): Record<string, TablePaymentNoticeStatus> {
@@ -876,21 +1347,25 @@ class TableOrdersStore {
     });
 
     this.markIdsCancelled(Array.from(matchedIds));
+    this.purgeLocalPendingRecords({
+      clearedBeforeTs: 0,
+      cancelledIds: matchedIds,
+    });
     this.writeTablePaymentStatus({ tableId, tableNumber }, null, false);
     this.saveState();
     this.notify();
 
-    // Sync cancellation/deletion to Supabase so polling never resurrects the cancelled order
+    // Sync cancellation/deletion to Supabase:
+    // ALWAYS run UPDATE status='cancelled' FIRST because PostgREST can return { error: null }
+    // when RLS silently prevents DELETE! Then also attempt DELETE.
     const uuidList = Array.from(matchedIds).filter((id) => UUID_REGEX.test(id));
     for (const uid of uuidList) {
       try {
-        const { error } = await supabase.from("orders").delete().eq("id", uid);
-        if (error) {
-          await supabase
-            .from("orders")
-            .update({ status: "cancelled", notes: "[CANCELLED_BY_CAPTAIN] [CASHIER_PAID]" })
-            .eq("id", uid);
-        }
+        await supabase
+          .from("orders")
+          .update({ status: "cancelled", notes: "[CANCELLED_BY_CAPTAIN] [CASHIER_PAID]" })
+          .eq("id", uid);
+        await supabase.from("orders").delete().eq("id", uid);
       } catch {
         // ignore network error
       }
@@ -901,8 +1376,8 @@ class TableOrdersStore {
         const { data: pendingRows } = await supabase
           .from("orders")
           .select("id, notes")
-          .in("status", ["pending", "preparing", "in_kitchen", "ready"])
-          .limit(30);
+          .in("status", PENDING_DB_STATUSES)
+          .limit(40);
         if (Array.isArray(pendingRows)) {
           for (const r of pendingRows) {
             const n = String(r.notes || "");
@@ -911,13 +1386,12 @@ class TableOrdersStore {
               new RegExp(`طاولة\\s*#?${tableNumber}(?!\\d)`).test(n)
             ) {
               this.markIdsCancelled([r.id]);
-              const { error } = await supabase.from("orders").delete().eq("id", r.id);
-              if (error) {
-                await supabase
-                  .from("orders")
-                  .update({ status: "cancelled", notes: "[CANCELLED_BY_CAPTAIN] [CASHIER_PAID]" })
-                  .eq("id", r.id);
-              }
+              matchedIds.add(r.id);
+              await supabase
+                .from("orders")
+                .update({ status: "cancelled", notes: "[CANCELLED_BY_CAPTAIN] [CASHIER_PAID]" })
+                .eq("id", r.id);
+              await supabase.from("orders").delete().eq("id", r.id);
             }
           }
         }
@@ -926,75 +1400,144 @@ class TableOrdersStore {
       }
     }
 
-    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-      try {
-        const bc = new BroadcastChannel("restocash_self_orders_bc");
-        bc.postMessage({
-          type: "ORDER_COMPLETED_BY_CASHIER",
-          payload: params,
-        });
-        bc.close();
-      } catch {
-        // ignore
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("restocash-pending-orders-cleared", {
+          detail: {
+            clearedBeforeTs: this.getClearedBeforeTs(),
+            cancelledIds: Array.from(matchedIds),
+          },
+        }),
+      );
+      if ("BroadcastChannel" in window) {
+        try {
+          const bc = new BroadcastChannel("restocash_self_orders_bc");
+          bc.postMessage({
+            type: "ORDER_COMPLETED_BY_CASHIER",
+            payload: params,
+          });
+          bc.close();
+        } catch {
+          // ignore
+        }
       }
     }
   }
 
-  public async clearAllPendingOrders() {
+  public async clearAllPendingOrders(options?: { includeCompletedLocalPosOrders?: boolean }) {
+    const clearTs = Date.now();
     const existingIds: string[] = [];
+
+    // Collect every known pending ID from tableOrdersStore, offline queue, and pos_local_orders
     this.orders.forEach((o) => {
       if (o.id) existingIds.push(o.id);
       if (o.kitchenOrderId) existingIds.push(o.kitchenOrderId);
     });
+    this.getOfflineQueue().forEach((op) => {
+      if (op?.id) existingIds.push(op.id);
+    });
+    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+      try {
+        const rawPos = localStorage.getItem(POS_LOCAL_ORDERS_KEY);
+        const parsedPos = rawPos ? JSON.parse(rawPos) : [];
+        if (Array.isArray(parsedPos)) {
+          parsedPos.forEach((po: any) => {
+            if (po?.id && (options?.includeCompletedLocalPosOrders || this.isPendingOrderStatus(po.status))) {
+              existingIds.push(String(po.id));
+            }
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+
     this.markIdsCancelled(existingIds);
-    try {
-      if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
-        localStorage.setItem(CLEARED_BEFORE_TS_KEY, String(Date.now()));
-      }
-    } catch {
-      // ignore
-    }
+    this.setClearedBeforeTs(clearTs);
+    this.saveOfflineQueue([]);
+    this.purgeLocalPendingRecords({
+      clearedBeforeTs: clearTs,
+      cancelledIds: this.getCancelledIds(),
+      includeCompletedLocalPosOrders: options?.includeCompletedLocalPosOrders,
+      resetTablesToAvailable: true,
+    });
     this.orders = [];
-    try {
-      if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
-        localStorage.removeItem(TABLE_PAYMENT_NOTICES_KEY);
-      }
-    } catch {
-      // ignore
-    }
     this.saveState();
     this.notify();
 
+    const broadcastPayload = {
+      clearedBeforeTs: clearTs,
+      cancelledIds: Array.from(this.getCancelledIds()),
+      includeCompletedLocalPosOrders: Boolean(options?.includeCompletedLocalPosOrders),
+    };
+
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("restocash-pending-orders-cleared", {
+          detail: broadcastPayload,
+        }),
+      );
+      if ("BroadcastChannel" in window) {
+        try {
+          const bc = new BroadcastChannel("restocash_self_orders_bc");
+          bc.postMessage({ type: "PENDING_ORDERS_CLEARED", payload: broadcastPayload });
+          bc.postMessage({ type: "ORDER_COMPLETED_BY_CASHIER", payload: {} });
+          bc.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    // Broadcast across tabs/devices via Supabase Realtime immediately
+    this.sendRealtimeBroadcast(OVEN_CHANNEL, "PENDING_ORDERS_CLEARED", broadcastPayload);
+    this.sendRealtimeBroadcast(ORDERS_CHANNEL, "PENDING_ORDERS_CLEARED", broadcastPayload);
+
+    // Permanently cancel & delete all pending rows in Supabase `orders`
+    // Run UPDATE status='cancelled' FIRST (safe against RLS silent DELETE no-ops), then DELETE
     try {
       const { data: pendingRows } = await supabase
         .from("orders")
         .select("id")
-        .in("status", ["pending", "preparing", "in_kitchen", "ready"]);
-      if (Array.isArray(pendingRows) && pendingRows.length > 0) {
-        const ids = pendingRows.map((r) => r.id).filter(Boolean);
+        .in("status", PENDING_DB_STATUSES);
+
+      const ids = Array.isArray(pendingRows)
+        ? pendingRows.map((r) => r.id).filter(Boolean)
+        : [];
+
+      if (ids.length > 0) {
         this.markIdsCancelled(ids);
-        for (const uid of ids) {
-          const { error } = await supabase.from("orders").delete().eq("id", uid);
-          if (error) {
-            await supabase
-              .from("orders")
-              .update({ status: "cancelled", notes: "[CANCELLED_BY_CAPTAIN] [CASHIER_PAID]" })
-              .eq("id", uid);
-          }
-        }
+        await supabase
+          .from("orders")
+          .update({ status: "cancelled", notes: "[CANCELLED_BY_CAPTAIN] [CASHIER_PAID]" })
+          .in("id", ids);
+        await supabase.from("orders").delete().in("id", ids);
+      } else {
+        await supabase
+          .from("orders")
+          .update({ status: "cancelled", notes: "[CANCELLED_BY_CAPTAIN] [CASHIER_PAID]" })
+          .in("status", PENDING_DB_STATUSES);
+      }
+
+      // Reset all non-available tables in Supabase to available
+      await supabase
+        .from("tables")
+        .update({ status: "available" } as any)
+        .neq("status", "available");
+
+      if (typeof window !== "undefined" && ids.length > 0) {
+        window.dispatchEvent(
+          new CustomEvent("restocash-pending-orders-cleared", {
+            detail: {
+              clearedBeforeTs: clearTs,
+              cancelledIds: Array.from(this.getCancelledIds()),
+              includeCompletedLocalPosOrders: Boolean(options?.includeCompletedLocalPosOrders),
+            },
+          }),
+        );
       }
     } catch {
-      // ignore network error
-    }
-
-    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-      try {
-        const bc = new BroadcastChannel("restocash_self_orders_bc");
-        bc.postMessage({ type: "ORDER_COMPLETED_BY_CASHIER", payload: {} });
-        bc.close();
-      } catch {
-        // ignore
-      }
+      // ignore network error; clearedBeforeTs watermark still protects all clients & syncs when online
     }
   }
 
@@ -1003,14 +1546,16 @@ class TableOrdersStore {
     kitchenOrderId?: string | null;
     tableId?: string | null;
     tableNumber?: number | null;
+    keepInKitchen?: boolean;
   }) {
-    const { orderId, kitchenOrderId, tableId, tableNumber } = params;
+    const { orderId, kitchenOrderId, tableId, tableNumber, keepInKitchen } = params;
     const removedIds: string[] = [];
     if (orderId) removedIds.push(orderId);
     if (kitchenOrderId) removedIds.push(kitchenOrderId);
 
     let resolvedTableId = tableId || null;
     let resolvedTableNumber = tableNumber ?? null;
+    let hasActiveKitchenPrep = false;
 
     this.orders = this.orders.filter((o) => {
       const match =
@@ -1024,6 +1569,9 @@ class TableOrdersStore {
       if (match) {
         if (o.id) removedIds.push(o.id);
         if (o.kitchenOrderId) removedIds.push(o.kitchenOrderId);
+        if (o.sentToKitchen && !o.kitchenCompleted) {
+          hasActiveKitchenPrep = true;
+        }
         if (!resolvedTableId && o.table_id) resolvedTableId = o.table_id;
         if ((!resolvedTableNumber || resolvedTableNumber === 999) && o.table_number) {
           resolvedTableNumber = o.table_number;
@@ -1032,7 +1580,14 @@ class TableOrdersStore {
       }
       return true;
     });
-    this.markIdsCancelled(removedIds);
+
+    // Always mark as paid at cashier so Cashier & Captain never re-add it as unpaid.
+    // NEVER blacklist from Oven when keepInKitchen is true (or order is still preparing in kitchen).
+    this.markIdsPaidAtCashier(removedIds);
+    if (keepInKitchen === false && !hasActiveKitchenPrep) {
+      this.markIdsCancelled(removedIds);
+    }
+
     this.writeTablePaymentStatus(
       { tableId: resolvedTableId, tableNumber: resolvedTableNumber },
       "paid",
@@ -1108,7 +1663,7 @@ class TableOrdersStore {
   ) {
     let changed = false;
     const now = new Date().toISOString();
-    this.orders.forEach((o) => {
+    const nextOrders = this.orders.map((o) => {
       const matched =
         (tableId && o.table_id === tableId) ||
         (tableNumber &&
@@ -1117,14 +1672,20 @@ class TableOrdersStore {
           Number(o.table_number) === Number(tableNumber)) ||
         (orderId && (o.id === orderId || o.kitchenOrderId === orderId));
       if (matched && o.sentToKitchen && !o.kitchenCompleted) {
-        o.kitchenCompleted = true;
-        o.ready_at = o.ready_at || now;
-        o.updated_at = now;
-        this.syncCustomerHistoryTimestamps(o);
         changed = true;
+        const updated: TableOrder = {
+          ...o,
+          kitchenCompleted: true,
+          ready_at: o.ready_at || now,
+          updated_at: now,
+        };
+        this.syncCustomerHistoryTimestamps(updated);
+        return updated;
       }
+      return o;
     });
     if (changed) {
+      this.orders = nextOrders;
       this.saveState();
       this.notify();
     }
@@ -1137,7 +1698,7 @@ class TableOrdersStore {
   }) {
     const now = new Date().toISOString();
     let changed = false;
-    this.orders.forEach((o) => {
+    const nextOrders = this.orders.map((o) => {
       const matched =
         (params.orderId && (o.id === params.orderId || o.kitchenOrderId === params.orderId)) ||
         (params.tableId && o.table_id === params.tableId) ||
@@ -1146,15 +1707,21 @@ class TableOrdersStore {
           Number(params.tableNumber) !== 999 &&
           Number(o.table_number) === Number(params.tableNumber));
       if (matched) {
-        o.delivered_at = o.delivered_at || now;
-        o.ready_at = o.ready_at || now;
-        o.kitchenCompleted = true;
-        o.updated_at = now;
-        this.syncCustomerHistoryTimestamps(o);
         changed = true;
+        const updated: TableOrder = {
+          ...o,
+          delivered_at: o.delivered_at || now,
+          ready_at: o.ready_at || now,
+          kitchenCompleted: true,
+          updated_at: now,
+        };
+        this.syncCustomerHistoryTimestamps(updated);
+        return updated;
       }
+      return o;
     });
     if (changed) {
+      this.orders = nextOrders;
       this.saveState();
       this.notify();
     }

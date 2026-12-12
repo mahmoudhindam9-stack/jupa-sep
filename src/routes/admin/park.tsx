@@ -187,6 +187,7 @@ function ParkManagementPage() {
   const [editShiftNumber, setEditShiftNumber] = useState("");
   const [editCashierName, setEditCashierName] = useState("");
   const [editOpeningBalance, setEditOpeningBalance] = useState("");
+  const [editExchangeRate, setEditExchangeRate] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [deletingShift, setDeletingShift] = useState<any>(null);
 
@@ -196,14 +197,21 @@ function ParkManagementPage() {
       toast.error("يرجى إدخال اسم الوردية واسم الكاشير");
       return;
     }
+    const parsedEditRate = Number(editExchangeRate);
+    if (!editExchangeRate.trim() || !Number.isFinite(parsedEditRate) || parsedEditRate <= 0) {
+      toast.error("يرجى إدخال معامل صرف صحيح أكبر من صفر");
+      return;
+    }
     try {
       erpStore.updateParkShift(editingShift.id, {
         shift_number: editShiftNumber.trim(),
         cashier_name: editCashierName.trim(),
         opening_balance: Number(editOpeningBalance) || 0,
+        exchange_rate: parsedEditRate,
+        ssp_exchange_rate: parsedEditRate,
         notes: editNotes.trim() || undefined,
       });
-      toast.success("تم تحديث بيانات الوردية");
+      toast.success("تم تحديث بيانات الوردية ومعامل الصرف");
       setEditingShift(null);
     } catch (err: any) {
       toast.error(err.message || "فشل تعديل بيانات الوردية");
@@ -540,6 +548,10 @@ function ParkManagementPage() {
                           ).toLocaleTimeString("ar-EG")}
                         </span>
                         <span>•</span>
+                        <span className="flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400">
+                          $1 = {erpStore.getActiveParkShiftSspRate(shift).toLocaleString()} SSP
+                        </span>
+                        <span>•</span>
                         <span className="flex items-center gap-1 text-teal-600 dark:text-teal-400 font-black">
                           <ShoppingBag size={14} />
                           {completedTxs.length} مبيعات
@@ -578,6 +590,9 @@ function ParkManagementPage() {
                               setEditShiftNumber(shift.shift_number);
                               setEditCashierName(shift.cashier_name);
                               setEditOpeningBalance(String(shift.opening_balance || 0));
+                              setEditExchangeRate(
+                                String(erpStore.getActiveParkShiftSspRate(shift)),
+                              );
                               setEditNotes(shift.notes || shift.opening_notes || "");
                             }}
                             className="rounded-full text-xs font-bold px-3 py-1 flex items-center gap-1 cursor-pointer h-8"
@@ -985,6 +1000,20 @@ function ParkManagementPage() {
                   value={editOpeningBalance}
                   onChange={(e) => setEditOpeningBalance(e.target.value)}
                   className="rounded-xl h-9 font-mono font-bold"
+                />
+              </div>
+
+              <div>
+                <Label className="font-bold mb-1 block">
+                  معامل الصرف للوردية (1$ = ? SSP) — صلاحية المدير
+                </Label>
+                <Input
+                  type="number"
+                  min="0.01"
+                  step="any"
+                  value={editExchangeRate}
+                  onChange={(e) => setEditExchangeRate(e.target.value)}
+                  className="rounded-xl h-9 font-mono font-black border-amber-500/50"
                 />
               </div>
 

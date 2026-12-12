@@ -201,6 +201,8 @@ const DEFAULT_INVENTORY_SEED: InventoryItem[] = [
 ];
 
 export class LocalWarehouseStore {
+  private suppressSyncEvent = false;
+
   private getItem<T>(key: string, fallback: T): T {
     if (typeof window === "undefined" || !window.localStorage) return fallback;
     const raw = localStorage.getItem(key);
@@ -215,6 +217,102 @@ export class LocalWarehouseStore {
   private setItem<T>(key: string, val: T): void {
     if (typeof window === "undefined" || !window.localStorage) return;
     localStorage.setItem(key, JSON.stringify(val));
+    if (!this.suppressSyncEvent) {
+      window.dispatchEvent(new Event("warehouse-store-saved"));
+    }
+  }
+
+  getSyncSnapshot() {
+    return {
+      warehouses: this.getItem<Warehouse[]>(WAREHOUSES_KEY, []),
+      warehouseInventory: this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []),
+      warehouseInventoryItems: this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []),
+      warehouseTransfers: this.getItem<WarehouseTransfer[]>(WAREHOUSE_TRANSFERS_KEY, []).slice(0, 300),
+      warehouseTransactions: this.getItem<InventoryTransaction[]>(TRANSACTIONS_KEY, []).slice(0, 500),
+    };
+  }
+
+  applyRemoteSnapshot(snapshot: {
+    warehouses?: Warehouse[];
+    warehouseInventory?: WarehouseInventory[];
+    warehouseInventoryItems?: InventoryItem[];
+    warehouseTransfers?: WarehouseTransfer[];
+    warehouseTransactions?: InventoryTransaction[];
+  }): boolean {
+    if (typeof window === "undefined" || !window.localStorage || !snapshot) return false;
+    let changed = false;
+    const mergeListById = <T extends { id?: string; updated_at?: string; created_at?: string }>(
+      localList: T[],
+      remoteList: T[],
+    ): T[] => {
+      const map = new Map<string, T>();
+      for (const item of localList) {
+        if (item?.id) map.set(String(item.id), item);
+      }
+      for (const item of remoteList) {
+        if (!item?.id) continue;
+        const id = String(item.id);
+        const existing = map.get(id);
+        if (!existing) {
+          map.set(id, item);
+        } else {
+          const localTs = new Date(existing.updated_at || existing.created_at || 0).getTime() || 0;
+          const remoteTs = new Date(item.updated_at || item.created_at || 0).getTime() || 0;
+          if (remoteTs >= localTs) {
+            map.set(id, { ...existing, ...item });
+          }
+        }
+      }
+      return Array.from(map.values());
+    };
+
+    this.suppressSyncEvent = true;
+    try {
+      if (Array.isArray(snapshot.warehouses) && snapshot.warehouses.length > 0) {
+        const merged = mergeListById(this.getItem<Warehouse[]>(WAREHOUSES_KEY, []), snapshot.warehouses);
+        this.setItem(WAREHOUSES_KEY, merged);
+        changed = true;
+      }
+      if (Array.isArray(snapshot.warehouseInventory) && snapshot.warehouseInventory.length > 0) {
+        const merged = mergeListById(
+          this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []),
+          snapshot.warehouseInventory,
+        );
+        this.setItem(WAREHOUSE_INV_KEY, merged);
+        changed = true;
+      }
+      if (Array.isArray(snapshot.warehouseInventoryItems) && snapshot.warehouseInventoryItems.length > 0) {
+        const merged = mergeListById(
+          this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []),
+          snapshot.warehouseInventoryItems,
+        );
+        this.setItem(INVENTORY_ITEMS_KEY, merged);
+        changed = true;
+      }
+      if (Array.isArray(snapshot.warehouseTransfers) && snapshot.warehouseTransfers.length > 0) {
+        const merged = mergeListById(
+          this.getItem<WarehouseTransfer[]>(WAREHOUSE_TRANSFERS_KEY, []),
+          snapshot.warehouseTransfers,
+        );
+        this.setItem(WAREHOUSE_TRANSFERS_KEY, merged);
+        changed = true;
+      }
+      if (Array.isArray(snapshot.warehouseTransactions) && snapshot.warehouseTransactions.length > 0) {
+        const merged = mergeListById(
+          this.getItem<InventoryTransaction[]>(TRANSACTIONS_KEY, []),
+          snapshot.warehouseTransactions,
+        );
+        this.setItem(TRANSACTIONS_KEY, merged);
+        changed = true;
+      }
+    } finally {
+      this.suppressSyncEvent = false;
+    }
+
+    if (changed) {
+      window.dispatchEvent(new Event("warehouse-state-updated"));
+    }
+    return changed;
   }
 
   // --- Warehouses ---

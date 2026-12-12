@@ -100,6 +100,352 @@ export function printAccountingDocument(options: {
   return printRawHtml(htmlContent);
 }
 
+export interface HalfA4VoucherPrintOptions {
+  voucherType: "receipt" | "payment" | "transfer";
+  title: string;
+  entityTitle: string;
+  departmentLabel?: string;
+  documentNo: string;
+  dateText: string;
+  statusLabel?: string;
+  amount: number;
+  currency: string;
+  exchangeRate?: number;
+  invoiceTotal?: number;
+  remainingCredit?: number;
+  treasuryName: string;
+  accountName: string;
+  journalReference?: string;
+  partyLabel?: string;
+  partyName?: string;
+  category: string;
+  description: string;
+  purchaseItems?: Array<{
+    name_ar: string;
+    unit: string;
+    quantity: number;
+    unit_price: number;
+    total: number;
+  }>;
+}
+
+export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): string {
+  const isReceipt = options.voucherType === "receipt";
+  const accentColor = isReceipt ? "#047857" : "#be123c";
+  const accentBg = isReceipt ? "#ecfdf5" : "#fff1f2";
+  const accentBorder = isReceipt ? "#6ee7b7" : "#fda4af";
+  const typeBadgeText = isReceipt ? "سند قبض" : "سند صرف";
+  const amountFormatted = Number(options.amount || 0).toLocaleString("en-US", {
+    maximumFractionDigits: 2,
+  });
+  const hasPurchaseItems = Array.isArray(options.purchaseItems) && options.purchaseItems.length > 0;
+  const hasCredit = Number(options.remainingCredit || 0) > 0;
+
+  const detailsSectionHtml = hasPurchaseItems
+    ? `<table>
+        <thead>
+          <tr>
+            <th style="width:24px;text-align:center">#</th>
+            <th>الصنف المخزني</th>
+            <th style="width:52px;text-align:center">الوحدة</th>
+            <th style="width:48px;text-align:center">الكمية</th>
+            <th style="width:72px;text-align:left">سعر الوحدة</th>
+            <th style="width:82px;text-align:left">الإجمالي (${escapeHtml(options.currency)})</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${options.purchaseItems!
+            .map(
+              (item, idx) => `<tr>
+                <td style="text-align:center;font-weight:bold">${idx + 1}</td>
+                <td style="font-weight:bold">${escapeHtml(item.name_ar)}</td>
+                <td style="text-align:center">${escapeHtml(item.unit)}</td>
+                <td style="text-align:center;font-family:monospace">${Number(item.quantity || 0).toLocaleString("en-US")}</td>
+                <td style="text-align:left;font-family:monospace">${Number(item.unit_price || 0).toLocaleString("en-US")}</td>
+                <td style="text-align:left;font-family:monospace;font-weight:bold">${Number(item.total || 0).toLocaleString("en-US")}</td>
+              </tr>`,
+            )
+            .join("")}
+        </tbody>
+      </table>`
+    : `<table>
+        <thead>
+          <tr>
+            <th style="width:24%">البند / التصنيف</th>
+            <th style="width:24%">الحساب المحاسبي</th>
+            <th>البيان والتفاصيل</th>
+            <th style="width:18%;text-align:left">المبلغ</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td style="font-weight:bold">${escapeHtml(options.category)}</td>
+            <td>${escapeHtml(options.accountName)}</td>
+            <td>${escapeHtml(options.description || "—")}</td>
+            <td style="text-align:left;font-family:monospace;font-weight:900;color:${accentColor}">
+              ${amountFormatted} ${escapeHtml(options.currency)}
+            </td>
+          </tr>
+        </tbody>
+      </table>`;
+
+  return `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(options.title)}</title>
+  <style>
+    @page {
+      size: 210mm 148mm;
+      margin: 4mm;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 202mm;
+      background: #ffffff;
+      color: #0f172a;
+      font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
+      direction: rtl;
+      text-align: right;
+    }
+    .voucher-sheet {
+      width: 202mm;
+      min-height: 136mm;
+      border: 1.8px solid #0f172a;
+      border-radius: 6px;
+      padding: 7px 11px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      page-break-inside: avoid;
+    }
+    .voucher-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 2px solid ${accentColor};
+      padding-bottom: 6px;
+      margin-bottom: 7px;
+      gap: 8px;
+    }
+    .brand-title {
+      font-size: 14px;
+      font-weight: 900;
+      color: #0f172a;
+      line-height: 1.2;
+    }
+    .brand-sub {
+      font-size: 9px;
+      color: #64748b;
+      margin-top: 2px;
+    }
+    .type-center {
+      text-align: center;
+    }
+    .type-badge {
+      display: inline-block;
+      background: ${accentBg};
+      color: ${accentColor};
+      border: 1.5px solid ${accentBorder};
+      border-radius: 6px;
+      padding: 3px 14px;
+      font-size: 14px;
+      font-weight: 900;
+    }
+    .status-sub {
+      font-size: 9px;
+      color: #475569;
+      margin-top: 2px;
+      font-weight: bold;
+    }
+    .doc-meta {
+      text-align: left;
+      font-size: 9.5px;
+      line-height: 1.45;
+      color: #334155;
+    }
+    .amount-banner {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: ${accentBg};
+      border: 1px solid ${accentBorder};
+      border-radius: 6px;
+      padding: 6px 10px;
+      margin-bottom: 7px;
+      gap: 8px;
+    }
+    .amount-main {
+      font-size: 16px;
+      font-weight: 900;
+      font-family: monospace;
+      color: ${accentColor};
+    }
+    .amount-meta {
+      font-size: 9.5px;
+      color: #334155;
+      font-weight: bold;
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .info-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 5px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      padding: 6px 8px;
+      margin-bottom: 7px;
+      font-size: 9.5px;
+    }
+    .info-cell .lbl {
+      display: block;
+      font-size: 8.5px;
+      color: #64748b;
+      margin-bottom: 1px;
+    }
+    .info-cell .val {
+      font-weight: bold;
+      color: #0f172a;
+      word-break: break-word;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 10px;
+      margin-bottom: 6px;
+    }
+    th {
+      background: #f1f5f9;
+      color: #0f172a;
+      font-weight: bold;
+      padding: 5px 6px;
+      border: 1px solid #cbd5e1;
+      text-align: right;
+      font-size: 9.5px;
+    }
+    td {
+      border: 1px solid #cbd5e1;
+      padding: 5px 6px;
+      vertical-align: top;
+    }
+    .signatures {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      text-align: center;
+      font-size: 10px;
+      color: #334155;
+      margin-top: 8px;
+    }
+    .sig-line {
+      border-top: 1px dashed #64748b;
+      margin-top: 22px;
+      padding-top: 4px;
+      font-weight: bold;
+    }
+    .footer {
+      margin-top: 6px;
+      padding-top: 4px;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      font-size: 8.5px;
+      color: #64748b;
+    }
+    @media print {
+      body {
+        print-color-adjust: exact;
+        -webkit-print-color-adjust: exact;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="voucher-sheet">
+    <div>
+      <div class="voucher-header">
+        <div>
+          <div class="brand-title">${escapeHtml(options.entityTitle)}</div>
+          <div class="brand-sub">Restocash ERP ${options.departmentLabel ? `• ${escapeHtml(options.departmentLabel)}` : ""}</div>
+        </div>
+        <div class="type-center">
+          <div class="type-badge">${typeBadgeText}</div>
+          <div class="status-sub">${escapeHtml(options.statusLabel || "معتمد ومرحّل محاسبياً")}</div>
+        </div>
+        <div class="doc-meta">
+          <div><strong>رقم السند:</strong> <span style="font-family:monospace">#${escapeHtml(options.documentNo)}</span></div>
+          <div><strong>التاريخ:</strong> ${escapeHtml(options.dateText)}</div>
+        </div>
+      </div>
+
+      <div class="amount-banner">
+        <div>
+          <div style="font-size:9px;color:#475569;font-weight:bold">${isReceipt ? "المبلغ المقبوض:" : "المبلغ المصروف:"}</div>
+          <div class="amount-main">${amountFormatted} ${escapeHtml(options.currency)}</div>
+        </div>
+        <div class="amount-meta">
+          ${
+            options.exchangeRate && Number(options.exchangeRate) > 0 && options.currency !== "USD"
+              ? `<span>معامل الصرف: $1 = ${Number(options.exchangeRate).toLocaleString("en-US")} ${escapeHtml(options.currency)}</span>`
+              : ""
+          }
+          ${
+            hasCredit
+              ? `<span>إجمالي الفاتورة: ${Number(options.invoiceTotal || options.amount).toLocaleString("en-US")} ${escapeHtml(options.currency)} | متبقي آجل: ${Number(options.remainingCredit).toLocaleString("en-US")} ${escapeHtml(options.currency)}</span>`
+              : ""
+          }
+        </div>
+      </div>
+
+      <div class="info-grid">
+        <div class="info-cell">
+          <span class="lbl">الخزينة</span>
+          <span class="val">${escapeHtml(options.treasuryName)}</span>
+        </div>
+        <div class="info-cell">
+          <span class="lbl">الحساب المحاسبي</span>
+          <span class="val">${escapeHtml(options.accountName)}</span>
+        </div>
+        <div class="info-cell">
+          <span class="lbl">${escapeHtml(options.partyLabel || (isReceipt ? "استلمنا من" : "يصرف إلى"))}</span>
+          <span class="val">${escapeHtml(options.partyName || "—")}</span>
+        </div>
+        <div class="info-cell">
+          <span class="lbl">رقم القيد المحاسبي</span>
+          <span class="val" style="font-family:monospace">${escapeHtml(options.journalReference || "مرحّل")}</span>
+        </div>
+      </div>
+
+      ${detailsSectionHtml}
+    </div>
+
+    <div>
+      <div class="signatures">
+        <div><div class="sig-line">${isReceipt ? "المودِع / الدافع" : "المستلم"}</div></div>
+        <div><div class="sig-line">أمين الخزينة / المحاسب</div></div>
+        <div><div class="sig-line">اعتماد الإدارة</div></div>
+      </div>
+
+      <div class="footer">
+        <span>سند رسمي صادر من نظام Restocash ERP — نموذج نصف ورقة A4 (210×148mm)</span>
+        <span>مرجع: #${escapeHtml(options.documentNo)}</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+export function printHalfA4VoucherDocument(options: HalfA4VoucherPrintOptions): boolean {
+  if (typeof window === "undefined") return false;
+  return printRawHtml(buildHalfA4VoucherHtml(options));
+}
+
 export function printEmployeeCustodyDocument(custody: {
   custody_number: string;
   voucher_reference?: string;

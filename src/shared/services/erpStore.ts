@@ -7260,8 +7260,13 @@ export class ERPStore {
     const resolvedCode =
       requestedCode && !isCodeTaken ? requestedCode : this.getNextEmployeeCode();
 
+    const normalizedName = String(emp.name || "").trim();
+    const normalizedNameEn = String(emp.name_en || "").trim();
+
     const newEmp = {
       ...emp,
+      name: normalizedName || emp.name,
+      ...(normalizedNameEn ? { name_en: normalizedNameEn } : {}),
       employee_code: resolvedCode,
       salary: Number(emp.salary) || 0,
       id: emp.id || `emp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -7277,7 +7282,7 @@ export class ERPStore {
     this.logAction(
       "HR",
       "إضافة موظف جديد",
-      `تم تسجيل الموظف: ${emp.name} (الرقم الوظيفي: #${resolvedCode})`,
+      `تم تسجيل الموظف: ${newEmp.name}${newEmp.name_en ? ` (${newEmp.name_en})` : ""} (الرقم الوظيفي: #${resolvedCode})`,
       "CREATE",
     );
     this.notify();
@@ -7287,6 +7292,9 @@ export class ERPStore {
     if (!this.state.employees) this.state.employees = [];
     const emp = this.state.employees.find((e) => e.id === id);
     if (emp) {
+      const prevCode = String(emp.employee_code || "").trim();
+      const prevName = String(emp.name || "").trim().toLowerCase();
+      const prevEmail = String(emp.email || "").trim().toLowerCase();
       const requestedCode = String(payload.employee_code || emp.employee_code || "").trim();
       const duplicateOther =
         requestedCode &&
@@ -7296,7 +7304,12 @@ export class ERPStore {
       if (duplicateOther) {
         throw new Error(`الرقم الوظيفي (${requestedCode}) مستخدم بالفعل لموظف آخر.`);
       }
-      Object.assign(emp, payload, { updated_at: new Date().toISOString() });
+      const cleanedPayload = {
+        ...payload,
+        ...(payload.name !== undefined ? { name: String(payload.name || "").trim() } : {}),
+        ...(payload.name_en !== undefined ? { name_en: String(payload.name_en || "").trim() } : {}),
+      };
+      Object.assign(emp, cleanedPayload, { updated_at: new Date().toISOString() });
       if (requestedCode) {
         emp.employee_code = requestedCode;
       } else if (!emp.employee_code) {
@@ -7304,11 +7317,34 @@ export class ERPStore {
       }
       if (payload.salary !== undefined) emp.salary = Number(payload.salary) || 0;
 
-      // Also sync employee_code to any matching user in Users directory
+      // Also sync employee_code, full_name, and full_name_en to any matching user in Users directory
       if (Array.isArray(this.state.users)) {
+        const linkedId = String(emp.linked_user_id || "").trim();
+        const linkedUsername = String(emp.linked_username || "").trim().toLowerCase();
+        const currName = String(emp.name || "").trim().toLowerCase();
+        const currEmail = String(emp.email || "").trim().toLowerCase();
         this.state.users.forEach((u) => {
-          if (u.full_name && u.full_name.trim() === emp.name.trim()) {
+          const uId = String(u.id || "").trim();
+          const uUsername = String(u.username || "").trim().toLowerCase();
+          const uCode = String(u.employee_code || "").trim();
+          const uName = String(u.full_name || "").trim().toLowerCase();
+          const uEmail = String(u.email || "").trim().toLowerCase();
+          const matchesUser =
+            (Boolean(linkedId) && uId === linkedId) ||
+            (Boolean(linkedUsername) && uUsername === linkedUsername) ||
+            (Boolean(prevCode) && uCode === prevCode) ||
+            (Boolean(emp.employee_code) && uCode === emp.employee_code) ||
+            (Boolean(prevName) && uName === prevName) ||
+            (Boolean(currName) && uName === currName) ||
+            (Boolean(prevEmail) && uEmail === prevEmail) ||
+            (Boolean(currEmail) && uEmail === currEmail);
+
+          if (matchesUser) {
             u.employee_code = emp.employee_code;
+            if (emp.name) u.full_name = emp.name;
+            if (emp.name_en !== undefined && emp.name_en !== "") {
+              u.full_name_en = emp.name_en;
+            }
           }
         });
       }
@@ -7317,7 +7353,7 @@ export class ERPStore {
       this.logAction(
         "HR",
         "تعديل بيانات موظف",
-        `تم تعديل الموظف: ${emp.name} (الرقم الوظيفي: #${emp.employee_code})`,
+        `تم تعديل الموظف: ${emp.name}${emp.name_en ? ` (${emp.name_en})` : ""} (الرقم الوظيفي: #${emp.employee_code})`,
         "UPDATE",
       );
       this.notify();
@@ -9633,6 +9669,15 @@ export class ERPStore {
     return shift;
   }
 
+  getActiveParkShiftSspRate(shiftOverride?: ParkShift | null): number {
+    const shift = shiftOverride ?? this.getActiveParkShift();
+    if (shift) {
+      if (Number(shift.ssp_exchange_rate) > 0) return Number(shift.ssp_exchange_rate);
+      if (Number(shift.exchange_rate) > 1) return Number(shift.exchange_rate);
+    }
+    return Number(this.getExchangeRate("SSP") || 1);
+  }
+
   startNewParkShift(payload: {
     shift_number?: string;
     auto_shift_number?: string;
@@ -9642,6 +9687,8 @@ export class ERPStore {
     cashier_type?: "hr" | "manual" | "account";
     currency?: "EGP" | "USD" | "SSP" | string;
     exchange_rate?: number;
+    ssp_exchange_rate?: number;
+    require_exchange_rate?: boolean;
     opening_balance?: number;
     opening_notes?: string;
     notes?: string;
@@ -9670,6 +9717,27 @@ export class ERPStore {
       );
     }
 
+    const rawProvidedRate =
+      payload.ssp_exchange_rate !== undefined ? payload.ssp_exchange_rate : payload.exchange_rate;
+    if (payload.require_exchange_rate) {
+      if (
+        rawProvidedRate === undefined ||
+        rawProvidedRate === null ||
+        !Number.isFinite(Number(rawProvidedRate)) ||
+        Number(rawProvidedRate) <= 0
+      ) {
+        throw new Error(
+          "إدخال معامل الصرف (سعر الدولار مقابل الجنيه السوداني) إجباري عند فتح الوردية وبقيمة أكبر من صفر.",
+        );
+      }
+    } else if (
+      rawProvidedRate !== undefined &&
+      rawProvidedRate !== null &&
+      (!Number.isFinite(Number(rawProvidedRate)) || Number(rawProvidedRate) <= 0)
+    ) {
+      throw new Error("معامل الصرف يجب أن يكون رقماً صحيحاً أكبر من صفر.");
+    }
+
     const autoNum = payload.auto_shift_number || this.generateUniqueParkShiftNumber();
     const finalShiftNum =
       payload.shift_number && payload.shift_number.trim()
@@ -9678,9 +9746,15 @@ export class ERPStore {
 
     const chosenCurrency = (payload.currency || "USD").toUpperCase();
     const chosenRate =
-      payload.exchange_rate && Number(payload.exchange_rate) > 0
-        ? Number(payload.exchange_rate)
+      rawProvidedRate !== undefined && rawProvidedRate !== null && Number(rawProvidedRate) > 0
+        ? Number(rawProvidedRate)
         : this.getExchangeRate(chosenCurrency);
+    const resolvedSspRate =
+      payload.ssp_exchange_rate && Number(payload.ssp_exchange_rate) > 0
+        ? Number(payload.ssp_exchange_rate)
+        : chosenRate > 1
+          ? chosenRate
+          : Number(this.getExchangeRate("SSP") || chosenRate);
     const openingBalance = Number(payload.opening_balance || 0);
     const openingNotes = payload.opening_notes ?? payload.notes;
 
@@ -9696,6 +9770,7 @@ export class ERPStore {
       cashier_type: payload.cashier_type || (identity.isCashier ? "account" : "hr"),
       currency: chosenCurrency,
       exchange_rate: chosenRate,
+      ssp_exchange_rate: resolvedSspRate,
       opening_balance: openingBalance,
       opening_notes: openingNotes,
       notes: payload.notes ?? openingNotes,
@@ -9716,13 +9791,14 @@ export class ERPStore {
       cashier_name: newShift.cashier_name,
       cashier_id: newShift.cashier_id,
       performed_by: this.state.currentUser || newShift.cashier_name,
-      details: `تم افتتاح وردية تذاكر جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name}`,
+      details: `تم افتتاح وردية تذاكر جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name} — معامل الصرف: $1 = ${resolvedSspRate} SSP`,
       metadata: {
         notes: newShift.notes,
         opening_notes: newShift.opening_notes,
         opening_balance: newShift.opening_balance,
         currency: newShift.currency,
         exchange_rate: newShift.exchange_rate,
+        ssp_exchange_rate: newShift.ssp_exchange_rate,
         cashier_id: newShift.cashier_id,
         cashier_username: newShift.cashier_username,
         cashier_type: newShift.cashier_type,
@@ -9733,7 +9809,7 @@ export class ERPStore {
     this.logAction(
       "POS",
       "افتتاح وردية تذاكر",
-      `تم فتح وردية جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name}`,
+      `تم فتح وردية جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name} — المعامل: $1 = ${resolvedSspRate} SSP`,
       "CREATE",
     );
     this.notify();
@@ -9742,31 +9818,51 @@ export class ERPStore {
 
   updateParkShift(shiftId: string, updates: Partial<ParkShift>): ParkShift {
     const identity = this.resolveCurrentActorIdentity();
-    if (identity.isCashier) {
-      throw new Error("غير مصرح للكاشير بتعديل أو إغلاق الوردية.");
+    if (identity.isCashier || !identity.canCloseShifts) {
+      throw new Error("غير مصرح للكاشير بتعديل الوردية أو معامل الصرف. هذه الصلاحية للمدير فقط.");
     }
     const shifts = this.state.parkShifts || [];
     const shift = shifts.find((s) => s.id === shiftId);
     if (!shift) throw new Error("الوردية غير موجودة!");
 
+    const normalizedUpdates: Partial<ParkShift> = { ...updates };
+    const updatedRateCandidate =
+      normalizedUpdates.ssp_exchange_rate !== undefined
+        ? normalizedUpdates.ssp_exchange_rate
+        : normalizedUpdates.exchange_rate;
+    const oldRate = this.getActiveParkShiftSspRate(shift);
+    if (updatedRateCandidate !== undefined) {
+      const numericRate = Number(updatedRateCandidate);
+      if (!Number.isFinite(numericRate) || numericRate <= 0) {
+        throw new Error("معامل الصرف يجب أن يكون رقماً صحيحاً أكبر من صفر.");
+      }
+      normalizedUpdates.exchange_rate = numericRate;
+      normalizedUpdates.ssp_exchange_rate = numericRate;
+    }
+
     const oldName = shift.shift_number;
-    Object.assign(shift, updates);
+    Object.assign(shift, normalizedUpdates);
 
     // If active shift matches, update active shift as well
     if (this.state.parkActiveShift && this.state.parkActiveShift.id === shiftId) {
-      Object.assign(this.state.parkActiveShift, updates);
+      Object.assign(this.state.parkActiveShift, normalizedUpdates);
     }
 
     // If shift number changed, sync open transactions
-    if (updates.shift_number && updates.shift_number !== oldName) {
+    if (normalizedUpdates.shift_number && normalizedUpdates.shift_number !== oldName) {
       (this.state.parkTicketTransactions || []).forEach((t) => {
         if (t.shift_id === shiftId) {
-          t.shift_number = updates.shift_number!;
+          t.shift_number = normalizedUpdates.shift_number!;
         }
       });
     }
 
     this.saveState();
+
+    const rateChangedNote =
+      updatedRateCandidate !== undefined && Number(updatedRateCandidate) !== oldRate
+        ? ` — تم تعديل معامل الصرف من ${oldRate} إلى ${Number(updatedRateCandidate)} SSP`
+        : "";
 
     shiftAuditService.logShiftAction({
       shift_id: shift.id,
@@ -9779,14 +9875,14 @@ export class ERPStore {
       cashier_name: shift.cashier_name,
       cashier_id: shift.cashier_id,
       performed_by: this.state.currentUser || shift.cashier_name,
-      details: `تم تعديل بيانات وردية التذاكر (${shift.shift_number})`,
-      metadata: updates,
+      details: `تم تعديل بيانات وردية التذاكر (${shift.shift_number})${rateChangedNote}`,
+      metadata: normalizedUpdates,
     });
 
     this.logAction(
       "POS",
       "تعديل بيانات وردية",
-      `تم تعديل بيانات الوردية (${shift.shift_number})`,
+      `تم تعديل بيانات الوردية (${shift.shift_number})${rateChangedNote}`,
       "UPDATE",
     );
     this.notify();
@@ -9977,8 +10073,16 @@ export class ERPStore {
       0,
     );
     const curr = saleData.currency || "USD";
-    const baseRate = this.getExchangeRate(curr);
-    const rate = curr !== "USD" ? Number(saleData.exchange_rate || baseRate) : 1;
+    const actorIdentity = this.resolveCurrentActorIdentity();
+    const canOverrideOrderRate = !actorIdentity.isCashier && actorIdentity.canCloseShifts;
+    const shiftDefaultRate =
+      curr === "SSP" ? this.getActiveParkShiftSspRate(shift) : this.getExchangeRate(curr);
+    const rate =
+      curr === "USD"
+        ? 1
+        : canOverrideOrderRate && Number(saleData.exchange_rate) > 0
+          ? Number(saleData.exchange_rate)
+          : shiftDefaultRate;
 
     const totalPaidInCurrency = curr !== "USD" ? Math.round(subtotalUsd * rate) : subtotalUsd;
 
@@ -10625,6 +10729,15 @@ export class ERPStore {
     return shift;
   }
 
+  getActiveRestaurantShiftSspRate(shiftOverride?: RestaurantShift | null): number {
+    const shift = shiftOverride ?? this.getActiveRestaurantShift();
+    if (shift) {
+      if (Number(shift.ssp_exchange_rate) > 0) return Number(shift.ssp_exchange_rate);
+      if (Number(shift.exchange_rate) > 1) return Number(shift.exchange_rate);
+    }
+    return Number(this.getExchangeRate("SSP") || 1);
+  }
+
   startNewRestaurantShift(payload: {
     shift_number?: string;
     auto_shift_number?: string;
@@ -10634,6 +10747,8 @@ export class ERPStore {
     cashier_type?: "hr" | "manual" | "account";
     currency?: "EGP" | "USD" | "SSP" | string;
     exchange_rate?: number;
+    ssp_exchange_rate?: number;
+    require_exchange_rate?: boolean;
     opening_balance?: number;
     opening_notes?: string;
     notes?: string;
@@ -10662,6 +10777,27 @@ export class ERPStore {
       );
     }
 
+    const rawProvidedRate =
+      payload.ssp_exchange_rate !== undefined ? payload.ssp_exchange_rate : payload.exchange_rate;
+    if (payload.require_exchange_rate) {
+      if (
+        rawProvidedRate === undefined ||
+        rawProvidedRate === null ||
+        !Number.isFinite(Number(rawProvidedRate)) ||
+        Number(rawProvidedRate) <= 0
+      ) {
+        throw new Error(
+          "إدخال معامل الصرف (سعر الدولار مقابل الجنيه السوداني) إجباري عند فتح الوردية وبقيمة أكبر من صفر.",
+        );
+      }
+    } else if (
+      rawProvidedRate !== undefined &&
+      rawProvidedRate !== null &&
+      (!Number.isFinite(Number(rawProvidedRate)) || Number(rawProvidedRate) <= 0)
+    ) {
+      throw new Error("معامل الصرف يجب أن يكون رقماً صحيحاً أكبر من صفر.");
+    }
+
     const autoNum = payload.auto_shift_number || this.generateUniqueRestaurantShiftNumber();
     const finalShiftNum =
       payload.shift_number && payload.shift_number.trim()
@@ -10670,11 +10806,17 @@ export class ERPStore {
 
     const chosenCurrency = (payload.currency || "USD").toUpperCase();
     const chosenRate =
-      chosenCurrency === "USD"
-        ? 1
-        : payload.exchange_rate && Number(payload.exchange_rate) > 0
-          ? Number(payload.exchange_rate)
+      rawProvidedRate !== undefined && rawProvidedRate !== null && Number(rawProvidedRate) > 0
+        ? Number(rawProvidedRate)
+        : chosenCurrency === "USD"
+          ? 1
           : this.getExchangeRate(chosenCurrency);
+    const resolvedSspRate =
+      payload.ssp_exchange_rate && Number(payload.ssp_exchange_rate) > 0
+        ? Number(payload.ssp_exchange_rate)
+        : chosenRate > 1
+          ? chosenRate
+          : Number(this.getExchangeRate("SSP") || chosenRate);
     const openingBalance = Number(payload.opening_balance || 0);
     const openingNotes = payload.opening_notes ?? payload.notes;
 
@@ -10690,6 +10832,7 @@ export class ERPStore {
       cashier_type: payload.cashier_type || (identity.isCashier ? "account" : "hr"),
       currency: chosenCurrency,
       exchange_rate: chosenRate,
+      ssp_exchange_rate: resolvedSspRate,
       opening_balance: openingBalance,
       opening_notes: openingNotes,
       notes: payload.notes ?? openingNotes,
@@ -10720,7 +10863,7 @@ export class ERPStore {
       cashier_name: newShift.cashier_name,
       cashier_id: newShift.cashier_id,
       performed_by: this.state.currentUser || newShift.cashier_name,
-      details: `تم افتتاح وردية مطعم جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name}`,
+      details: `تم افتتاح وردية مطعم جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name} — معامل الصرف: $1 = ${resolvedSspRate} SSP`,
       metadata: {
         start_at: newShift.start_at,
         opening_balance: newShift.opening_balance,
@@ -10728,6 +10871,7 @@ export class ERPStore {
         notes: newShift.notes,
         currency: newShift.currency,
         exchange_rate: newShift.exchange_rate,
+        ssp_exchange_rate: newShift.ssp_exchange_rate,
         cashier_id: newShift.cashier_id,
         cashier_username: newShift.cashier_username,
         cashier_type: newShift.cashier_type,
@@ -10737,7 +10881,7 @@ export class ERPStore {
     this.logAction(
       "POS",
       "افتتاح وردية مطعم",
-      `تم فتح وردية مطعم جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name}`,
+      `تم فتح وردية مطعم جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name} — المعامل: $1 = ${resolvedSspRate} SSP`,
       "CREATE",
     );
     this.notify();
@@ -10746,20 +10890,40 @@ export class ERPStore {
 
   updateRestaurantShift(shiftId: string, updates: Partial<RestaurantShift>): RestaurantShift {
     const identity = this.resolveCurrentActorIdentity();
-    if (identity.isCashier) {
-      throw new Error("غير مصرح للكاشير بتعديل أو إغلاق الوردية.");
+    if (identity.isCashier || !identity.canCloseShifts) {
+      throw new Error("غير مصرح للكاشير بتعديل الوردية أو معامل الصرف. هذه الصلاحية للمدير فقط.");
     }
     const shifts = this.state.restaurantShifts || [];
     const shift = shifts.find((s) => s.id === shiftId);
     if (!shift) throw new Error("الوردية غير موجودة!");
 
-    Object.assign(shift, updates);
+    const normalizedUpdates: Partial<RestaurantShift> = { ...updates };
+    const updatedRateCandidate =
+      normalizedUpdates.ssp_exchange_rate !== undefined
+        ? normalizedUpdates.ssp_exchange_rate
+        : normalizedUpdates.exchange_rate;
+    const oldRate = this.getActiveRestaurantShiftSspRate(shift);
+    if (updatedRateCandidate !== undefined) {
+      const numericRate = Number(updatedRateCandidate);
+      if (!Number.isFinite(numericRate) || numericRate <= 0) {
+        throw new Error("معامل الصرف يجب أن يكون رقماً صحيحاً أكبر من صفر.");
+      }
+      normalizedUpdates.exchange_rate = numericRate;
+      normalizedUpdates.ssp_exchange_rate = numericRate;
+    }
+
+    Object.assign(shift, normalizedUpdates);
 
     if (this.state.restaurantActiveShift && this.state.restaurantActiveShift.id === shiftId) {
-      Object.assign(this.state.restaurantActiveShift, updates);
+      Object.assign(this.state.restaurantActiveShift, normalizedUpdates);
     }
 
     this.saveState();
+
+    const rateChangedNote =
+      updatedRateCandidate !== undefined && Number(updatedRateCandidate) !== oldRate
+        ? ` — تم تعديل معامل الصرف من ${oldRate} إلى ${Number(updatedRateCandidate)} SSP`
+        : "";
 
     shiftAuditService.logShiftAction({
       shift_id: shift.id,
@@ -10772,14 +10936,14 @@ export class ERPStore {
       cashier_name: shift.cashier_name,
       cashier_id: shift.cashier_id,
       performed_by: this.state.currentUser || shift.cashier_name,
-      details: `تم تعديل بيانات وردية المطعم (${shift.shift_number})`,
-      metadata: updates,
+      details: `تم تعديل بيانات وردية المطعم (${shift.shift_number})${rateChangedNote}`,
+      metadata: normalizedUpdates,
     });
 
     this.logAction(
       "POS",
       "تعديل بيانات وردية مطعم",
-      `تم تعديل بيانات الوردية (${shift.shift_number})`,
+      `تم تعديل بيانات الوردية (${shift.shift_number})${rateChangedNote}`,
       "UPDATE",
     );
     this.notify();

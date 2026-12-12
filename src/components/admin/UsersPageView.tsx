@@ -31,6 +31,7 @@ import {
   Layers,
 } from "lucide-react";
 import { erpStore, UserPermission, SystemUser, type PermissionTier } from "@/shared/services/erpStore";
+import { validateRequiredEmployeeEnglishName } from "@/shared/services/chatEmployeeName";
 import { authService } from "@/features/auth/services/authService";
 import {
   BASE_SYSTEM_ROLE_OPTIONS,
@@ -377,6 +378,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
   const [form, setForm] = useState(() => ({
     employee_code: erpStore.getNextEmployeeCode(),
     full_name: "",
+    full_name_en: "",
     username: "",
     email: "",
     phone: "",
@@ -711,6 +713,29 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
     }
 
     try {
+      const trimmedFullNameEn = String(form.full_name_en || "").trim();
+      if (!editing) {
+        const enCheck = validateRequiredEmployeeEnglishName(trimmedFullNameEn);
+        if (!enCheck.valid) {
+          toast({
+            title: "الاسم بالإنجليزي إجباري",
+            description: enCheck.errorAr || "يرجى إدخال الاسم بالإنجليزي.",
+            variant: "destructive",
+          });
+          return;
+        }
+      } else if (trimmedFullNameEn) {
+        const enCheck = validateRequiredEmployeeEnglishName(trimmedFullNameEn);
+        if (!enCheck.valid) {
+          toast({
+            title: "تنسيق الاسم بالإنجليزي غير صحيح",
+            description: enCheck.errorAr,
+            variant: "destructive",
+          });
+          return;
+        }
+      }
+
       const hasPasswordInput = Boolean(form.password.trim() || form.confirmPassword.trim());
       const validatedForm = validateManagedUserForm({
         fullName: form.full_name,
@@ -802,6 +827,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
           ...editing,
           employee_code: requestedCode,
           full_name: validatedForm.fullName,
+          ...(trimmedFullNameEn ? { full_name_en: trimmedFullNameEn } : {}),
           username: validatedForm.username,
           email: validatedForm.email || editing.email || `${validatedForm.username}@restocash.com`,
           phone: validatedForm.phone,
@@ -822,6 +848,31 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
 
         erpStore.upsertUser(updatedLocalUser);
         erpStore.updateUserPermission(updatedLocalUser.username, resolvedEditPermissions);
+
+        // Sync updated Arabic/English name with linked HR employee record
+        const existingEmps = erpStore.getState().employees || [];
+        const matchedEditEmp = existingEmps.find(
+          (emp) =>
+            String(emp.linked_user_id || "").trim() === String(editing.id || "").trim() ||
+            String(emp.employee_code || "").trim() === requestedCode ||
+            (editing.employee_code &&
+              String(emp.employee_code || "").trim() === String(editing.employee_code).trim()) ||
+            emp.name.trim().toLowerCase() === String(editing.full_name || "").trim().toLowerCase(),
+        );
+        if (matchedEditEmp) {
+          try {
+            erpStore.updateEmployee(matchedEditEmp.id, {
+              employee_code: requestedCode,
+              name: validatedForm.fullName,
+              ...(trimmedFullNameEn ? { name_en: trimmedFullNameEn } : {}),
+              phone: validatedForm.phone || matchedEditEmp.phone,
+              email: updatedLocalUser.email,
+            });
+          } catch {
+            // ignore if employee code collision
+          }
+        }
+
         setLocalUsers(localLoginUsers());
         setErpState(erpStore.getState());
         notifyPermissionsUpdated();
@@ -853,6 +904,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         setForm({
           employee_code: erpStore.getNextEmployeeCode(),
           full_name: "",
+          full_name_en: "",
           username: "",
           email: "",
           phone: "",
@@ -894,6 +946,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         id: `u-${Date.now()}`,
         employee_code: requestedCode,
         full_name: validatedForm.fullName,
+        ...(trimmedFullNameEn ? { full_name_en: trimmedFullNameEn } : {}),
         username: validatedForm.username,
         email: emailToUse,
         phone: validatedForm.phone,
@@ -928,6 +981,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
           erpStore.updateEmployee(matchedEmp.id, {
             employee_code: requestedCode,
             name: validatedForm.fullName,
+            ...(trimmedFullNameEn ? { name_en: trimmedFullNameEn } : {}),
             phone: validatedForm.phone || matchedEmp.phone,
             email: emailToUse,
           });
@@ -953,6 +1007,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
           erpStore.addEmployee({
             employee_code: requestedCode,
             name: validatedForm.fullName,
+            ...(trimmedFullNameEn ? { name_en: trimmedFullNameEn } : {}),
             job_title: mappedJob.title,
             department: mappedJob.dept,
             phone: validatedForm.phone || "-",
@@ -997,6 +1052,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
       setForm({
         employee_code: erpStore.getNextEmployeeCode(),
         full_name: "",
+        full_name_en: "",
         username: "",
         email: "",
         phone: "",
@@ -1092,6 +1148,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
     setForm({
       employee_code: erpStore.getNextEmployeeCode(),
       full_name: "",
+      full_name_en: "",
       username: "",
       email: "",
       phone: "",
@@ -1150,9 +1207,17 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
   const startEdit = (p: SystemUser) => {
     setEditing(p);
     const resolvedTier = resolveTierForUser(p, permissionTiers);
+    const matchedHrEmp = (erpState.employees || []).find(
+      (emp) =>
+        (p.employee_code &&
+          String(emp.employee_code || "").trim() === String(p.employee_code).trim()) ||
+        (p.full_name &&
+          emp.name.trim().toLowerCase() === String(p.full_name).trim().toLowerCase()),
+    );
     setForm({
       employee_code: p.employee_code || erpStore.getNextEmployeeCode(),
       full_name: p.full_name ?? "",
+      full_name_en: p.full_name_en || matchedHrEmp?.name_en || "",
       username: p.username ?? "",
       email: p.email || (p.username ? `${p.username}@restocash.com` : ""),
       phone: p.phone ?? "",
@@ -1859,6 +1924,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                       ...s,
                       employee_code: emp.employee_code || s.employee_code,
                       full_name: emp.name || s.full_name,
+                      full_name_en: emp.name_en || s.full_name_en,
                       phone: emp.phone || s.phone,
                       email: emp.email || s.email,
                     }));
@@ -1868,19 +1934,34 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
                 <option value="">-- اختر موظف للربط --</option>
                 {(erpState.employees || []).map((emp) => (
                   <option key={emp.id} value={emp.id}>
-                    #{emp.employee_code} - {emp.name} ({emp.job_title})
+                    #{emp.employee_code} - {emp.name}
+                    {emp.name_en ? ` (${emp.name_en})` : ""} ({emp.job_title})
                   </option>
                 ))}
               </select>
             </div>
             <div className="md:col-span-2 lg:col-span-1">
-              <Label className="text-xs font-bold">الاسم الكامل *</Label>
+              <Label className="text-xs font-bold">الاسم الكامل (بالعربي) *</Label>
               <Input
                 className="h-9 rounded-xl border-input bg-background px-3 text-xs mt-1"
                 placeholder="مثال: أحمد محمد"
                 maxLength={120}
                 value={form.full_name}
                 onChange={(e) => setForm((s) => ({ ...s, full_name: e.target.value }))}
+              />
+            </div>
+            <div className="md:col-span-2 lg:col-span-1">
+              <Label className="text-xs font-bold text-primary">
+                الاسم بالإنجليزي (English Name) {!editing ? "*" : ""}
+              </Label>
+              <Input
+                dir="ltr"
+                className="h-9 rounded-xl border-input bg-background px-3 text-xs mt-1 text-left"
+                placeholder="e.g. Ahmed Mohamed"
+                maxLength={120}
+                value={form.full_name_en}
+                onChange={(e) => setForm((s) => ({ ...s, full_name_en: e.target.value }))}
+                required={!editing}
               />
             </div>
             <div className="md:col-span-2 lg:col-span-1">

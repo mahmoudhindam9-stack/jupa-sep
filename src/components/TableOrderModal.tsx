@@ -1,7 +1,11 @@
 import { useState, useMemo, useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { menuService } from "@/features/menu/services/menuService";
-import { tableOrdersStore, TableCartLine } from "@/shared/services/tableOrdersStore";
+import {
+  tableOrdersStore,
+  TableCartLine,
+  generatePermanentOrderUuid,
+} from "@/shared/services/tableOrdersStore";
 import { supabase } from "@/integrations/supabase/client";
 import { useSettings, translations } from "@/hooks/use-settings";
 import { useToast } from "@/hooks/use-toast";
@@ -350,7 +354,7 @@ export function TableOrderModal({
       (existingOrder?.id && uuidRegex.test(existingOrder.id) ? existingOrder.id : undefined);
 
     try {
-      let kitchenOrderId: string | undefined = existingDbOrderId;
+      const permanentOrderId = existingDbOrderId || generatePermanentOrderUuid();
       const kitchenStartTs = existingOrder?.kitchen_started_at || new Date().toISOString();
       const cleanOrderNotes = String(orderNotes || "")
         .replace(/\[SELF_ORDER_PENDING_CAPTAIN\]/g, "")
@@ -377,110 +381,9 @@ export function TableOrderModal({
       const nowIso = new Date().toISOString();
       const captainConfirmedTs = existingOrder?.captain_confirmed_at || nowIso;
 
-      const dbItems = cart.map((c) => ({
-        id: c.item.id,
-        menu_item_id: c.item.id,
-        lineKey: c.lineKey,
-        name_ar: c.item.name_ar,
-        price: Number(getLineUnitPrice(Number(c.item.price || 0), c.selectedAdditions).toFixed(2)),
-        quantity: c.quantity,
-        notes: c.notes || "",
-        selectedOptions: c.selectedOptions || [],
-        selectedAdditions: c.selectedAdditions || [],
-        requires_oven: c.item.requires_oven || false,
-        item: c.item,
-        meta: {
-          table_id: table.id,
-          table_number: table.number,
-          table_name: table.name || `طاولة ${table.number}`,
-        },
-      }));
-
-      try {
-        if (existingDbOrderId) {
-          const { error: extUpdErr } = await (supabase as any)
-            .from("orders")
-            .update({
-              subtotal: finalSubtotal,
-              tax: finalTax,
-              total: finalTotal,
-              pricing_currency: "USD",
-              payment_currency: orderPaymentCurrency,
-              payment_exchange_rate: effectiveRate,
-              payment_amount: paymentAmount,
-              status: "preparing",
-              notes: formattedNotes,
-              items: dbItems as any,
-              captain_confirmed_at: captainConfirmedTs,
-              kitchen_started_at: kitchenStartTs,
-            })
-            .eq("id", existingDbOrderId);
-
-          if (extUpdErr) {
-            await supabase
-              .from("orders")
-              .update({
-                subtotal: finalSubtotal,
-                tax: finalTax,
-                total: finalTotal,
-                status: "preparing",
-                notes: formattedNotes,
-                items: dbItems as any,
-              })
-              .eq("id", existingDbOrderId);
-          }
-        } else {
-          let insertRes = await (supabase as any)
-            .from("orders")
-            .insert({
-              subtotal: finalSubtotal,
-              tax: finalTax,
-              total: finalTotal,
-              pricing_currency: "USD",
-              payment_currency: orderPaymentCurrency,
-              payment_exchange_rate: effectiveRate,
-              payment_amount: paymentAmount,
-              payment_method: "cash",
-              order_type: "dine_in",
-              table_id: cleanTableId(table.id),
-              status: "preparing",
-              notes: formattedNotes,
-              items: dbItems as any,
-              submitted_at: nowIso,
-              captain_confirmed_at: captainConfirmedTs,
-              kitchen_started_at: kitchenStartTs,
-            })
-            .select("id, order_number")
-            .single();
-
-          if (insertRes.error) {
-            insertRes = await supabase
-              .from("orders")
-              .insert({
-                subtotal: finalSubtotal,
-                tax: finalTax,
-                total: finalTotal,
-                payment_method: "cash",
-                order_type: "dine_in",
-                table_id: cleanTableId(table.id),
-                status: "preparing",
-                notes: formattedNotes,
-                items: dbItems as any,
-              })
-              .select("id, order_number")
-              .single();
-          }
-
-          if (!insertRes.error && insertRes.data) {
-            kitchenOrderId = insertRes.data.id;
-          }
-        }
-      } catch (sbErr) {
-        console.warn("Supabase kitchen order sync fallback to local store:", sbErr);
-      }
-
+      // Instant local-first save -> immediately updates Captain, broadcasts NEW_OVEN_ORDER to Oven (BroadcastChannel + Realtime), and syncs DB in background
       tableOrdersStore.saveOrder({
-        id: existingOrder?.id || kitchenOrderId,
+        id: permanentOrderId,
         table_id: table.id,
         table_number: table.number,
         table_name: table.name,
@@ -499,7 +402,7 @@ export function TableOrderModal({
         sentToKitchen: true,
         kitchenCompleted: false,
         sentToCashier: alreadySentToCashier,
-        kitchenOrderId,
+        kitchenOrderId: permanentOrderId,
         captain_confirmed_at: captainConfirmedTs,
         kitchen_started_at: kitchenStartTs,
         is_self_order: Boolean(existingOrder?.is_self_order),
@@ -555,6 +458,7 @@ export function TableOrderModal({
     const existingDbOrderId =
       existingOrder?.kitchenOrderId ||
       (existingOrder?.id && uuidRegex.test(existingOrder.id) ? existingOrder.id : undefined);
+    const permanentOrderId = existingDbOrderId || generatePermanentOrderUuid();
 
     const cleanOrderNotes = String(orderNotes || "")
       .replace(/\[SELF_ORDER_PENDING_CAPTAIN\]/g, "")
@@ -576,40 +480,9 @@ export function TableOrderModal({
     const nowIso = new Date().toISOString();
     const captainConfirmedTs = existingOrder?.captain_confirmed_at || nowIso;
 
-    if (existingDbOrderId) {
-      try {
-        const { error: extErr } = await (supabase as any)
-          .from("orders")
-          .update({
-            notes: updatedNotes,
-            subtotal: finalSubtotal,
-            tax: finalTax,
-            total: finalTotal,
-            pricing_currency: "USD",
-            payment_currency: orderPaymentCurrency,
-            payment_exchange_rate: effectiveRate,
-            payment_amount: paymentAmount,
-            captain_confirmed_at: captainConfirmedTs,
-          })
-          .eq("id", existingDbOrderId);
-        if (extErr) {
-          await supabase
-            .from("orders")
-            .update({
-              notes: updatedNotes,
-              subtotal: finalSubtotal,
-              tax: finalTax,
-              total: finalTotal,
-            })
-            .eq("id", existingDbOrderId);
-        }
-      } catch (e) {
-        console.warn("Supabase cashier order update warning:", e);
-      }
-    }
-
+    // Instant local-first save -> immediately updates Captain, broadcasts NEW_CASHIER_ORDER to POS (BroadcastChannel + Realtime), and syncs DB in background
     tableOrdersStore.saveOrder({
-      id: existingOrder?.id,
+      id: permanentOrderId,
       table_id: table.id,
       table_number: table.number,
       table_name: table.name,
@@ -628,7 +501,7 @@ export function TableOrderModal({
       sentToKitchen: existingOrder?.sentToKitchen || false,
       kitchenCompleted: existingOrder?.kitchenCompleted || false,
       sentToCashier: true,
-      kitchenOrderId: existingOrder?.kitchenOrderId || existingDbOrderId,
+      kitchenOrderId: permanentOrderId,
       captain_confirmed_at: captainConfirmedTs,
       is_self_order: Boolean(existingOrder?.is_self_order),
     });
@@ -664,31 +537,17 @@ export function TableOrderModal({
       activeTableOrder.kitchenOrderId ||
       (activeTableOrder.id && uuidRegex.test(activeTableOrder.id) ? activeTableOrder.id : null);
 
-    if (dbId) {
-      try {
-        const res1 = await (supabase as any)
-          .from("orders")
-          .update({ status: "delivered", delivered_at: nowIso })
-          .eq("id", dbId);
-        if (res1.error) {
-          const res2 = await (supabase as any)
-            .from("orders")
-            .update({ status: "served", delivered_at: nowIso })
-            .eq("id", dbId);
-          if (res2.error) {
-            await supabase.from("orders").update({ status: "served" }).eq("id", dbId);
-          }
-        }
-      } catch {
-        // ignore network error
-      }
-    }
-
     if (typeof window !== "undefined" && "BroadcastChannel" in window) {
       try {
         const bc = new BroadcastChannel("restocash_self_orders_bc");
         bc.postMessage({
           type: "ORDER_DELIVERED",
+          payload: {
+            orderId: dbId || activeTableOrder.id,
+            tableId: table.id,
+            tableNumber: table.number,
+            delivered_at: nowIso,
+          },
           orderId: dbId || activeTableOrder.id,
           tableId: table.id,
           tableNumber: table.number,
@@ -698,6 +557,39 @@ export function TableOrderModal({
       } catch {
         // ignore
       }
+    }
+
+    if (dbId) {
+      void (async () => {
+        try {
+          const res1 = await (supabase as any)
+            .from("orders")
+            .update({ status: "delivered", delivered_at: nowIso })
+            .eq("id", dbId);
+          if (res1.error) {
+            const res2 = await (supabase as any)
+              .from("orders")
+              .update({ status: "served", delivered_at: nowIso })
+              .eq("id", dbId);
+            if (res2.error) {
+              const res3 = await supabase.from("orders").update({ status: "served" }).eq("id", dbId);
+              if (res3.error) {
+                tableOrdersStore.enqueueOfflineOrderSync({
+                  id: dbId,
+                  operation: "update",
+                  payload: { status: "served" },
+                });
+              }
+            }
+          }
+        } catch {
+          tableOrdersStore.enqueueOfflineOrderSync({
+            id: dbId,
+            operation: "update",
+            payload: { status: "served" },
+          });
+        }
+      })();
     }
 
     toast({

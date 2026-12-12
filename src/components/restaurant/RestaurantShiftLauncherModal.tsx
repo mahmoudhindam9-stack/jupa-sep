@@ -29,7 +29,10 @@ import {
 } from "lucide-react";
 import { erpStore, RestaurantShift, Employee } from "@/shared/services/erpStore";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
-import { getCurrentUserIdentitySync } from "@/shared/services/userAuthorization";
+import {
+  getCurrentUserIdentitySync,
+  canCurrentUserEditExchangeRate,
+} from "@/shared/services/userAuthorization";
 import { toast } from "sonner";
 import { useNavigate } from "@tanstack/react-router";
 
@@ -57,21 +60,25 @@ export function RestaurantShiftLauncherModal({
   );
   const isCashier = currentIdentity.isCashier;
   const canCloseShifts = currentIdentity.canCloseShifts;
+  const canEditExchangeRate = canCurrentUserEditExchangeRate();
+  const referenceSspRate = Number(erpStore.getExchangeRate("SSP") || 0);
 
-  // Unified New Shift Form State (Currency strictly locked to USD)
+  // Unified New Shift Form State (Base currency USD + mandatory SSP exchange rate)
   const [autoShiftNumber, setAutoShiftNumber] = useState("");
   const [customShiftNumber, setCustomShiftNumber] = useState("");
   const [selectedCashierType, setSelectedCashierType] = useState<"hr" | "manual">("hr");
   const [selectedHrEmployeeId, setSelectedHrEmployeeId] = useState<string>("");
   const [manualCashierName, setManualCashierName] = useState<string>("");
   const [openingBalance, setOpeningBalance] = useState<string>("0");
+  const [shiftExchangeRate, setShiftExchangeRate] = useState<string>("");
   const [shiftNotes, setShiftNotes] = useState<string>("");
 
-  // Edit Shift State
+  // Edit Shift State (Manager only)
   const [editingShift, setEditingShift] = useState<RestaurantShift | null>(null);
   const [editShiftNumber, setEditShiftNumber] = useState("");
   const [editCashierName, setEditCashierName] = useState("");
   const [editOpeningBalance, setEditOpeningBalance] = useState("0");
+  const [editExchangeRate, setEditExchangeRate] = useState("");
   const [editNotes, setEditNotes] = useState("");
 
   // Delete Confirmation State
@@ -99,6 +106,7 @@ export function RestaurantShiftLauncherModal({
         `وردية مطعم #${shiftIndex} - ${new Date().toLocaleDateString("ar-EG")}`,
       );
       setOpeningBalance("0");
+      setShiftExchangeRate("");
       setShiftNotes("");
 
       if (isCashier) {
@@ -162,6 +170,14 @@ export function RestaurantShiftLauncherModal({
       return;
     }
 
+    const parsedShiftRate = Number(shiftExchangeRate);
+    if (!shiftExchangeRate.trim() || !Number.isFinite(parsedShiftRate) || parsedShiftRate <= 0) {
+      toast.error(
+        "إدخال معامل الصرف (سعر الدولار مقابل الجنيه السوداني) إجباري في بداية الوردية وبقيمة أكبر من صفر",
+      );
+      return;
+    }
+
     if (isCashier && cashierActiveShift) {
       toast.error("لديك وردية مفتوحة بالفعل");
       return;
@@ -199,13 +215,15 @@ export function RestaurantShiftLauncherModal({
         cashier_username: currentIdentity.username,
         cashier_type: finalCashierType,
         currency: "USD",
-        exchange_rate: 1,
+        exchange_rate: parsedShiftRate,
+        ssp_exchange_rate: parsedShiftRate,
+        require_exchange_rate: true,
         opening_balance: Number(openingBalance) || 0,
         opening_notes: shiftNotes.trim() || undefined,
         notes: shiftNotes.trim() || undefined,
       });
 
-      toast.success(`تم فتح ${newShift.shift_number}`);
+      toast.success(`تم فتح ${newShift.shift_number} — المعامل: $1 = ${parsedShiftRate} SSP`);
       onClose();
       if (onOpenPOS) {
         onOpenPOS(newShift);
@@ -234,8 +252,17 @@ export function RestaurantShiftLauncherModal({
 
   const handleSaveEditShift = () => {
     if (!editingShift) return;
+    if (!canEditExchangeRate) {
+      toast.error("تعديل بيانات الوردية ومعامل الصرف من صلاحيات المدير فقط");
+      return;
+    }
     if (!editShiftNumber.trim() || !editCashierName.trim()) {
       toast.error("يرجى إدخال اسم الوردية واسم الكاشير");
+      return;
+    }
+    const parsedEditRate = Number(editExchangeRate);
+    if (!editExchangeRate.trim() || !Number.isFinite(parsedEditRate) || parsedEditRate <= 0) {
+      toast.error("يرجى إدخال معامل صرف صحيح أكبر من صفر");
       return;
     }
 
@@ -244,9 +271,11 @@ export function RestaurantShiftLauncherModal({
         shift_number: editShiftNumber.trim(),
         cashier_name: editCashierName.trim(),
         opening_balance: Number(editOpeningBalance) || 0,
+        exchange_rate: parsedEditRate,
+        ssp_exchange_rate: parsedEditRate,
         notes: editNotes.trim() || undefined,
       });
-      toast.success("تم تحديث بيانات الوردية");
+      toast.success("تم تحديث بيانات الوردية ومعامل الصرف");
       setEditingShift(null);
     } catch (err: any) {
       toast.error(err.message || "فشل التحديث");
@@ -336,6 +365,39 @@ export function RestaurantShiftLauncherModal({
                       </div>
 
                       <div className="space-y-1.5">
+                        <Label className="text-xs font-black text-foreground flex items-center gap-1">
+                          <span>معامل الصرف (1$ = ? جنيه سوداني SSP)</span>
+                          <span className="text-rose-600">*</span>
+                          <span className="text-[10px] font-bold text-rose-600">(إجباري)</span>
+                        </Label>
+                        <Input
+                          data-testid="cashier-shift-exchange-rate-input"
+                          type="number"
+                          min="0.01"
+                          step="any"
+                          required
+                          value={shiftExchangeRate}
+                          onChange={(e) => setShiftExchangeRate(e.target.value)}
+                          placeholder={
+                            referenceSspRate > 0
+                              ? `أدخل المعامل (المرجعي: ${referenceSspRate})`
+                              : "أدخل سعر الدولار مقابل الجنيه السوداني..."
+                          }
+                          className={`h-10 rounded-xl text-xs font-mono font-black bg-background ${
+                            !shiftExchangeRate.trim()
+                              ? "border-amber-500/70 focus-visible:ring-amber-500/30"
+                              : "border-emerald-500/60"
+                          }`}
+                        />
+                        {referenceSspRate > 0 && (
+                          <p className="text-[10px] text-muted-foreground font-semibold">
+                            السعر المرجعي بالنظام: $1 = {referenceSspRate.toLocaleString()} SSP — لا
+                            يمكن تعديل المعامل بعد فتح الوردية إلا بصلاحية المدير
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
                         <Label className="text-xs font-black text-foreground">
                           الرصيد الافتتاحي (USD $)
                         </Label>
@@ -351,7 +413,7 @@ export function RestaurantShiftLauncherModal({
                         />
                       </div>
 
-                      <div className="space-y-1.5">
+                      <div className="space-y-1.5 sm:col-span-2">
                         <Label className="text-xs font-black text-foreground">ملاحظات الفتح</Label>
                         <Input
                           data-testid="cashier-shift-opening-notes-input"
@@ -483,6 +545,10 @@ export function RestaurantShiftLauncherModal({
                             {(shift.opening_balance || 0).toLocaleString()} USD
                           </span>
                           <span>•</span>
+                          <span className="flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400">
+                            1$ = {erpStore.getActiveRestaurantShiftSspRate(shift).toLocaleString()} SSP
+                          </span>
+                          <span>•</span>
                           <span className="flex items-center gap-1 text-primary font-black">
                             <ShoppingBag size={12} />
                             {shift.orders_count || 0} طلب
@@ -510,6 +576,9 @@ export function RestaurantShiftLauncherModal({
                                 setEditShiftNumber(shift.shift_number);
                                 setEditCashierName(shift.cashier_name);
                                 setEditOpeningBalance(String(shift.opening_balance || 0));
+                                setEditExchangeRate(
+                                  String(erpStore.getActiveRestaurantShiftSspRate(shift)),
+                                );
                                 setEditNotes(shift.notes || "");
                               }}
                               className="rounded-xl text-xs font-bold gap-1 cursor-pointer h-8"
@@ -595,6 +664,19 @@ export function RestaurantShiftLauncherModal({
                   value={editOpeningBalance}
                   onChange={(e) => setEditOpeningBalance(e.target.value)}
                   className="rounded-xl h-9 font-mono font-bold"
+                />
+              </div>
+              <div>
+                <Label className="font-bold mb-1 block">
+                  معامل الصرف للوردية (1$ = ? SSP) — صلاحية المدير
+                </Label>
+                <Input
+                  type="number"
+                  min="0.01"
+                  step="any"
+                  value={editExchangeRate}
+                  onChange={(e) => setEditExchangeRate(e.target.value)}
+                  className="rounded-xl h-9 font-mono font-black border-amber-500/50"
                 />
               </div>
               <div>

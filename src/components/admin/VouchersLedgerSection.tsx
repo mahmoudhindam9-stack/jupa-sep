@@ -53,7 +53,10 @@ import {
   Briefcase,
 } from "lucide-react";
 import { toast } from "sonner";
-import { printAccountingDocument } from "../../shared/utils/printAccountingDocument";
+import {
+  printAccountingDocument,
+  printHalfA4VoucherDocument,
+} from "../../shared/utils/printAccountingDocument";
 import { ViewModeToggle, useViewMode } from "../ui/view-mode-toggle";
 import { PhoneWithCountryCodeInput } from "../ui/phone-country-input";
 import {
@@ -1628,99 +1631,45 @@ export function VouchersLedgerSection({
     const linkedJe = getLinkedJournalEntry(v);
     const deptPreset = getVoucherDepartmentPreset(v);
     const docRef = v.reference_number || v.id.substring(0, 10).toUpperCase();
-
-    const summaryCards = [
-      {
-        label: "رقم السند المرجعي",
-        value: docRef,
-      },
-      {
-        label: "الجهة والقسم",
-        value: `${deptPreset.entityTitle} (${v.type === "receipt" ? "سند قبض" : "سند صرف"})`,
-      },
-      {
-        label: "المبلغ النقدي والعملة",
-        value: `${Number(v.amount).toLocaleString()} ${v.currency} (معامل الصرف: ${v.exchange_rate || 1})`,
-      },
-      {
-        label: "الخزينة والحساب",
-        value: `${getTreasuryName(v.treasury_id)} | ${getAccountName(v.account_code)}`,
-      },
-    ];
-
-    if (v.remaining_credit && v.remaining_credit > 0) {
-      summaryCards.push({
-        label: "إجمالي الفاتورة والمتبقي آجل",
-        value: `الفاتورة: ${Number(v.invoice_total || v.amount).toLocaleString()} ${v.currency} | متبقي آجل: ${Number(v.remaining_credit).toLocaleString()} ${v.currency}`,
-      });
-    }
-
-    if (v.supplier_name || v.customer_name || v.beneficiary) {
-      summaryCards.push({
-        label: v.supplier_name
-          ? "المورد وحسابه المحاسبي"
-          : v.customer_name
-            ? "العميل وحسابه المحاسبي"
-            : "المستفيد / الجهة",
-        value: v.supplier_name
-          ? `${v.supplier_name} ${v.supplier_account_code ? `(حساب #${v.supplier_account_code})` : ""}`
-          : v.customer_name
-            ? `${v.customer_name} ${v.customer_account_code ? `(حساب #${v.customer_account_code})` : ""}`
-            : String(v.beneficiary || "—"),
-      });
-    }
-
     const hasPurchaseItems = Array.isArray(v.purchase_items) && v.purchase_items.length > 0;
 
-    if (hasPurchaseItems) {
-      printProfessionalReport({
-        title: `فاتورة وسند صرف مشتريات (${deptPreset.entityTitle}) #${docRef}`,
-        subtitle: `التاريخ: ${new Date(v.created_at).toLocaleString("ar-EG")} | المورد: ${v.supplier_name || "—"} (${v.supplier_account_code || "—"})`,
-        summaryCards,
-        columns: [
-          "#",
-          "الصنف المخزني",
-          "الوحدة",
-          "الكمية المشتراة",
-          `سعر الوحدة (${v.currency})`,
-          `الإجمالي (${v.currency})`,
-        ],
-        rows: [
-          ...v.purchase_items!.map((item, idx) => [
-            String(idx + 1),
-            item.name_ar,
-            item.unit,
-            String(item.quantity),
-            Number(item.unit_price).toLocaleString(),
-            Number(item.total).toLocaleString(),
-          ]),
-          [
-            "—",
-            "إجمالي الفاتورة / المدفوع نقداً / المتبقي آجل",
-            "—",
-            String(v.purchase_items!.reduce((s, i) => s + Number(i.quantity || 0), 0)),
-            `المدفوع: ${Number(v.amount).toLocaleString()} ${v.currency}`,
-            `الفاتورة: ${Number(v.invoice_total || v.amount).toLocaleString()} ${v.currency} (آجل: ${Number(v.remaining_credit || 0).toLocaleString()})`,
-          ],
-        ],
-      });
-      return;
-    }
+    const partyLabel = v.supplier_name
+      ? "المورد"
+      : v.customer_name
+        ? "العميل"
+        : v.employee_name
+          ? "الموظف"
+          : v.type === "receipt"
+            ? "استلمنا من"
+            : "يصرف إلى";
 
-    printProfessionalReport({
+    const partyName = v.supplier_name
+      ? `${v.supplier_name}${v.supplier_account_code ? ` (#${v.supplier_account_code})` : ""}`
+      : v.customer_name
+        ? `${v.customer_name}${v.customer_account_code ? ` (#${v.customer_account_code})` : ""}`
+        : v.employee_name || v.beneficiary || "—";
+
+    printHalfA4VoucherDocument({
+      voucherType: v.type,
       title: `${v.type === "receipt" ? `سند قبض — ${deptPreset.entityTitle}` : `سند صرف — ${deptPreset.entityTitle}`} #${docRef}`,
-      subtitle: `التاريخ: ${new Date(v.created_at).toLocaleString("ar-EG")} | القسم: ${deptPreset.label} | الحالة: ${v.reverted ? "معكوس / ملغي" : "معتمد ومرحّل"}`,
-      summaryCards,
-      columns: ["البند / التصنيف", "الحساب المحاسبي", "البيان التفصيلي", "رقم القيد", "المبلغ"],
-      rows: [
-        [
-          v.category,
-          getAccountName(v.account_code),
-          v.description,
-          v.journal_reference || linkedJe?.reference || "—",
-          `${Number(v.amount).toLocaleString()} ${v.currency}`,
-        ],
-      ],
+      entityTitle: deptPreset.entityTitle,
+      departmentLabel: deptPreset.label,
+      documentNo: docRef,
+      dateText: new Date(v.created_at).toLocaleString("ar-EG"),
+      statusLabel: v.reverted ? "معكوس / ملغي" : "معتمد ومرحّل",
+      amount: Number(v.amount || 0),
+      currency: v.currency || "USD",
+      exchangeRate: v.exchange_rate,
+      invoiceTotal: v.invoice_total,
+      remainingCredit: v.remaining_credit,
+      treasuryName: getTreasuryName(v.treasury_id),
+      accountName: getAccountName(v.account_code),
+      journalReference: v.journal_reference || linkedJe?.reference || "—",
+      partyLabel,
+      partyName,
+      category: v.category,
+      description: v.description,
+      purchaseItems: hasPurchaseItems ? v.purchase_items : undefined,
     });
   };
 

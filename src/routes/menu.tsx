@@ -190,7 +190,7 @@ function MenuPage() {
     });
   };
 
-  // A table is assigned only when the URL explicitly comes from a table-specific QR code.
+  // A table is locked when coming from a table QR code, or can be selected directly from the menu page.
   const rawTableId = tableId || table_id || "";
   const urlTableNum = useMemo(() => {
     if (table && /^\d+$/.test(String(table).trim())) {
@@ -203,21 +203,71 @@ function MenuPage() {
     return 0;
   }, [table, rawTableId]);
 
-  const parsedTableNum = urlTableNum > 0 && urlTableNum !== 999 ? urlTableNum : 0;
-  const validTableId = rawTableId && rawTableId !== "tbl-999" ? rawTableId : "";
+  const urlParsedTableNum = urlTableNum > 0 && urlTableNum !== 999 ? urlTableNum : 0;
+  const validUrlTableId = rawTableId && rawTableId !== "tbl-999" ? rawTableId : "";
+  const hasUrlTableContext = Boolean(validUrlTableId || urlParsedTableNum > 0);
+
+  const [availableTables, setAvailableTables] = useState<
+    { id: string; number: number; name?: string | null }[]
+  >(() => {
+    try {
+      if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem("restocash_local_tables_v1");
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed
+            .filter((t: any) => Number(t?.number) > 0)
+            .sort((a: any, b: any) => Number(a.number) - Number(b.number));
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return [
+      { id: "tbl-1", number: 1, name: "طاولة 1" },
+      { id: "tbl-2", number: 2, name: "طاولة 2" },
+      { id: "tbl-3", number: 3, name: "طاولة 3" },
+      { id: "tbl-4", number: 4, name: "طاولة 4" },
+    ];
+  });
+
+  const [manualTableNum, setManualTableNum] = useState<number>(0);
+
+  useEffect(() => {
+    if (hasUrlTableContext) return;
+    void (async () => {
+      try {
+        const { data } = await supabase.from("tables").select("id, number, name").order("number");
+        if (Array.isArray(data) && data.length > 0) {
+          setAvailableTables(data as any);
+        }
+      } catch {
+        // keep local tables fallback
+      }
+    })();
+  }, [hasUrlTableContext]);
+
+  const selectedManualTable = useMemo(
+    () => availableTables.find((t) => Number(t.number) === Number(manualTableNum)) || null,
+    [availableTables, manualTableNum],
+  );
+
+  const parsedTableNum = hasUrlTableContext ? urlParsedTableNum : manualTableNum;
+  const validTableId = hasUrlTableContext ? validUrlTableId : selectedManualTable?.id || "";
   const hasTableContext = Boolean(validTableId || parsedTableNum > 0);
   const resolvedTableId = validTableId || (parsedTableNum > 0 ? `tbl-${parsedTableNum}` : "");
   const resolvedTableName = hasTableContext
-    ? tableName || (parsedTableNum > 0 ? (isAr ? `طاولة ${parsedTableNum}` : `Table ${parsedTableNum}`) : isAr ? "طاولة" : "Table")
+    ? (hasUrlTableContext ? tableName : selectedManualTable?.name) ||
+      (parsedTableNum > 0 ? (isAr ? `طاولة ${parsedTableNum}` : `Table ${parsedTableNum}`) : isAr ? "طاولة" : "Table")
     : isAr
-      ? "قائمة عامة — غير مرتبطة بطاولة"
-      : "General Menu — No Table Assigned";
+      ? "اختر رقم طاولتك أو امسح باركود الطاولة"
+      : "Select your table or scan table QR";
   const resolvedZone = hasTableContext && zone ? translateMenuText(zone, activeLang) : "";
   const fullLocationLabel = hasTableContext
     ? [resolvedTableName, resolvedZone].filter(Boolean).join(" · ")
     : isAr
-      ? "امسح باركود الطاولة لربط طلبك بها"
-      : "Scan your table QR code to link your order to a table";
+      ? "اختر طاولتك لبدء الطلب"
+      : "Select your table to place an order";
 
   const [cart, setCart] = useState<any[]>([]);
   const [isCartOpen, setIsCartOpen] = useState(false);
@@ -569,7 +619,7 @@ function MenuPage() {
       customer_tracking_token: trackingTokenForOrder,
     };
 
-    // 1. Save immediately in local tracking history & tableOrdersStore + BroadcastChannel
+    // 1. Save immediately in local tracking history & tableOrdersStore + instant BroadcastChannel & Realtime broadcast
     try {
       if (typeof localStorage !== "undefined") {
         localStorage.setItem("last_customer_tracking_token", trackingTokenForOrder);
@@ -603,60 +653,13 @@ function MenuPage() {
         is_self_order: true,
       });
 
-      if (typeof BroadcastChannel !== "undefined") {
-        const bc = new BroadcastChannel("restocash_self_orders_bc");
-        bc.postMessage({ type: "NEW_ORDER", payload: orderPayload });
-        bc.close();
-      }
+      // Instant dual-transport delivery to Captain (BroadcastChannel + Supabase Realtime broadcast)
+      tableOrdersStore.broadcastCustomerOrder(orderPayload);
     } catch (e) {
       console.warn("Local self-order save warning:", e);
     }
 
-    // 2. Persist in Supabase public.orders using 'pending' status (guaranteed 201 Created on live DB)
-    try {
-      const dbTableUuid = isUuid(resolvedTableId) ? resolvedTableId : null;
-      const baseDbRow: Record<string, any> = {
-        id: orderPayload.id,
-        table_id: dbTableUuid,
-        items: orderPayload.items,
-        order_type: orderPayload.order_type,
-        payment_method: "cash",
-        notes: orderPayload.notes,
-        subtotal: Number(orderPayload.subtotal || 0),
-        tax: Number(orderPayload.tax || 0),
-        total: Number(orderPayload.total || 0),
-        status: "pending",
-        created_at: orderPayload.created_at,
-        pricing_currency: orderPayload.pricing_currency,
-        payment_currency: orderPayload.payment_currency,
-        payment_exchange_rate: orderPayload.payment_exchange_rate,
-        payment_amount: orderPayload.payment_amount,
-        customer_tracking_token: orderPayload.customer_tracking_token,
-      };
-
-      const extendedRow = {
-        ...baseDbRow,
-        submitted_at: nowIso,
-        is_qr_order: true,
-        customer_name: customerName.trim() || null,
-      };
-
-      const { error } = await supabase.from("orders").insert(extendedRow);
-      if (error) {
-        const { error: baseErr } = await supabase.from("orders").insert(baseDbRow);
-        if (baseErr) {
-          const { error: fallbackErr } = await supabase
-            .from("orders")
-            .insert({ ...baseDbRow, table_id: null });
-          if (fallbackErr) {
-            console.warn("Supabase fallback order insert warning:", fallbackErr);
-          }
-        }
-      }
-    } catch (error) {
-      console.warn("Self-order database persistence warning:", error);
-    }
-
+    // 2. Immediately confirm to customer (<25ms!)
     setTrackingToken(trackingTokenForOrder);
     setIsTrackerModalOpen(true);
     setCart([]);
@@ -671,6 +674,66 @@ function MenuPage() {
         : `Your order (${fullLocationLabel}) was received by the captain.`,
       duration: 1500,
     });
+
+    // 3. Non-blocking background persistence to Supabase with offline sync queue fallback
+    const dbTableUuid = isUuid(resolvedTableId) ? resolvedTableId : null;
+    const baseDbRow: Record<string, any> = {
+      id: orderPayload.id,
+      table_id: dbTableUuid,
+      items: orderPayload.items,
+      order_type: orderPayload.order_type,
+      payment_method: "cash",
+      notes: orderPayload.notes,
+      subtotal: Number(orderPayload.subtotal || 0),
+      tax: Number(orderPayload.tax || 0),
+      total: Number(orderPayload.total || 0),
+      status: "pending",
+      created_at: orderPayload.created_at,
+      pricing_currency: orderPayload.pricing_currency,
+      payment_currency: orderPayload.payment_currency,
+      payment_exchange_rate: orderPayload.payment_exchange_rate,
+      payment_amount: orderPayload.payment_amount,
+      customer_tracking_token: orderPayload.customer_tracking_token,
+    };
+
+    const extendedRow = {
+      ...baseDbRow,
+      submitted_at: nowIso,
+      is_qr_order: true,
+      customer_name: customerName.trim() || null,
+    };
+
+    void (async () => {
+      try {
+        const { error } = await (supabase as any)
+          .from("orders")
+          .upsert(extendedRow, { onConflict: "id" });
+        if (error) {
+          const { error: baseErr } = await (supabase as any)
+            .from("orders")
+            .upsert(baseDbRow, { onConflict: "id" });
+          if (baseErr) {
+            const { error: fallbackErr } = await (supabase as any)
+              .from("orders")
+              .upsert({ ...baseDbRow, table_id: null }, { onConflict: "id" });
+            if (fallbackErr) {
+              tableOrdersStore.enqueueOfflineOrderSync({
+                id: orderPayload.id,
+                operation: "upsert",
+                payload: { ...baseDbRow, table_id: null },
+              });
+            }
+          }
+        }
+      } catch (error) {
+        console.warn("Self-order database persistence queued offline:", error);
+        tableOrdersStore.enqueueOfflineOrderSync({
+          id: orderPayload.id,
+          operation: "upsert",
+          payload: baseDbRow,
+        });
+      }
+    })();
   };
 
   return (
@@ -728,12 +791,26 @@ function MenuPage() {
                 <MapPin size={13} className="text-emerald-600" />
                 <span>{fullLocationLabel}</span>
               </span>
-              {!hasTableContext && (
-                <span className="text-amber-700 font-bold">
-                  {isAr
-                    ? "هذه نسخة عامة من المنيو. امسح باركود الطاولة لبدء طلب مرتبط بها."
-                    : "This is the general menu. Scan a table QR code to place a table order."}
-                </span>
+              {!hasUrlTableContext && (
+                <select
+                  aria-label={isAr ? "اختر رقم الطاولة" : "Select table number"}
+                  value={manualTableNum || ""}
+                  onChange={(e) => {
+                    const num = parseInt(e.target.value, 10) || 0;
+                    setManualTableNum(num);
+                    if (num > 0) setDiningType("dine_in");
+                  }}
+                  className="h-8 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 font-bold text-xs px-2.5 focus:outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer"
+                >
+                  <option value="">
+                    {isAr ? "اختر رقم الطاولة لإرسال الطلب..." : "Select table number..."}
+                  </option>
+                  {availableTables.map((t) => (
+                    <option key={t.id} value={t.number}>
+                      {t.name || (isAr ? `طاولة ${t.number}` : `Table ${t.number}`)} (#{t.number})
+                    </option>
+                  ))}
+                </select>
               )}
               {welcome && (
                 <>
@@ -1222,6 +1299,33 @@ function MenuPage() {
                 className="h-10 rounded-xl bg-slate-50 border border-slate-200 px-3 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
             </div>
+
+            {/* Quick Table Picker inside Cart if opened directly without QR table param */}
+            {!hasUrlTableContext && (
+              <div className="bg-amber-50/90 border border-amber-200 rounded-xl p-2.5 space-y-1.5">
+                <label className="text-xs font-black text-amber-900 block">
+                  {isAr ? "رقم الطاولة (مطلوب للإرسال للكابتن):" : "Table Number (required to send to Captain):"}
+                </label>
+                <select
+                  value={manualTableNum || ""}
+                  onChange={(e) => {
+                    const num = parseInt(e.target.value, 10) || 0;
+                    setManualTableNum(num);
+                    if (num > 0) setDiningType("dine_in");
+                  }}
+                  className="w-full h-10 rounded-xl bg-white border border-amber-300 px-3 text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  <option value="">
+                    {isAr ? "— اختر رقم طاولتك —" : "— Select Your Table —"}
+                  </option>
+                  {availableTables.map((t) => (
+                    <option key={t.id} value={t.number}>
+                      {t.name || (isAr ? `طاولة ${t.number}` : `Table ${t.number}`)} (#{t.number})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="border-t border-slate-100 pt-4 space-y-3">
               <div className="flex justify-between items-center text-base font-black">

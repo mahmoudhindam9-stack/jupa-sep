@@ -37,6 +37,7 @@ import {
 } from "@/shared/utils/phoneCountryCode";
 import { openWhatsAppConversation } from "@/shared/utils/mallWhatsApp";
 import { sendPrivateSalarySlipMessages } from "@/components/Chatbot";
+import { validateRequiredEmployeeEnglishName } from "@/shared/services/chatEmployeeName";
 import {
   Users,
   UserPlus,
@@ -544,6 +545,7 @@ function HRPage() {
   const [empForm, setEmpForm] = useState({
     employee_code: erpStore.getNextEmployeeCode(),
     name: "",
+    name_en: "",
     job_title: "",
     department: "المطبخ",
     phone: "",
@@ -606,6 +608,7 @@ function HRPage() {
     setEmpForm({
       employee_code: erpStore.getNextEmployeeCode(),
       name: "",
+      name_en: "",
       job_title: "",
       department: "المطبخ",
       phone: "",
@@ -679,6 +682,7 @@ function HRPage() {
       const matchSearch =
         !q ||
         (emp.name || "").toLowerCase().includes(q) ||
+        (emp.name_en || "").toLowerCase().includes(q) ||
         (emp.job_title || "").toLowerCase().includes(q) ||
         (emp.phone || "").includes(q) ||
         String(emp.employee_code || "")
@@ -732,13 +736,16 @@ function HRPage() {
     empName: string,
     empPhone: string,
     empEmail: string,
+    empNameEn: string = "",
   ): Promise<string | null> => {
     const existingUsers = erpStore.getState().users || [];
+    const trimmedEmpName = empName.trim();
+    const trimmedEmpNameEn = empNameEn.trim();
 
     if (empUserLinkMode === "create_new") {
       const rawUsername = buildFallbackEmployeeUsername(
         empNewUserForm.username,
-        empName,
+        trimmedEmpNameEn || trimmedEmpName,
         savedEmpCode,
         existingUsers,
       );
@@ -750,7 +757,7 @@ function HRPage() {
         empNewUserForm.confirmPassword?.trim() || effectivePassword;
 
       const validatedForm = validateManagedUserForm({
-        fullName: empName,
+        fullName: trimmedEmpName,
         username: rawUsername,
         email: effectiveEmail,
         phone: empPhone,
@@ -770,6 +777,7 @@ function HRPage() {
         id: `u-${Date.now()}`,
         employee_code: savedEmpCode,
         full_name: validatedForm.fullName,
+        ...(trimmedEmpNameEn ? { full_name_en: trimmedEmpNameEn } : {}),
         username: validatedForm.username,
         email: validatedForm.email || `${validatedForm.username}@restocash.com`,
         phone: validatedForm.phone,
@@ -836,7 +844,8 @@ function HRPage() {
       const updatedUser: SystemUser = {
         ...targetUser,
         employee_code: savedEmpCode,
-        full_name: empName,
+        full_name: trimmedEmpName,
+        ...(trimmedEmpNameEn ? { full_name_en: trimmedEmpNameEn } : {}),
         phone: empPhone || targetUser.phone,
         email: (empEmail || targetUser.email || `${targetUser.username}@restocash.com`)
           .trim()
@@ -881,7 +890,18 @@ function HRPage() {
     if (!empForm.name.trim() || !empForm.job_title.trim() || !empForm.phone.trim()) {
       toast({
         title: "خطأ في الإدخال",
-        description: "يرجى ملء جميع الحقول الإلزامية (الاسم، المسمى الوظيفي، رقم الهاتف).",
+        description: "يرجى ملء جميع الحقول الإلزامية (الاسم، الاسم بالإنجليزي، المسمى الوظيفي، رقم الهاتف).",
+        variant: "destructive",
+      });
+      return;
+    }
+    const englishNameValidation = validateRequiredEmployeeEnglishName(empForm.name_en);
+    if (!englishNameValidation.valid) {
+      toast({
+        title: "الاسم بالإنجليزي إجباري",
+        description:
+          englishNameValidation.errorAr ||
+          "يرجى إدخال اسم الموظف بالإنجليزي (حقل إجباري).",
         variant: "destructive",
       });
       return;
@@ -892,7 +912,7 @@ function HRPage() {
         empUserLinkMode === "create_new"
           ? buildFallbackEmployeeUsername(
               empNewUserForm.username,
-              empForm.name,
+              englishNameValidation.normalized || empForm.name,
               empForm.employee_code,
               existingUsers,
             )
@@ -913,7 +933,7 @@ function HRPage() {
       if (empUserLinkMode === "create_new") {
         const effectivePassword = empNewUserForm.password?.trim() || DEFAULT_NEW_USER_PASSWORD;
         validateManagedUserForm({
-          fullName: empForm.name,
+          fullName: empForm.name.trim(),
           username: fallbackUsername,
           email: resolvedEmail || `${fallbackUsername}@restocash.com`,
           phone: empForm.phone,
@@ -931,6 +951,8 @@ function HRPage() {
 
       const createdEmp = erpStore.addEmployee({
         ...empForm,
+        name: empForm.name.trim(),
+        name_en: englishNameValidation.normalized,
         email: resolvedEmail,
         salary: Number(empForm.salary) || 0,
       });
@@ -940,13 +962,14 @@ function HRPage() {
         createdEmp.name,
         createdEmp.phone,
         resolvedEmail,
+        englishNameValidation.normalized,
       );
 
       setErpState({ ...erpStore.getState() });
       void syncNowWithCloud();
       toast({
         title: "تم حفظ الموظف بنجاح ✓",
-        description: `تم تسجيل الموظف (${createdEmp.name}) برقم وظيفي (#${createdEmp.employee_code})${
+        description: `تم تسجيل الموظف (${createdEmp.name} / ${englishNameValidation.normalized}) برقم وظيفي (#${createdEmp.employee_code})${
           userSummary ? ` ${userSummary}.` : "."
         }`,
       });
@@ -972,13 +995,25 @@ function HRPage() {
       });
       return;
     }
+    const rawNameEn = String(empForm.name_en || "").trim();
+    if (rawNameEn) {
+      const englishCheck = validateRequiredEmployeeEnglishName(rawNameEn);
+      if (!englishCheck.valid) {
+        toast({
+          title: "تنسيق الاسم بالإنجليزي غير صحيح",
+          description: englishCheck.errorAr,
+          variant: "destructive",
+        });
+        return;
+      }
+    }
     try {
       const existingUsers = erpStore.getState().users || [];
       const fallbackUsername =
         empUserLinkMode === "create_new"
           ? buildFallbackEmployeeUsername(
               empNewUserForm.username,
-              empForm.name,
+              rawNameEn || empForm.name,
               empForm.employee_code,
               existingUsers,
             )
@@ -998,7 +1033,7 @@ function HRPage() {
       if (empUserLinkMode === "create_new") {
         const effectivePassword = empNewUserForm.password?.trim() || DEFAULT_NEW_USER_PASSWORD;
         validateManagedUserForm({
-          fullName: empForm.name,
+          fullName: empForm.name.trim(),
           username: fallbackUsername,
           email: resolvedEmail || `${fallbackUsername}@restocash.com`,
           phone: empForm.phone,
@@ -1016,15 +1051,18 @@ function HRPage() {
 
       erpStore.updateEmployee(selectedEmp.id, {
         ...empForm,
+        name: empForm.name.trim(),
+        name_en: rawNameEn,
         email: resolvedEmail,
         salary: Number(empForm.salary) || 0,
       });
 
       const userSummary = await syncEmployeeUserAccount(
         empForm.employee_code,
-        empForm.name,
+        empForm.name.trim(),
         empForm.phone,
         resolvedEmail,
+        rawNameEn,
       );
 
       setErpState({ ...erpStore.getState() });
@@ -1082,6 +1120,7 @@ function HRPage() {
     setEmpForm({
       employee_code: emp.employee_code || erpStore.getNextEmployeeCode(),
       name: emp.name || "",
+      name_en: emp.name_en || matchedUser?.full_name_en || "",
       job_title: emp.job_title || "",
       department: emp.department || "المطبخ",
       phone: emp.phone || "",
@@ -2256,6 +2295,11 @@ function HRPage() {
                                   : "موقوف"}
                             </Badge>
                           </div>
+                          {emp.name_en && (
+                            <p dir="ltr" className="text-xs font-semibold text-muted-foreground text-right">
+                              {emp.name_en}
+                            </p>
+                          )}
                           <p className="text-xs font-bold text-primary flex items-center gap-1">
                             <Briefcase size={12} />
                             {emp.job_title} • {emp.department}
@@ -3102,14 +3146,32 @@ function HRPage() {
                 />
               </div>
               <div className="space-y-1.5 col-span-2">
-                <Label className="font-bold text-xs">الاسم بالكامل *</Label>
+                <Label className="font-bold text-xs">الاسم بالكامل (بالعربي) *</Label>
                 <Input
                   value={empForm.name}
                   onChange={(e) => setEmpForm((prev) => ({ ...prev, name: e.target.value }))}
-                  placeholder="أدخل الاسم الرباعي للموظف"
+                  placeholder="أدخل الاسم الرباعي للموظف بالعربي"
                   className="rounded-xl"
+                  required
                 />
               </div>
+            </div>
+
+            <div className="space-y-1.5 text-right">
+              <Label className="font-bold text-xs text-primary">
+                الاسم بالإنجليزي (English Name) *
+              </Label>
+              <Input
+                dir="ltr"
+                value={empForm.name_en}
+                onChange={(e) => setEmpForm((prev) => ({ ...prev, name_en: e.target.value }))}
+                placeholder="e.g. Ahmed Mohamed Ali"
+                className="rounded-xl text-left"
+                required
+              />
+              <p className="text-[11px] text-muted-foreground">
+                حقل إجباري — يظهر هذا الاسم في الدردشة الداخلية عند اختيار اللغة الإنجليزية للشات.
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-right">
@@ -3350,6 +3412,7 @@ function HRPage() {
                           ...prev,
                           employee_code: targetUser.employee_code || prev.employee_code,
                           name: prev.name || targetUser.full_name || "",
+                          name_en: prev.name_en || targetUser.full_name_en || "",
                           phone: prev.phone || targetUser.phone || "",
                           email: prev.email || targetUser.email || "",
                         }));
@@ -3415,14 +3478,31 @@ function HRPage() {
                 />
               </div>
               <div className="space-y-1.5 col-span-2">
-                <Label className="font-bold text-xs">الاسم بالكامل *</Label>
+                <Label className="font-bold text-xs">الاسم بالكامل (بالعربي) *</Label>
                 <Input
                   value={empForm.name}
                   onChange={(e) => setEmpForm((prev) => ({ ...prev, name: e.target.value }))}
-                  placeholder="أدخل الاسم الرباعي للموظف"
+                  placeholder="أدخل الاسم الرباعي للموظف بالعربي"
                   className="rounded-xl"
+                  required
                 />
               </div>
+            </div>
+
+            <div className="space-y-1.5 text-right">
+              <Label className="font-bold text-xs text-primary">
+                الاسم بالإنجليزي (English Name)
+              </Label>
+              <Input
+                dir="ltr"
+                value={empForm.name_en}
+                onChange={(e) => setEmpForm((prev) => ({ ...prev, name_en: e.target.value }))}
+                placeholder="e.g. Ahmed Mohamed Ali"
+                className="rounded-xl text-left"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                يظهر هذا الاسم في الدردشة الداخلية عند استخدام اللغة الإنجليزية، والاسم العربي عند استخدام العربية.
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-right">

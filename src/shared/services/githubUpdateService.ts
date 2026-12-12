@@ -23,6 +23,7 @@ export interface GitHubUpdateInfo {
   releaseUrl?: string;
   publishedAt?: string;
   checkedAt: string;
+  latestCommitSha?: string;
   error?: string;
   source?: "release" | "raw_package" | "commit" | "cache";
 }
@@ -36,6 +37,7 @@ export interface UpdateSettings {
 
 const SETTINGS_KEY = "restocash_github_update_settings";
 const LATEST_CACHE_KEY = "restocash_github_latest_info";
+const LAST_SEEN_COMMIT_SHA_KEY = "restocash_last_seen_commit_sha_v1";
 
 class GitHubUpdateService {
   private listeners: Set<(info: GitHubUpdateInfo) => void> = new Set();
@@ -304,23 +306,31 @@ class GitHubUpdateService {
         }
       }
 
-      // 4. Check latest commit to confirm connectivity and repo status
-      if (!releaseSuccess) {
-        try {
-          const commitRes = await fetch(`https://api.github.com/repos/${repo}/commits?per_page=1`, {
-            headers: { Accept: "application/vnd.github.v3+json" },
-          });
-          if (commitRes.ok) {
-            const commits = await commitRes.json();
-            if (Array.isArray(commits) && commits.length > 0) {
-              const latestCommit = commits[0];
-              const commitMsg = latestCommit?.commit?.message || "مزامنة المستودع";
-              const commitAuthor = latestCommit?.commit?.author?.name || "mahmoudhindam9-stack";
-              const commitDate = latestCommit?.commit?.author?.date;
+      // 4. Always fetch latest commit SHA on main/default branch so zero-touch sync detects new GitHub pushes
+      // even when package.json version stays identical
+      try {
+        const commitRes = await fetch(`https://api.github.com/repos/${repo}/commits?per_page=1`, {
+          headers: { Accept: "application/vnd.github.v3+json" },
+        });
+        if (commitRes.ok) {
+          const commits = await commitRes.json();
+          if (Array.isArray(commits) && commits.length > 0) {
+            const latestCommit = commits[0];
+            const commitSha = String(latestCommit?.sha || "").trim();
+            const commitMsg = latestCommit?.commit?.message || "مزامنة المستودع";
+            const commitAuthor = latestCommit?.commit?.author?.name || "mahmoudhindam9-stack";
+            const commitDate = latestCommit?.commit?.author?.date;
+
+            if (commitSha) {
+              resultInfo.latestCommitSha = commitSha;
+            }
+
+            if (!releaseSuccess) {
               resultInfo = {
                 currentVersion: CURRENT_VERSION,
                 latestVersion: CURRENT_VERSION,
                 hasUpdate: false,
+                latestCommitSha: commitSha || undefined,
                 releaseName: `المستودع متصل (${repo})`,
                 releaseNotes: `تم التحقق من الاتصال بنجاح. آخر تعديل: "${commitMsg}" بواسطة ${commitAuthor}.`,
                 releaseUrl: `https://github.com/${repo}`,
@@ -331,9 +341,9 @@ class GitHubUpdateService {
               releaseSuccess = true;
             }
           }
-        } catch (cErr) {
-          console.warn("Commits check failed:", cErr);
         }
+      } catch (cErr) {
+        console.warn("Commits check failed:", cErr);
       }
 
       if (!releaseSuccess) {
@@ -451,11 +461,27 @@ class GitHubUpdateService {
       const settings = this.getSettings();
       if (!settings.autoCheck) return;
       try {
-        const info = await this.checkForUpdates(false);
+        const info = await this.checkForUpdates(true);
         if (info.hasUpdate && settings.autoInstall) {
           const lastAppliedVersion = localStorage.getItem("restocash_auto_applied_version");
           if (lastAppliedVersion !== info.latestVersion) {
             localStorage.setItem("restocash_auto_applied_version", info.latestVersion);
+            if (info.latestCommitSha) {
+              localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
+            }
+            isReloadingForUpdate = true;
+            await this.performUpdate();
+            return;
+          }
+        }
+
+        // Also detect new GitHub commits on Vercel/online deployments without requiring version bump
+        if (info.latestCommitSha && settings.autoInstall) {
+          const prevSha = localStorage.getItem(LAST_SEEN_COMMIT_SHA_KEY);
+          if (!prevSha) {
+            localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
+          } else if (prevSha !== info.latestCommitSha) {
+            localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
             isReloadingForUpdate = true;
             await this.performUpdate();
           }
@@ -466,8 +492,9 @@ class GitHubUpdateService {
     };
 
     void checkLocalDesktopBuild();
+    const initialRemoteTimer = window.setTimeout(() => void checkRemoteGitHubUpdate(), 8000);
     const localTimer = window.setInterval(checkLocalDesktopBuild, 25000);
-    const remoteTimer = window.setInterval(checkRemoteGitHubUpdate, 120000);
+    const remoteTimer = window.setInterval(checkRemoteGitHubUpdate, 90000);
     const onOnline = () => {
       void checkLocalDesktopBuild();
       void checkRemoteGitHubUpdate();
@@ -475,6 +502,7 @@ class GitHubUpdateService {
     window.addEventListener("online", onOnline);
 
     return () => {
+      window.clearTimeout(initialRemoteTimer);
       window.clearInterval(localTimer);
       window.clearInterval(remoteTimer);
       window.removeEventListener("online", onOnline);

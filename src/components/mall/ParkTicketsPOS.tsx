@@ -75,7 +75,11 @@ import {
   TreasuryAccount,
 } from "@/shared/services/erpStore";
 import { getReceiptDesignSettings, ReceiptDesignSettings } from "@/shared/services/receiptSettings";
-import { getCurrentUserIdentitySync, canCurrentUserCloseShift } from "@/shared/services/userAuthorization";
+import {
+  getCurrentUserIdentitySync,
+  canCurrentUserCloseShift,
+  canCurrentUserEditExchangeRate,
+} from "@/shared/services/userAuthorization";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
 import { printerService } from "@/shared/services/printerService";
 import { RestocashLogo } from "@/components/RestocashLogo";
@@ -141,6 +145,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
   const currentIdentity = getCurrentUserIdentitySync();
   const isCashier = currentIdentity.isCashier;
   const canCloseShifts = canCurrentUserCloseShift();
+  const canEditExchangeRate = canCurrentUserEditExchangeRate();
   const { currency: globalPosCurrency, changeCurrency: setGlobalPosCurrency, exchangeRates } =
     useSettings();
   const state = erpStore.getState();
@@ -173,10 +178,15 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
     setGlobalPosCurrency(nextCurr);
   };
 
+  const shiftSspRate = useMemo(() => {
+    return erpStore.getActiveParkShiftSspRate(activeShift);
+  }, [activeShift, state.parkActiveShift, state.parkShifts, exchangeRates]);
+
   const baseSspRate = useMemo(() => {
     if (currency === "USD") return 1;
+    if (currency === "SSP") return shiftSspRate;
     return Number(erpStore.getExchangeRate(currency) || exchangeRates[currency] || 1);
-  }, [currency, exchangeRates]);
+  }, [currency, shiftSspRate, exchangeRates]);
 
   const [customSspRate, setCustomSspRate] = useState<number>(baseSspRate);
 
@@ -217,7 +227,11 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
   }, [cartItems]);
 
   const effectiveRate =
-    currency === "USD" ? 1 : Number(customSspRate) > 0 ? Number(customSspRate) : baseSspRate;
+    currency === "USD"
+      ? 1
+      : canEditExchangeRate && Number(customSspRate) > 0
+        ? Number(customSspRate)
+        : baseSspRate;
   const totalPayableInCurrency = useMemo(() => {
     if (currency !== "USD") {
       return Math.round(subtotalUsd * effectiveRate);
@@ -431,7 +445,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
       const res = erpStore.processParkTicketSale({
         items: cartItems,
         currency,
-        exchange_rate: customSspRate,
+        exchange_rate: canEditExchangeRate ? effectiveRate : baseSspRate,
         payment_method: paymentMethod,
         reference_number: referenceNumber,
         customer_id: selectedCustomerId,
@@ -648,13 +662,30 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
           </div>
 
           {currency !== "USD" && (
-            <div className="flex items-center gap-1.5 bg-slate-800/90 px-2.5 py-1 rounded-xl border border-slate-700 text-xs">
+            <div
+              className="flex items-center gap-1.5 bg-slate-800/90 px-2.5 py-1 rounded-xl border border-slate-700 text-xs"
+              title={
+                canEditExchangeRate
+                  ? "صلاحية المدير: تعديل المعامل للطلب"
+                  : "معامل الوردية — تعديل المعامل من صلاحيات المدير فقط"
+              }
+            >
+              {!canEditExchangeRate && <Lock size={12} className="text-amber-400 shrink-0" />}
               <span className="text-slate-300 font-bold">$1 =</span>
               <input
                 type="number"
-                value={customSspRate}
-                onChange={(e) => setCustomSspRate(Number(e.target.value) || 0)}
-                className="w-16 bg-slate-950 text-white font-bold text-center rounded-lg border border-slate-700 px-1 py-0.5 text-xs outline-none focus:border-primary"
+                value={effectiveRate}
+                readOnly={!canEditExchangeRate}
+                disabled={!canEditExchangeRate}
+                onChange={(e) => {
+                  if (!canEditExchangeRate) return;
+                  setCustomSspRate(Number(e.target.value) || 0);
+                }}
+                className={`w-16 font-bold text-center rounded-lg border px-1 py-0.5 text-xs outline-none ${
+                  canEditExchangeRate
+                    ? "bg-slate-950 text-white border-slate-700 focus:border-primary"
+                    : "bg-slate-900/70 text-amber-300 border-slate-700/70 cursor-not-allowed"
+                }`}
               />
               <span className="text-slate-300 font-bold">{currency}</span>
             </div>
@@ -1088,34 +1119,67 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
             <div className="space-y-3">
               {/* CURRENCY & EXCHANGE RATE (المعامل) */}
               <div className="p-3 rounded-2xl bg-teal-500/5 border border-teal-500/20 space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-black text-foreground flex items-center gap-1.5">
                     <DollarSign size={14} className="text-teal-600" />
-                    عملة الطلب:
+                    عملة الدفع للطلب:
                   </span>
-                  <span className="px-2.5 py-0.5 rounded-xl bg-teal-600/15 text-teal-700 dark:text-teal-300 font-black text-xs border border-teal-500/30">
-                    {currency === "USD"
-                      ? "دولار أمريكي (USD $)"
-                      : currency === "SSP"
-                        ? "جنيه ج.س (SSP)"
-                        : "جنيه مصري (EGP)"}
-                  </span>
+                  <div
+                    className="inline-flex items-center gap-1 rounded-xl bg-background p-0.5 border border-border"
+                    data-testid="park-checkout-currency-switcher"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setCurrency("USD")}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
+                        currency === "USD"
+                          ? "bg-teal-600 text-white shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      دولار (USD $)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCurrency("SSP")}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
+                        currency === "SSP"
+                          ? "bg-teal-600 text-white shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      سوداني (SSP)
+                    </button>
+                  </div>
                 </div>
 
                 {currency !== "USD" && (
                   <div className="space-y-1.5 pt-1.5 border-t border-teal-500/10">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-foreground">
-                        المعامل ($1 = {baseSspRate} {currency}):
+                      <span className="text-[11px] font-bold text-foreground flex items-center gap-1">
+                        {!canEditExchangeRate && <Lock size={11} className="text-amber-600" />}
+                        <span>
+                          معامل الوردية ($1 = {baseSspRate} {currency}):
+                        </span>
                       </span>
                       <div className="flex items-center gap-1 w-[130px]">
                         <Input
+                          data-testid="park-checkout-exchange-rate-input"
                           type="number"
                           step="any"
                           min="0.0001"
-                          value={customSspRate}
-                          onChange={(e) => setCustomSspRate(parseFloat(e.target.value) || 0)}
-                          className="h-8 rounded-xl font-bold text-xs text-center"
+                          value={effectiveRate}
+                          readOnly={!canEditExchangeRate}
+                          disabled={!canEditExchangeRate}
+                          onChange={(e) => {
+                            if (!canEditExchangeRate) return;
+                            setCustomSspRate(parseFloat(e.target.value) || 0);
+                          }}
+                          className={`h-8 rounded-xl font-bold text-xs text-center ${
+                            !canEditExchangeRate
+                              ? "bg-muted text-muted-foreground cursor-not-allowed"
+                              : ""
+                          }`}
                         />
                         <span className="text-[11px] font-bold text-muted-foreground">
                           {currency}
@@ -1123,11 +1187,24 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
                       </div>
                     </div>
 
+                    {!canEditExchangeRate ? (
+                      <div className="text-[10px] font-bold text-muted-foreground flex items-center gap-1">
+                        <Lock size={10} className="text-amber-600 shrink-0" />
+                        <span>
+                          تم تثبيت المعامل من بداية الوردية — تعديل المعامل من صلاحيات المدير فقط
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-[10px] font-bold text-teal-700 dark:text-teal-400">
+                        صلاحية المدير: يمكنك تعديل المعامل لهذا الطلب فقط
+                      </div>
+                    )}
+
                     {isRateWarning && (
                       <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 text-[11px] font-bold flex items-start gap-1.5">
                         <AlertCircle size={13} className="shrink-0 mt-0.5" />
                         <span>
-                          تنبيه: المعامل الجديد ({effectiveRate}) يتخطى 10% من المعامل الرئيسي (
+                          تنبيه: المعامل الجديد ({effectiveRate}) يتخطى 10% من معامل الوردية (
                           {baseSspRate})
                         </span>
                       </div>

@@ -157,6 +157,7 @@ function RestaurantHubPage() {
   const [editShiftNumber, setEditShiftNumber] = useState("");
   const [editCashierName, setEditCashierName] = useState("");
   const [editOpeningBalance, setEditOpeningBalance] = useState("");
+  const [editExchangeRate, setEditExchangeRate] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [deletingShift, setDeletingShift] = useState<RestaurantShift | null>(null);
 
@@ -315,14 +316,21 @@ function RestaurantHubPage() {
       toast.error("يرجى إدخال اسم الوردية واسم الكاشير");
       return;
     }
+    const parsedEditRate = Number(editExchangeRate);
+    if (!editExchangeRate.trim() || !Number.isFinite(parsedEditRate) || parsedEditRate <= 0) {
+      toast.error("يرجى إدخال معامل صرف صحيح أكبر من صفر");
+      return;
+    }
     try {
       erpStore.updateRestaurantShift(editingShift.id, {
         shift_number: editShiftNumber.trim(),
         cashier_name: editCashierName.trim(),
         opening_balance: Number(editOpeningBalance) || 0,
+        exchange_rate: parsedEditRate,
+        ssp_exchange_rate: parsedEditRate,
         notes: editNotes.trim(),
       });
-      toast.success("تم تحديث بيانات وردية المطعم");
+      toast.success("تم تحديث بيانات وردية المطعم ومعامل الصرف");
       setEditingShift(null);
     } catch (err: any) {
       toast.error(err.message || "حدث خطأ أثناء تعديل الوردية");
@@ -619,6 +627,10 @@ function RestaurantHubPage() {
                           {new Date(shift.start_at || Date.now()).toLocaleTimeString("ar-EG")}
                         </span>
                         <span>•</span>
+                        <span className="flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400">
+                          $1 = {erpStore.getActiveRestaurantShiftSspRate(shift).toLocaleString()} SSP
+                        </span>
+                        <span>•</span>
                         <span className="flex items-center gap-1 text-teal-600 dark:text-teal-400 font-black">
                           <ShoppingBag size={14} />
                           {shift.orders_count || 0} طلب
@@ -651,6 +663,9 @@ function RestaurantHubPage() {
                               setEditShiftNumber(shift.shift_number);
                               setEditCashierName(shift.cashier_name);
                               setEditOpeningBalance(String(shift.opening_balance || 0));
+                              setEditExchangeRate(
+                                String(erpStore.getActiveRestaurantShiftSspRate(shift)),
+                              );
                               setEditNotes(shift.notes || shift.opening_notes || "");
                             }}
                             className="rounded-full text-xs font-bold px-3 py-1 flex items-center gap-1 cursor-pointer h-8"
@@ -888,6 +903,20 @@ function RestaurantHubPage() {
                   value={editOpeningBalance}
                   onChange={(e) => setEditOpeningBalance(e.target.value)}
                   className="rounded-xl h-9 font-mono font-bold"
+                />
+              </div>
+
+              <div>
+                <Label className="font-bold mb-1 block">
+                  معامل الصرف للوردية (1$ = ? SSP) — صلاحية المدير
+                </Label>
+                <Input
+                  type="number"
+                  min="0.01"
+                  step="any"
+                  value={editExchangeRate}
+                  onChange={(e) => setEditExchangeRate(e.target.value)}
+                  className="rounded-xl h-9 font-mono font-black border-amber-500/50"
                 />
               </div>
 

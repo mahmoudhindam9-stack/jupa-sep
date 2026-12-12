@@ -1,4 +1,5 @@
 import { useSettings, Currency } from "@/hooks/use-settings";
+import { canCurrentUserEditExchangeRate } from "@/shared/services/userAuthorization";
 import { Coins, Check, RefreshCw, AlertTriangle, RotateCcw } from "lucide-react";
 import React, { useState, useRef, useEffect } from "react";
 import { toast } from "sonner";
@@ -39,7 +40,13 @@ export function CurrencySwitcher({
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
+  const canEditExchangeRate = canCurrentUserEditExchangeRate();
+
   const openRateEditorFor = (targetCurr: "EGP" | "SSP") => {
+    if (!canEditExchangeRate) {
+      toast.info("تعديل معامل الصرف من صلاحيات المدير فقط");
+      return;
+    }
     setRateTargetCurrency(targetCurr);
     setRateDraft(String(exchangeRates[targetCurr] ?? ""));
     setIsEditingRate(true);
@@ -47,6 +54,7 @@ export function CurrencySwitcher({
 
   const handleCurrencyButtonClick = (clickedCurrency: Currency) => {
     changeCurrency(clickedCurrency);
+    if (!canEditExchangeRate) return;
     const targetRateCurr: "EGP" | "SSP" =
       clickedCurrency === "SSP"
         ? "SSP"

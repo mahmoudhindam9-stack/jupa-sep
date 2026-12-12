@@ -17,6 +17,8 @@ import {
 } from "@/features/auth/services/userDirectorySync";
 import { notifyPermissionsUpdated } from "./userAuthorization";
 import { mergePermissionTiers } from "./permissionTiers";
+import { tableOrdersStore } from "./tableOrdersStore";
+import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
 
 const SYNC_EVENT = "restocash-data-sync";
 const SYNC_STORAGE_KEY = "restocash_sync_pulse";
@@ -138,21 +140,81 @@ function mergeById<T extends { id?: string }>(
   return Array.from(map.values());
 }
 
+function isPendingOrderStatusForSync(status?: string | null): boolean {
+  const normalized = String(status || "").toLowerCase().trim();
+  return (
+    !normalized ||
+    normalized === "pending" ||
+    normalized === "preparing" ||
+    normalized === "in_kitchen" ||
+    normalized === "ready" ||
+    normalized === "draft" ||
+    normalized === "sent_to_cashier" ||
+    normalized === "in_checkout"
+  );
+}
+
+function filterClearedLocalOrders(
+  orders: any[],
+  clearedBeforeTs: number,
+  cancelledIds: Set<string>,
+): any[] {
+  return orders.filter((order: any) => {
+    if (!order || !order.id) return false;
+    const id = String(order.id);
+    const pending = isPendingOrderStatusForSync(order.status);
+    if (pending && cancelledIds.has(id)) return false;
+    if (pending && clearedBeforeTs > 0) {
+      const ts = new Date(order.created_at || order.updated_at || 0).getTime();
+      if (!isNaN(ts) && ts > 0 && ts <= clearedBeforeTs) return false;
+    }
+    return true;
+  });
+}
+
 export function buildCompactErpPayload() {
   const state = erpStore.getState() as any;
+  const ordersClearedBeforeTs = tableOrdersStore.getClearedBeforeTs();
+  const cancelledOrderIds = Array.from(tableOrdersStore.getCancelledIds());
+  const paidCashierIds = Array.from(tableOrdersStore.getPaidCashierIds());
+  const cancelledSet = new Set<string>(cancelledOrderIds);
+
   let localOrders: any[] = [];
+  let localTables: any[] = [];
   if (typeof window !== "undefined") {
     try {
-      localOrders = JSON.parse(window.localStorage.getItem("pos_local_orders") || "[]");
+      const parsedOrders = JSON.parse(window.localStorage.getItem("pos_local_orders") || "[]");
+      localOrders = Array.isArray(parsedOrders)
+        ? filterClearedLocalOrders(parsedOrders, ordersClearedBeforeTs, cancelledSet)
+        : [];
     } catch {
       localOrders = [];
     }
+    try {
+      const parsedTables = JSON.parse(
+        window.localStorage.getItem("restocash_local_tables_v1") || "[]",
+      );
+      localTables = Array.isArray(parsedTables) ? parsedTables : [];
+    } catch {
+      localTables = [];
+    }
   }
+
+  const warehouseSnapshot = localWarehouseStore.getSyncSnapshot();
 
   return {
     _updatedAt: state._updatedAt || Date.now(),
     production_golive_reset_2026_12_06: Boolean(state.production_golive_reset_2026_12_06),
     productionResetEpoch: Number(state.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH),
+    ordersClearedBeforeTs,
+    cancelledOrderIds,
+    paidCashierIds,
+    localTables,
+    warehouses: warehouseSnapshot.warehouses,
+    warehouseInventory: warehouseSnapshot.warehouseInventory,
+    warehouseInventoryItems: warehouseSnapshot.warehouseInventoryItems,
+    warehouseTransfers: warehouseSnapshot.warehouseTransfers,
+    warehouseTransactions: warehouseSnapshot.warehouseTransactions,
     employees: state.employees || [],
     deletedEmployeeIds: state.deletedEmployeeIds || LEGACY_DEFAULT_EMPLOYEE_IDS,
     users: state.users || [],
@@ -221,6 +283,15 @@ export function applyIncomingErpPayload(
     }
 
     const isAuthoritativeResetOverride = incomingResetEpoch > localResetEpoch;
+
+    // 0. Apply pending-order clear watermark & cancelled/paid tombstones FIRST so cleared orders NEVER resurrect
+    tableOrdersStore.applyRemoteClearedBeforeTs(
+      incoming.ordersClearedBeforeTs,
+      incoming.cancelledOrderIds,
+      incoming.paidCashierIds,
+    );
+    const effectiveOrdersClearedBeforeTs = tableOrdersStore.getClearedBeforeTs();
+    const effectiveCancelledOrderIds = tableOrdersStore.getCancelledIds();
 
     // 1. Deleted tombstones (Users & Employees & Journal Entries)
     const deletedUsernames = new Set<string>(readDeletedUsernames());
@@ -524,13 +595,17 @@ export function applyIncomingErpPayload(
         ? mergeById(current.restaurantRefundRecords || [], incoming.restaurantRefundRecords)
         : current.restaurantRefundRecords || [];
 
-    // Merge or reset pos_local_orders
+    // Merge or reset pos_local_orders while strictly enforcing ordersClearedBeforeTs & cancelledOrderIds
     if (isAuthoritativeResetOverride) {
       try {
-        window.localStorage.setItem(
-          "pos_local_orders",
-          JSON.stringify(Array.isArray(incoming.localOrders) ? incoming.localOrders : []),
-        );
+        const cleanedIncoming = Array.isArray(incoming.localOrders)
+          ? filterClearedLocalOrders(
+              incoming.localOrders,
+              effectiveOrdersClearedBeforeTs,
+              effectiveCancelledOrderIds,
+            )
+          : [];
+        window.localStorage.setItem("pos_local_orders", JSON.stringify(cleanedIncoming));
         window.localStorage.removeItem("pos_held_orders");
         window.localStorage.removeItem("pending_cashier_order");
         window.localStorage.removeItem("restocash_table_orders_v1");
@@ -543,16 +618,54 @@ export function applyIncomingErpPayload(
         const existingLocalOrders = JSON.parse(
           window.localStorage.getItem("pos_local_orders") || "[]",
         );
-        const mergedOrdersLocal = mergeById(
+        const filteredExisting = filterClearedLocalOrders(
           Array.isArray(existingLocalOrders) ? existingLocalOrders : [],
+          effectiveOrdersClearedBeforeTs,
+          effectiveCancelledOrderIds,
+        );
+        const filteredIncoming = filterClearedLocalOrders(
           incoming.localOrders,
+          effectiveOrdersClearedBeforeTs,
+          effectiveCancelledOrderIds,
+        );
+        const mergedOrdersLocal = mergeById(
+          filteredExisting,
+          filteredIncoming,
           voidedTargetIds,
+          (o: any) => new Date(o?.updated_at || o?.created_at || 0).getTime() || 0,
         );
         window.localStorage.setItem("pos_local_orders", JSON.stringify(mergedOrdersLocal));
       } catch {
         // ignore
       }
     }
+
+    // Merge local tables state respecting status_updated_at timestamps
+    if (Array.isArray(incoming.localTables) && incoming.localTables.length > 0) {
+      try {
+        const existingTables = JSON.parse(
+          window.localStorage.getItem("restocash_local_tables_v1") || "[]",
+        );
+        const mergedTables = mergeById(
+          Array.isArray(existingTables) ? existingTables : [],
+          incoming.localTables,
+          new Set(),
+          (t: any) => Number(t?.status_updated_at || 0),
+        );
+        window.localStorage.setItem("restocash_local_tables_v1", JSON.stringify(mergedTables));
+      } catch {
+        // ignore
+      }
+    }
+
+    // Merge Warehouses & Inventory store live across devices (without echo loop)
+    localWarehouseStore.applyRemoteSnapshot({
+      warehouses: incoming.warehouses,
+      warehouseInventory: incoming.warehouseInventory,
+      warehouseInventoryItems: incoming.warehouseInventoryItems,
+      warehouseTransfers: incoming.warehouseTransfers,
+      warehouseTransactions: incoming.warehouseTransactions,
+    });
 
     const deletedTierIds = Array.from(
       new Set([
@@ -570,6 +683,41 @@ export function applyIncomingErpPayload(
       Array.isArray(incoming.permissionTiers) ? incoming.permissionTiers : undefined,
       deletedTierIds,
     );
+
+    const mergedParkTicketItems = Array.isArray(incoming.parkTicketItems)
+      ? mergeById(current.parkTicketItems || [], incoming.parkTicketItems)
+      : current.parkTicketItems || [];
+
+    const mergedParkCustomers = Array.isArray(incoming.parkCustomers)
+      ? mergeById(current.parkCustomers || [], incoming.parkCustomers)
+      : current.parkCustomers || [];
+
+    const mergedParkGames = Array.isArray(incoming.parkGames)
+      ? mergeById(current.parkGames || [], incoming.parkGames)
+      : current.parkGames || [];
+
+    const mergedMallTerminatedArchive = Array.isArray(incoming.mallTerminatedContractsArchive)
+      ? mergeById(
+          current.mallTerminatedContractsArchive || [],
+          incoming.mallTerminatedContractsArchive,
+        )
+      : current.mallTerminatedContractsArchive || [];
+
+    const mergedPurchaseInvoices = isAuthoritativeResetOverride
+      ? Array.isArray(incoming.purchaseInvoices)
+        ? incoming.purchaseInvoices
+        : []
+      : Array.isArray(incoming.purchaseInvoices)
+        ? mergeById(current.purchaseInvoices || [], incoming.purchaseInvoices)
+        : current.purchaseInvoices || [];
+
+    const mergedInventoryItems = Array.isArray(incoming.inventoryItems)
+      ? mergeById(current.inventoryItems || [], incoming.inventoryItems)
+      : current.inventoryItems || [];
+
+    const mergedMenuRecipes = Array.isArray(incoming.menuRecipes)
+      ? mergeById(current.menuRecipes || [], incoming.menuRecipes)
+      : current.menuRecipes || [];
 
     const nextState = {
       ...current,
@@ -600,10 +748,15 @@ export function applyIncomingErpPayload(
         ? incoming.parkActiveShift || null
         : current.parkActiveShift || null,
       parkTicketTransactions: mergedParkTickets,
+      parkTicketItems: mergedParkTicketItems,
+      parkCustomers: mergedParkCustomers,
+      parkGames: mergedParkGames,
       parkOperationalTreasuries:
         isAuthoritativeResetOverride && Array.isArray(incoming.parkOperationalTreasuries)
           ? incoming.parkOperationalTreasuries
-          : current.parkOperationalTreasuries || [],
+          : Array.isArray(incoming.parkOperationalTreasuries)
+            ? mergeById(current.parkOperationalTreasuries || [], incoming.parkOperationalTreasuries)
+            : current.parkOperationalTreasuries || [],
       vouchers: mergedVouchers,
       employeeCustodies: mergedEmployeeCustodies,
       journalEntries: mergedJournalEntries,
@@ -623,10 +776,14 @@ export function applyIncomingErpPayload(
       mallPayments: mergedMallPayments,
       mallGardenRevenues: mergedMallGardenRevenues,
       mallGardenExpenses: mergedMallGardenExpenses,
+      mallTerminatedContractsArchive: mergedMallTerminatedArchive,
       orders: mergedOrders,
       sales_invoices: mergedSalesInvoicesLegacy,
       auditLogs: combinedAuditLogs.slice(0, 500),
       salesInvoices: mergedSalesInvoices,
+      purchaseInvoices: mergedPurchaseInvoices,
+      inventoryItems: mergedInventoryItems,
+      menuRecipes: mergedMenuRecipes,
     };
 
     erpStore.state = nextState;
@@ -710,7 +867,7 @@ async function pullGlobalErpStateFromSupabase(): Promise<boolean> {
 }
 
 async function sendRealtimeBroadcast(
-  event: "erp_sync" | "hr_users_sync" | "sync_request",
+  event: "erp_sync" | "hr_users_sync" | "sync_request" | "pending_orders_cleared",
   payload: Record<string, any>,
 ): Promise<boolean> {
   if (!liveChannel || !isRealtimeSubscribed) return false;
@@ -1179,11 +1336,30 @@ export function createAppSync(queryClient: QueryClient) {
     }
   };
 
+  const onPendingOrdersCleared = (event: Event) => {
+    const detail = (event as CustomEvent)?.detail;
+    if (isApplyingRemoteState || detail?.__fromRemote) return;
+    void sendRealtimeBroadcast("pending_orders_cleared", {
+      clearedBeforeTs: detail?.clearedBeforeTs || tableOrdersStore.getClearedBeforeTs(),
+      cancelledIds: Array.isArray(detail?.cancelledIds)
+        ? detail.cancelledIds
+        : Array.from(tableOrdersStore.getCancelledIds()),
+    });
+    scheduleCloudAndRealtimePush();
+  };
+
   const onStorage = (event: StorageEvent) => {
     if (
       event.key === "erp_store_state" ||
       event.key === "restocash_sync_pulse" ||
-      event.key === "pos_local_orders"
+      event.key === "pos_local_orders" ||
+      event.key === "restocash_orders_cleared_before_ts_v1" ||
+      event.key === "restocash_cancelled_order_ids_v1" ||
+      event.key === "ydb_warehouses_v2" ||
+      event.key === "ydb_warehouse_inventory_v2" ||
+      event.key === "ydb_inventory_items_v2" ||
+      event.key === "ydb_warehouse_transfers_v2" ||
+      event.key === "ydb_inventory_transactions_v2"
     ) {
       refresh();
     }
@@ -1219,6 +1395,8 @@ export function createAppSync(queryClient: QueryClient) {
   window.addEventListener("storage", onStorage);
   window.addEventListener(SYNC_EVENT, onCustomSync);
   window.addEventListener("erp-store-saved", scheduleCloudAndRealtimePush);
+  window.addEventListener("warehouse-store-saved", scheduleCloudAndRealtimePush);
+  window.addEventListener("restocash-pending-orders-cleared", onPendingOrdersCleared);
   window.addEventListener("restocash-users-directory-broadcast", onUsersDirectoryBroadcast);
   window.addEventListener("focus", onFocus);
   window.addEventListener("visibilitychange", onVisibility);
@@ -1245,6 +1423,23 @@ export function createAppSync(queryClient: QueryClient) {
     .on("broadcast", { event: "hr_users_sync" }, ({ payload }) => {
       if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
       applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: true });
+      lastSyncAtIso = new Date().toISOString();
+      emitSyncStatusChanged();
+    })
+    .on("broadcast", { event: "pending_orders_cleared" }, ({ payload }) => {
+      if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
+      tableOrdersStore.applyRemoteClearedBeforeTs(
+        payload.clearedBeforeTs,
+        payload.cancelledIds,
+      );
+      window.dispatchEvent(
+        new CustomEvent("restocash-pending-orders-cleared", {
+          detail: { ...payload, __fromRemote: true },
+        }),
+      );
+      if (activeQueryClient) {
+        activeQueryClient.invalidateQueries();
+      }
       lastSyncAtIso = new Date().toISOString();
       emitSyncStatusChanged();
     })
@@ -1277,6 +1472,14 @@ export function createAppSync(queryClient: QueryClient) {
     .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => refresh())
     .on("postgres_changes", { event: "*", schema: "public", table: "tables" }, () => refresh())
     .on("postgres_changes", { event: "*", schema: "public", table: "menu_items" }, () => refresh())
+    .on("postgres_changes", { event: "*", schema: "public", table: "inventory" }, () => refresh())
+    .on("postgres_changes", { event: "*", schema: "public", table: "warehouses" }, () => refresh())
+    .on("postgres_changes", { event: "*", schema: "public", table: "warehouse_inventory" }, () =>
+      refresh(),
+    )
+    .on("postgres_changes", { event: "*", schema: "public", table: "inventory_transactions" }, () =>
+      refresh(),
+    )
     .subscribe((status) => {
       isRealtimeSubscribed = status === "SUBSCRIBED";
       emitSyncStatusChanged();
@@ -1306,6 +1509,8 @@ export function createAppSync(queryClient: QueryClient) {
     window.removeEventListener("storage", onStorage);
     window.removeEventListener(SYNC_EVENT, onCustomSync);
     window.removeEventListener("erp-store-saved", scheduleCloudAndRealtimePush);
+    window.removeEventListener("warehouse-store-saved", scheduleCloudAndRealtimePush);
+    window.removeEventListener("restocash-pending-orders-cleared", onPendingOrdersCleared);
     window.removeEventListener("restocash-users-directory-broadcast", onUsersDirectoryBroadcast);
     window.removeEventListener("focus", onFocus);
     window.removeEventListener("visibilitychange", onVisibility);

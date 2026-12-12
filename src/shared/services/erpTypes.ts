@@ -323,6 +323,7 @@ export interface SystemUser {
   id: string;
   employee_code?: string;
   full_name: string;
+  full_name_en?: string;
   username: string;
   email?: string;
   phone: string;
@@ -537,6 +538,7 @@ export interface Employee {
   id: string;
   employee_code: string;
   name: string;
+  name_en?: string;
   job_title: string;
   department: string;
   phone: string;
@@ -831,6 +833,7 @@ export interface ParkShift {
   cashier_type?: "hr" | "manual" | "account";
   currency?: "USD" | "SSP" | "EGP" | string;
   exchange_rate?: number;
+  ssp_exchange_rate?: number;
   opening_balance?: number;
   opening_notes?: string;
   operational_treasury_balances_at_close?: Record<string, number>;
@@ -862,6 +865,7 @@ export interface RestaurantShift {
   cashier_type?: "hr" | "manual" | "account";
   currency?: "EGP" | "USD" | "SSP" | string;
   exchange_rate?: number;
+  ssp_exchange_rate?: number;
   opening_balance?: number;
   opening_notes?: string;
   closing_notes?: string;

@@ -40,6 +40,7 @@ import {
   ShieldCheck,
   CheckSquare,
   Bell,
+  Globe,
 } from "lucide-react";
 import {
   erpStore,
@@ -47,6 +48,12 @@ import {
   type PayrollRecord,
   type SystemUser,
 } from "@/shared/services/erpStore";
+import { useSettings } from "@/hooks/use-settings";
+import {
+  buildChatEmployeeNames,
+  resolveMessageParticipantDisplayName,
+  type ChatLanguage,
+} from "@/shared/services/chatEmployeeName";
 import { authService } from "@/features/auth/services/authService";
 import { PERMISSIONS_UPDATED_EVENT } from "@/shared/services/userAuthorization";
 import { supabase } from "@/integrations/supabase/client";
@@ -87,6 +94,7 @@ export interface MessengerMessage {
   attachments: MessengerAttachment[];
   replyTo?: {
     id: string;
+    senderId?: string;
     senderName: string;
     text: string;
   };
@@ -585,6 +593,17 @@ export async function sendPrivateSalarySlipMessages(
 
 export function Chatbot() {
   const location = useLocation();
+  const { lang: appLang } = useSettings();
+  const [chatLang, setChatLang] = useState<ChatLanguage>(() => (appLang === "en" ? "en" : "ar"));
+
+  useEffect(() => {
+    setChatLang(appLang === "en" ? "en" : "ar");
+  }, [appLang]);
+
+  const isChatEn = chatLang === "en";
+  const toggleChatLang = useCallback(() => {
+    setChatLang((prev) => (prev === "en" ? "ar" : "en"));
+  }, []);
 
   // Hide Messenger on Customer Self-Order page (/menu) and login/setup screens
   const isHiddenRoute = useMemo(() => {
@@ -696,7 +715,25 @@ export function Chatbot() {
     };
   }, []);
 
-  const roleTitleAr = (role?: string) => {
+  const roleTitleLocalized = (role?: string, lang: ChatLanguage = chatLang) => {
+    if (lang === "en") {
+      switch (role) {
+        case "super_admin":
+          return "Super Admin";
+        case "admin":
+          return "System Admin";
+        case "manager":
+          return "Branch Manager";
+        case "cashier":
+          return "Cashier";
+        case "captain":
+          return "Floor Captain";
+        case "kitchen":
+          return "Kitchen Chef";
+        default:
+          return "Employee";
+      }
+    }
     switch (role) {
       case "super_admin":
         return "مدير النظام الأعلى";
@@ -715,7 +752,22 @@ export function Chatbot() {
     }
   };
 
-  const roleDepartmentAr = (role?: string) => {
+  const roleDepartmentLocalized = (role?: string, lang: ChatLanguage = chatLang) => {
+    if (lang === "en") {
+      switch (role) {
+        case "super_admin":
+        case "admin":
+        case "manager":
+          return "Administration";
+        case "kitchen":
+          return "Kitchen";
+        case "cashier":
+        case "captain":
+          return "Floor & Delivery";
+        default:
+          return "Restaurant";
+      }
+    }
     switch (role) {
       case "super_admin":
       case "admin":
@@ -741,6 +793,7 @@ export function Chatbot() {
           (u) => !isSyntheticSeedUserRecord(u),
         );
 
+    const localErpUsers = Array.isArray(erpState?.users) ? erpState.users : [];
     rawUsers.forEach((u: any) => {
       if (!u) return;
       const uname = String(u.username || "").trim().toLowerCase();
@@ -748,43 +801,107 @@ export function Chatbot() {
       const uid = String(u.id || "").trim();
       if (!uname && !uemail && !uid) return;
 
+      const localMatch = localErpUsers.find((lu) => {
+        const lId = String(lu.id || "").trim();
+        const lUname = String(lu.username || "").trim().toLowerCase();
+        const lEmail = String(lu.email || "").trim().toLowerCase();
+        return (
+          (Boolean(uid) && lId === uid) ||
+          (Boolean(uname) && lUname === uname) ||
+          (Boolean(uemail) && lEmail === uemail)
+        );
+      });
+
+      const enrichedUser =
+        localMatch && (!u.full_name_en || !u.employee_code)
+          ? {
+              ...u,
+              full_name_en: u.full_name_en || localMatch.full_name_en,
+              employee_code: u.employee_code || localMatch.employee_code,
+            }
+          : u;
+
       const dedupeKey = uid || uname || uemail;
       if (!map.has(dedupeKey)) {
-        map.set(dedupeKey, u);
+        map.set(dedupeKey, enrichedUser);
       }
     });
 
     return Array.from(map.values());
   }, [cloudUsersLoaded, cloudUsers, erpState?.users]);
 
-  // Chat contacts built 100% strictly from the Users table (never HR defaults or mock employees)
-  const hrEmployees: Employee[] = useMemo(() => {
+  // Chat contacts built strictly from actual Users table, displaying the exact entered HR employee name
+  // in the active chat language (Arabic name when chat is Arabic, English name when chat is English).
+  const hrEmployees: (Employee & { name_ar?: string })[] = useMemo(() => {
+    const registeredHrEmployees = Array.isArray(erpState?.employees) ? erpState.employees : [];
     return syncedSystemUsers.map((u: any, idx: number) => {
       const uname = String(u.username || "").trim().toLowerCase();
       const uCode = String(u.employee_code || "").trim();
       const rawFullName = String(u.full_name || "").trim();
-      const cleanName = formatCleanUserDisplayName(
+      const fallbackFormatted = formatCleanUserDisplayName(
         rawFullName,
         u.username,
         u.email,
         u.role,
       );
+      const localizedNames = buildChatEmployeeNames(
+        u,
+        registeredHrEmployees,
+        fallbackFormatted,
+        chatLang,
+      );
+      const matchedHr = localizedNames.matchedEmployee;
       const contactId = u.id ? `user-emp-${u.id}` : `user-emp-${uname || idx}`;
       return {
         id: contactId,
-        employee_code: uCode || undefined,
-        name: cleanName || uname,
-        job_title: roleTitleAr(u.role),
-        department: roleDepartmentAr(u.role),
-        phone: u.phone || "",
-        email: u.email || "",
-        hire_date: (u.created_at || "").split("T")[0],
+        employee_code: uCode || matchedHr?.employee_code || undefined,
+        name: localizedNames.displayName || uname,
+        name_ar: localizedNames.nameAr,
+        name_en: localizedNames.nameEn,
+        job_title: matchedHr?.job_title || roleTitleLocalized(u.role, chatLang),
+        department: matchedHr?.department || roleDepartmentLocalized(u.role, chatLang),
+        phone: u.phone || matchedHr?.phone || "",
+        email: u.email || matchedHr?.email || "",
+        hire_date: matchedHr?.hire_date || (u.created_at || "").split("T")[0],
         salary: 0,
         currency: "EGP",
         status: "active" as const,
       };
     });
-  }, [syncedSystemUsers]);
+  }, [syncedSystemUsers, erpState?.employees, chatLang]);
+
+  const hrEmployeesById = useMemo(() => {
+    const map = new Map<string, Employee & { name_ar?: string }>();
+    hrEmployees.forEach((emp) => {
+      map.set(emp.id, emp);
+    });
+    return map;
+  }, [hrEmployees]);
+
+  const getDynamicParticipantName = useCallback(
+    (participantId?: string, storedFallbackName?: string): string => {
+      const byId = resolveMessageParticipantDisplayName(
+        participantId,
+        storedFallbackName,
+        hrEmployeesById,
+        chatLang,
+      );
+      if (participantId && hrEmployeesById.has(participantId)) {
+        return byId;
+      }
+      const fallbackTrimmed = String(storedFallbackName || "").trim();
+      if (!fallbackTrimmed) return "";
+      const norm = fallbackTrimmed.toLowerCase();
+      const matchedByName = hrEmployees.find(
+        (emp) =>
+          String(emp.name_ar || "").trim().toLowerCase() === norm ||
+          String(emp.name_en || "").trim().toLowerCase() === norm ||
+          String(emp.name || "").trim().toLowerCase() === norm,
+      );
+      return matchedByName ? matchedByName.name : fallbackTrimmed;
+    },
+    [hrEmployeesById, hrEmployees, chatLang],
+  );
 
   // Automatically resolve the active chat identity strictly from the logged-in user in the Users table
   const currentSenderEmployee: Employee = useMemo(() => {
@@ -1477,6 +1594,8 @@ export function Chatbot() {
         if (!q) return true;
         return (
           emp.name.toLowerCase().includes(q) ||
+          (emp.name_ar || "").toLowerCase().includes(q) ||
+          (emp.name_en || "").toLowerCase().includes(q) ||
           (emp.employee_code || "").toLowerCase().includes(q) ||
           (emp.job_title || "").toLowerCase().includes(q) ||
           (emp.department || "").toLowerCase().includes(q) ||
@@ -1490,9 +1609,9 @@ export function Chatbot() {
         const lastA = lastMessageByEmployeeId[a.id]?.createdAt || "";
         const lastB = lastMessageByEmployeeId[b.id]?.createdAt || "";
         if (lastA !== lastB) return lastB.localeCompare(lastA);
-        return a.name.localeCompare(b.name, "ar");
+        return a.name.localeCompare(b.name, isChatEn ? "en" : "ar");
       });
-  }, [hrEmployees, searchQuery, selectedDept, lastMessageByEmployeeId, unreadByEmployeeId]);
+  }, [hrEmployees, searchQuery, selectedDept, lastMessageByEmployeeId, unreadByEmployeeId, isChatEn]);
 
   // Convert FileList / File[] into MessengerAttachment[]
   const processFilesToAttachments = async (
@@ -1576,12 +1695,15 @@ export function Chatbot() {
       replyTo: replyingTo
         ? {
             id: replyingTo.id,
-            senderName: replyingTo.senderName,
+            senderId: replyingTo.senderId,
+            senderName: getDynamicParticipantName(replyingTo.senderId, replyingTo.senderName),
             text:
               replyingTo.text ||
               (replyingTo.attachments?.length
-                ? `📎 مرفق (${replyingTo.attachments[0].name})`
-                : "رسالة"),
+                ? `📎 ${isChatEn ? "Attachment" : "مرفق"} (${replyingTo.attachments[0].name})`
+                : isChatEn
+                  ? "Message"
+                  : "رسالة"),
           }
         : undefined,
       reactions: {},
@@ -2034,11 +2156,11 @@ export function Chatbot() {
     return activeConversationMessages.flatMap((m) =>
       (m.attachments || []).map((att) => ({
         ...att,
-        senderName: m.senderName,
+        senderName: getDynamicParticipantName(m.senderId, m.senderName),
         sentAt: m.createdAt,
       })),
     );
-  }, [activeConversationMessages]);
+  }, [activeConversationMessages, getDynamicParticipantName]);
 
   if (!isMounted || isHiddenRoute) {
     return null;
@@ -2063,9 +2185,13 @@ export function Chatbot() {
   // ============================================================================
   const renderInChatNotificationBanner = () => {
     if (!incomingToastMsg) return null;
+    const toastSenderName = getDynamicParticipantName(
+      incomingToastMsg.senderId,
+      incomingToastMsg.senderName,
+    );
     return (
       <div
-        dir="rtl"
+        dir={isChatEn ? "ltr" : "rtl"}
         onClick={() => {
           if (incomingToastMsg.isGroupMessage) {
             setContactListMode("groups");
@@ -2088,17 +2214,23 @@ export function Chatbot() {
               getAvatarGradient(incomingToastMsg.senderId),
             )}
           >
-            {getInitials(incomingToastMsg.senderName)}
+            {getInitials(toastSenderName)}
           </div>
           <div className="flex-1 min-w-0">
             <div className="flex items-center justify-between gap-1">
               <span className="text-[10px] font-black text-[#006AFF] flex items-center gap-1">
                 <Bell size={11} className="animate-bounce" />
                 {incomingToastMsg.isConfidentialSalary
-                  ? `💰 تم إصدار كشف مرتبات لشهر ${incomingToastMsg.salarySlip?.month || ""}`
+                  ? isChatEn
+                    ? `💰 Salary slip issued for ${incomingToastMsg.salarySlip?.month || ""}`
+                    : `💰 تم إصدار كشف مرتبات لشهر ${incomingToastMsg.salarySlip?.month || ""}`
                   : incomingToastMsg.isBroadcast
-                    ? "📢 تنبيه: رسالة جماعية جديدة"
-                    : "🔔 تنبيه: رسالة جديدة واردة"}
+                    ? isChatEn
+                      ? "📢 New broadcast message"
+                      : "📢 تنبيه: رسالة جماعية جديدة"
+                    : isChatEn
+                      ? "🔔 New incoming message"
+                      : "🔔 تنبيه: رسالة جديدة واردة"}
               </span>
               <button
                 type="button"
@@ -2113,14 +2245,15 @@ export function Chatbot() {
             </div>
             <div className="flex items-baseline gap-1.5 truncate mt-0.5">
               <span dir="auto" className="font-black text-xs text-black truncate">
-                {incomingToastMsg.senderName}
+                {toastSenderName}
               </span>
               <span className="text-[10px] font-bold text-black/70 shrink-0">
                 • {incomingToastMsg.senderJobTitle}
               </span>
             </div>
             <p className="text-[11px] text-black truncate mt-0.5 font-bold">
-              {incomingToastMsg.text || "📎 أرسل مرفقاً جديداً"}
+              {incomingToastMsg.text ||
+                (isChatEn ? "📎 Sent a new attachment" : "📎 أرسل مرفقاً جديداً")}
             </p>
           </div>
         </div>
@@ -2194,20 +2327,35 @@ export function Chatbot() {
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h2 className="font-black text-base text-slate-900 truncate">
-                  الدردشة الداخلية
+                  {isChatEn ? "Internal Chat" : "الدردشة الداخلية"}
                 </h2>
                 <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-blue-100 text-[#006AFF]">
                   Messenger
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 font-bold truncate">
-                المستخدمون الفعليون ({hrEmployees.length}) •{" "}
-                <span className="text-emerald-700">{onlineCount} متصل الآن</span>
+                {isChatEn ? `Users (${hrEmployees.length})` : `المستخدمون الفعليون (${hrEmployees.length})`} •{" "}
+                <span className="text-emerald-700">
+                  {isChatEn ? `${onlineCount} Online` : `${onlineCount} متصل الآن`}
+                </span>
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={toggleChatLang}
+              className="h-8 px-2 rounded-full bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#006AFF] flex items-center gap-1 text-[10px] font-black transition cursor-pointer"
+              title={
+                isChatEn
+                  ? "تبديل لغة الشات إلى العربية"
+                  : "Switch chat language to English"
+              }
+            >
+              <Globe size={12} />
+              <span>{isChatEn ? "عربي" : "EN"}</span>
+            </button>
             <button
               type="button"
               onClick={toggleSoundMute}
@@ -2217,7 +2365,15 @@ export function Chatbot() {
                   ? "bg-amber-100 text-amber-700"
                   : "hover:bg-slate-200/70 text-slate-700",
               )}
-              title={isSoundMuted ? "تفعيل صوت الإشعارات" : "كتم صوت الإشعارات"}
+              title={
+                isSoundMuted
+                  ? isChatEn
+                    ? "Unmute notifications"
+                    : "تفعيل صوت الإشعارات"
+                  : isChatEn
+                    ? "Mute notifications"
+                    : "كتم صوت الإشعارات"
+              }
             >
               {isSoundMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
             </button>
@@ -2225,7 +2381,15 @@ export function Chatbot() {
               type="button"
               onClick={() => setIsMaximized((prev) => !prev)}
               className="h-8 w-8 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-700 transition cursor-pointer"
-              title={isMaximized ? "تصغير النافذة" : "ملء الشاشة"}
+              title={
+                isMaximized
+                  ? isChatEn
+                    ? "Restore window"
+                    : "تصغير النافذة"
+                  : isChatEn
+                    ? "Maximize"
+                    : "ملء الشاشة"
+              }
             >
               {isMaximized ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
             </button>
@@ -2233,7 +2397,7 @@ export function Chatbot() {
               type="button"
               onClick={() => setIsOpen(false)}
               className="h-8 w-8 rounded-full hover:bg-rose-50 flex items-center justify-center text-slate-700 hover:text-rose-600 transition cursor-pointer"
-              title="إغلاق"
+              title={isChatEn ? "Close" : "إغلاق"}
             >
               <X size={17} />
             </button>
@@ -2242,7 +2406,12 @@ export function Chatbot() {
 
         {/* Fixed Logged-In User Identity Bar (Synced with Active System User) */}
         <div className="mt-2.5">
-          <div className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 shadow-2xs text-right">
+          <div
+            className={cn(
+              "w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 shadow-2xs",
+              isChatEn ? "text-left" : "text-right",
+            )}
+          >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="relative shrink-0">
                 <div
@@ -2277,7 +2446,7 @@ export function Chatbot() {
             </div>
             <span className="inline-flex items-center gap-1 text-[10px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-full shrink-0">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              أونلاين
+              {isChatEn ? "Online" : "أونلاين"}
             </span>
           </div>
         </div>
@@ -2302,7 +2471,11 @@ export function Chatbot() {
               className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-[#006AFF] hover:opacity-95 text-white font-black text-xs shadow-xs transition cursor-pointer"
             >
               <Megaphone size={14} className="text-white shrink-0" />
-              <span className="text-white">رسالة جماعية / تحديد مستخدمين معينين</span>
+              <span className="text-white">
+                {isChatEn
+                  ? "Broadcast / Select Recipients"
+                  : "رسالة جماعية / تحديد مستخدمين معينين"}
+              </span>
             </button>
           </div>
         )}
@@ -2320,7 +2493,9 @@ export function Chatbot() {
             )}
           >
             <MessageCircle size={13} />
-            <span>الزملاء ({hrEmployees.length})</span>
+            <span>
+              {isChatEn ? `Contacts (${hrEmployees.length})` : `الزملاء (${hrEmployees.length})`}
+            </span>
             {totalUnreadCount > 0 && (
               <span className="bg-rose-500 text-white text-[10px] px-1.5 rounded-full">
                 {totalUnreadCount}
@@ -2338,7 +2513,11 @@ export function Chatbot() {
             )}
           >
             <Users size={13} />
-            <span>مجموعات الأقسام ({departmentGroups.length})</span>
+            <span>
+              {isChatEn
+                ? `Groups (${departmentGroups.length})`
+                : `مجموعات الأقسام (${departmentGroups.length})`}
+            </span>
           </button>
         </div>
 
@@ -2346,14 +2525,26 @@ export function Chatbot() {
         {contactListMode === "direct" && (
           <>
             <div className="relative mt-2.5">
-              <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+              <Search
+                className={cn(
+                  "absolute top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400",
+                  isChatEn ? "left-3" : "right-3",
+                )}
+              />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ابحث بالاسم أو الرقم الوظيفي أو الوظيفة..."
+                placeholder={
+                  isChatEn
+                    ? "Search by name, code, or role..."
+                    : "ابحث بالاسم أو الرقم الوظيفي أو الوظيفة..."
+                }
                 style={{ color: "#000000" }}
-                className="w-full rounded-xl bg-white border border-slate-300 pr-9 pl-3 py-2 text-xs font-bold !text-black placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0084FF]"
+                className={cn(
+                  "w-full rounded-xl bg-white border border-slate-300 py-2 text-xs font-bold !text-black placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0084FF]",
+                  isChatEn ? "pl-9 pr-3" : "pr-9 pl-3",
+                )}
               />
             </div>
 
@@ -2369,7 +2560,7 @@ export function Chatbot() {
                       : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-100",
                   )}
                 >
-                  الكل ({hrEmployees.length})
+                  {isChatEn ? `All (${hrEmployees.length})` : `الكل (${hrEmployees.length})`}
                 </button>
                 {departments.map((dept) => (
                   <button
@@ -2478,23 +2669,40 @@ export function Chatbot() {
             const isSelf = emp.id === currentSenderEmployee.id;
             const online = isEmployeeOnline(emp);
 
-            let lastPreview = `ابدأ المحادثة مع ${emp.name.split(" ")[0]}...`;
+            let lastPreview = isChatEn
+              ? `Start chatting with ${emp.name.split(" ")[0]}...`
+              : `ابدأ المحادثة مع ${emp.name.split(" ")[0]}...`;
             if (lastMsg) {
-              const prefix = lastMsg.senderId === currentSenderEmployee.id ? "أنت: " : "";
+              const prefix =
+                lastMsg.senderId === currentSenderEmployee.id
+                  ? isChatEn
+                    ? "You: "
+                    : "أنت: "
+                  : "";
               if (lastMsg.isConfidentialSalary) {
-                lastPreview = `${prefix}💰 تم إصدار كشف مرتبات لشهر ${lastMsg.salarySlip?.month || ""}`;
+                lastPreview = isChatEn
+                  ? `${prefix}💰 Salary slip issued for ${lastMsg.salarySlip?.month || ""}`
+                  : `${prefix}💰 تم إصدار كشف مرتبات لشهر ${lastMsg.salarySlip?.month || ""}`;
               } else if (lastMsg.text) {
                 lastPreview = `${prefix}${lastMsg.text}`;
               } else if (lastMsg.attachments?.length) {
                 const firstAtt = lastMsg.attachments[0];
                 const kindLabel =
                   firstAtt.kind === "image"
-                    ? "📷 صورة"
+                    ? isChatEn
+                      ? "📷 Photo"
+                      : "📷 صورة"
                     : firstAtt.kind === "video"
-                      ? "🎥 فيديو"
+                      ? isChatEn
+                        ? "🎥 Video"
+                        : "🎥 فيديو"
                       : firstAtt.kind === "audio"
-                        ? "🎤 رسالة صوتية"
-                        : `📎 ملف (${firstAtt.name})`;
+                        ? isChatEn
+                          ? "🎤 Voice message"
+                          : "🎤 رسالة صوتية"
+                        : isChatEn
+                          ? `📎 File (${firstAtt.name})`
+                          : `📎 ملف (${firstAtt.name})`;
                 lastPreview = `${prefix}${kindLabel}`;
               }
             }
@@ -2509,7 +2717,8 @@ export function Chatbot() {
                   setShowSharedFilesDrawer(false);
                 }}
                 className={cn(
-                  "w-full flex items-center gap-3 px-4 py-3 text-right transition cursor-pointer",
+                  "w-full flex items-center gap-3 px-4 py-3 transition cursor-pointer",
+                  isChatEn ? "text-left" : "text-right",
                   isSelected ? "bg-blue-50/80" : "hover:bg-slate-50",
                 )}
               >
@@ -2525,7 +2734,15 @@ export function Chatbot() {
                     {getInitials(emp.name)}
                   </div>
                   <span
-                    title={online ? "أونلاين (متصل)" : "أوفلاين (غير متصل)"}
+                    title={
+                      online
+                        ? isChatEn
+                          ? "Online"
+                          : "أونلاين (متصل)"
+                        : isChatEn
+                          ? "Offline"
+                          : "أوفلاين (غير متصل)"
+                    }
                     className={cn(
                       "absolute bottom-0 right-0 h-3 w-3 rounded-full ring-2 ring-white",
                       online ? "bg-emerald-500" : "bg-slate-300",
@@ -2553,7 +2770,7 @@ export function Chatbot() {
                       )}
                       {isSelf && (
                         <span className="text-[9px] font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-md shrink-0">
-                          أنت
+                          {isChatEn ? "You" : "أنت"}
                         </span>
                       )}
                     </div>
@@ -2582,7 +2799,13 @@ export function Chatbot() {
                             : "bg-slate-100 text-slate-500",
                         )}
                       >
-                        {online ? "● أونلاين" : "○ أوفلاين"}
+                        {online
+                          ? isChatEn
+                            ? "● Online"
+                            : "● أونلاين"
+                          : isChatEn
+                            ? "○ Offline"
+                            : "○ أوفلاين"}
                       </span>
                       {unread > 0 && (
                         <span className="h-5 min-w-5 px-1.5 rounded-full bg-[#0084FF] text-white text-[10px] font-black flex items-center justify-center">
@@ -2715,9 +2938,13 @@ export function Chatbot() {
               </div>
               <div className="flex items-center gap-1.5 text-[10px] text-black/75 font-bold">
                 {isPeerOnline ? (
-                  <span className="text-emerald-700 font-black">● أونلاين (متصل الآن)</span>
+                  <span className="text-emerald-700 font-black">
+                    {isChatEn ? "● Online" : "● أونلاين (متصل الآن)"}
+                  </span>
                 ) : (
-                  <span className="text-slate-500 font-bold">○ أوفلاين (غير متصل)</span>
+                  <span className="text-slate-500 font-bold">
+                    {isChatEn ? "○ Offline" : "○ أوفلاين (غير متصل)"}
+                  </span>
                 )}
                 <span>•</span>
                 <span className="truncate">{chatSubtitle}</span>
@@ -2729,12 +2956,25 @@ export function Chatbot() {
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              onClick={toggleChatLang}
+              className="h-8 px-2 rounded-full bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#006AFF] flex items-center gap-1 text-[10px] font-black transition cursor-pointer"
+              title={
+                isChatEn
+                  ? "تبديل لغة الشات إلى العربية"
+                  : "Switch chat language to English"
+              }
+            >
+              <Globe size={12} />
+              <span>{isChatEn ? "عربي" : "EN"}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setCameraMode("photo");
                 void requestAndOpenCamera("photo", facingMode);
               }}
               className="h-8 w-8 rounded-full hover:bg-[#0084FF]/10 text-[#006AFF] flex items-center justify-center transition cursor-pointer"
-              title="التقاط صورة مباشرة من الكاميرا"
+              title={isChatEn ? "Capture photo from camera" : "التقاط صورة مباشرة من الكاميرا"}
             >
               <Camera size={17} />
             </button>
@@ -2855,6 +3095,7 @@ export function Chatbot() {
           {activeConversationMessages.map((msg) => {
             const isMine = msg.senderId === currentSenderEmployee.id;
             const reactionEntries = Object.entries(msg.reactions || {});
+            const resolvedSenderName = getDynamicParticipantName(msg.senderId, msg.senderName);
 
             return (
               <div
@@ -2864,14 +3105,14 @@ export function Chatbot() {
                 {/* Sender Name + Small Job Title above bubble */}
                 <div className="flex items-baseline gap-1.5 px-2 mb-1">
                   <span dir="auto" className="text-[11px] font-black text-black">
-                    {isMine ? "أنت" : msg.senderName}
+                    {isMine ? (isChatEn ? "You" : "أنت") : resolvedSenderName}
                   </span>
                   <span className="text-[9px] font-bold text-black/65">
                     ({msg.senderJobTitle})
                   </span>
                   {msg.isBroadcast && (
                     <span className="text-[9px] font-black bg-amber-500/15 text-amber-800 px-1.5 py-0.2 rounded-full">
-                      📢 رسالة جماعية
+                      {isChatEn ? "📢 Broadcast" : "📢 رسالة جماعية"}
                     </span>
                   )}
                 </div>
@@ -2891,7 +3132,7 @@ export function Chatbot() {
                         getAvatarGradient(msg.senderId),
                       )}
                     >
-                      {getInitials(msg.senderName)}
+                      {getInitials(resolvedSenderName)}
                     </div>
                   )}
 
@@ -2978,7 +3219,8 @@ export function Chatbot() {
                             )}
                           >
                             <p className="font-black text-[10px] opacity-90">
-                              رداً على {msg.replyTo.senderName}
+                              {isChatEn ? "Replying to" : "رداً على"}{" "}
+                              {getDynamicParticipantName(msg.replyTo.senderId, msg.replyTo.senderName)}
                             </p>
                             <p className="truncate opacity-85">{msg.replyTo.text}</p>
                           </div>
@@ -3239,7 +3481,8 @@ export function Chatbot() {
           <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-slate-100 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 text-xs">
             <div className="min-w-0 border-r-2 border-[#0084FF] pr-2">
               <p className="font-black text-[#006AFF] dark:text-sky-400 text-[11px]">
-                الرد على {replyingTo.senderName}
+                {isChatEn ? "Replying to" : "الرد على"}{" "}
+                {getDynamicParticipantName(replyingTo.senderId, replyingTo.senderName)}
               </p>
               <p className="text-slate-600 dark:text-slate-300 truncate text-[11px]">
                 {replyingTo.text || "📎 مرفق"}
@@ -3422,7 +3665,7 @@ export function Chatbot() {
     <>
       {/* Main Messenger Window (Right Side) */}
       <div
-        dir="rtl"
+        dir={isChatEn ? "ltr" : "rtl"}
         style={{ color: "#000000" }}
         className={cn(
           "fixed z-50 bg-white text-black border border-slate-300 shadow-[0_20px_60px_rgba(0,0,0,0.28)] overflow-hidden transition-all duration-200 flex flex-col",
@@ -3467,7 +3710,7 @@ export function Chatbot() {
       {/* ============================================================================ */}
       {isBroadcastModalOpen && (
         <div
-          dir="rtl"
+          dir={isChatEn ? "ltr" : "rtl"}
           className="fixed inset-0 z-[65] bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
         >
           <div className="w-full max-w-lg rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
@@ -3476,10 +3719,13 @@ export function Chatbot() {
                 <Megaphone className="h-5 w-5" />
                 <div>
                   <h3 className="font-black text-sm">
-                    إرسال رسالة جماعية أو لمستخدمين محددين
+                    {isChatEn
+                      ? "Broadcast or Send to Specific Users"
+                      : "إرسال رسالة جماعية أو لمستخدمين محددين"}
                   </h3>
                   <p className="text-[11px] text-blue-100">
-                    بصفتك: {currentSenderEmployee.name} ({currentSenderEmployee.job_title})
+                    {isChatEn ? "As:" : "بصفتك:"} {currentSenderEmployee.name} (
+                    {currentSenderEmployee.job_title})
                   </p>
                 </div>
               </div>
@@ -3591,6 +3837,8 @@ export function Chatbot() {
                         (e) =>
                           !broadcastSearch.trim() ||
                           e.name.toLowerCase().includes(broadcastSearch.toLowerCase()) ||
+                          (e.name_ar || "").toLowerCase().includes(broadcastSearch.toLowerCase()) ||
+                          (e.name_en || "").toLowerCase().includes(broadcastSearch.toLowerCase()) ||
                           e.job_title.toLowerCase().includes(broadcastSearch.toLowerCase()),
                       )
                       .map((emp) => {
