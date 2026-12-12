@@ -1,5 +1,6 @@
 import React, { useMemo, useState, useEffect } from "react";
 import { erpStore } from "@/shared/services/erpStore";
+import { exportSheetsToXlsx } from "@/shared/utils/financialReportDates";
 import { useSettings } from "@/hooks/use-settings";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -232,10 +233,9 @@ export function ComprehensiveFinancialPositionCard() {
       },
     ];
 
-    const worksheet = XLSX.utils.json_to_sheet(sheetData);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "المركز المالي الشامل");
-    XLSX.writeFile(workbook, `المركز_المالي_الشامل_${new Date().toISOString().split("T")[0]}.xlsx`);
+    exportSheetsToXlsx(`المركز_المالي_الشامل_${new Date().toISOString().split("T")[0]}`, [
+      { name: "المركز المالي الشامل", rows: sheetData },
+    ]);
 
     toast({
       title: "تم تصدير تقرير المركز المالي",

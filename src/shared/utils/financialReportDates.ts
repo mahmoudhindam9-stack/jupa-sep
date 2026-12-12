@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import type { SupplierCategory } from "@/shared/services/erpTypes";
+import { translator } from "@/shared/services/translationService";
 
 export type FinancialDatePresetKey =
   | "today"
@@ -185,14 +186,35 @@ export interface ExcelSheetDefinition {
   rows: Record<string, string | number | boolean | null | undefined>[];
 }
 
+export function localizeExcelRowsIfEnglish(
+  rows: Record<string, string | number | boolean | null | undefined>[],
+): Record<string, string | number | boolean | null | undefined>[] {
+  if (translator.getLanguage() !== "en") return rows;
+  return rows.map((row) => {
+    const out: Record<string, string | number | boolean | null | undefined> = {};
+    for (const [k, v] of Object.entries(row)) {
+      const nextKey = /[\u0600-\u06FF]/.test(k) ? translator.t(k, "en") : k;
+      const nextVal =
+        typeof v === "string" && /[\u0600-\u06FF]/.test(v) ? translator.t(v, "en") : v;
+      out[nextKey] = nextVal;
+    }
+    return out;
+  });
+}
+
 export function buildExcelWorkbook(sheets: ExcelSheetDefinition[]): XLSX.WorkBook {
+  const isEn = translator.getLanguage() === "en";
   const workbook = XLSX.utils.book_new();
   workbook.Workbook = {
-    Views: [{ RTL: true }],
+    Views: [{ RTL: !isEn }],
   };
 
   sheets.forEach((sheet, idx) => {
-    const safeRows = sheet.rows.length > 0 ? sheet.rows : [{ ملاحظة: "لا توجد بيانات ضمن الفترة المحددة" }];
+    const emptyRow = isEn
+      ? { Note: "No data available in the selected period" }
+      : { ملاحظة: "لا توجد بيانات ضمن الفترة المحددة" };
+    const safeRows =
+      sheet.rows.length > 0 ? localizeExcelRowsIfEnglish(sheet.rows) : [emptyRow];
     const worksheet = XLSX.utils.json_to_sheet(safeRows);
     // Auto-size columns gently for readable Excel output
     const keys = Object.keys(safeRows[0] || {});
@@ -203,10 +225,58 @@ export function buildExcelWorkbook(sheets: ExcelSheetDefinition[]): XLSX.WorkBoo
       );
       return { wch: Math.min(Math.max(maxLen + 4, 12), 45) };
     });
-    const sheetName = sanitizeExcelSheetName(sheet.name, `Sheet${idx + 1}`);
+    const rawName = isEn ? translator.t(sheet.name, "en") : sheet.name;
+    const sheetName = sanitizeExcelSheetName(rawName, `Sheet${idx + 1}`);
     XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
   });
 
+  return workbook;
+}
+
+export function localizeXlsxWorkbookIfEnglish(workbook: XLSX.WorkBook): XLSX.WorkBook {
+  if (translator.getLanguage() !== "en") return workbook;
+  workbook.Workbook = {
+    ...(workbook.Workbook || {}),
+    Views: [{ RTL: false }],
+  };
+  const nextNames: string[] = [];
+  const nextSheets: Record<string, XLSX.WorkSheet> = {};
+  (workbook.SheetNames || []).forEach((oldName, idx) => {
+    const ws = workbook.Sheets[oldName];
+    if (ws) {
+      Object.keys(ws).forEach((addr) => {
+        if (addr.startsWith("!")) return;
+        const cell = ws[addr];
+        if (cell && cell.t === "s" && typeof cell.v === "string" && /[\u0600-\u06FF]/.test(cell.v)) {
+          const translated = translator.t(cell.v, "en");
+          cell.v = translated;
+          if (typeof cell.w === "string") cell.w = translated;
+        }
+      });
+      if (Array.isArray((ws as any)["!views"])) {
+        (ws as any)["!views"] = [{ RTL: false }];
+      }
+    }
+    const rawNewName = /[\u0600-\u06FF]/.test(oldName) ? translator.t(oldName, "en") : oldName;
+    const safeName = sanitizeExcelSheetName(rawNewName, `Sheet${idx + 1}`);
+    const uniqueName = nextNames.includes(safeName) ? `${safeName.slice(0, 28)}_${idx + 1}` : safeName;
+    nextNames.push(uniqueName);
+    nextSheets[uniqueName] = ws;
+  });
+  workbook.SheetNames = nextNames;
+  workbook.Sheets = nextSheets;
+  return workbook;
+}
+
+export function writeLocalizedXlsxWorkbook(workbook: XLSX.WorkBook, filename: string): XLSX.WorkBook {
+  const isEn = translator.getLanguage() === "en";
+  localizeXlsxWorkbookIfEnglish(workbook);
+  const localizedName =
+    isEn && /[\u0600-\u06FF]/.test(filename)
+      ? translator.t(filename.replace(/\.xlsx$/i, "").replace(/_/g, " "), "en").replace(/\s+/g, "_")
+      : filename.replace(/\.xlsx$/i, "");
+  const safeFilename = `${localizedName}.xlsx`;
+  XLSX.writeFile(workbook, safeFilename);
   return workbook;
 }
 
@@ -214,10 +284,15 @@ export function exportSheetsToXlsx(
   filenameBase: string,
   sheets: ExcelSheetDefinition[],
 ): XLSX.WorkBook {
+  const isEn = translator.getLanguage() === "en";
   const workbook = buildExcelWorkbook(sheets);
-  const safeFilename = filenameBase.endsWith(".xlsx")
-    ? filenameBase
-    : `${filenameBase}.xlsx`;
+  const localizedBase =
+    isEn && /[\u0600-\u06FF]/.test(filenameBase)
+      ? translator.t(filenameBase.replace(/_/g, " "), "en").replace(/\s+/g, "_")
+      : filenameBase;
+  const safeFilename = localizedBase.endsWith(".xlsx")
+    ? localizedBase
+    : `${localizedBase}.xlsx`;
   XLSX.writeFile(workbook, safeFilename);
   return workbook;
 }

@@ -107,33 +107,126 @@ export function getAppSyncStatus(): AppSyncStatus {
   };
 }
 
-function mergeById<T extends { id?: string }>(
+function extractRecordTimestamp(item: any): number {
+  if (!item || typeof item !== "object") return 0;
+  const candidate =
+    item.updated_at ||
+    item.deleted_at ||
+    item.settled_at ||
+    item.closed_at ||
+    item.end_at ||
+    item._updatedAt ||
+    item.modified_at ||
+    item.created_at ||
+    item.timestamp ||
+    item.date ||
+    0;
+  if (typeof candidate === "number") {
+    return Number.isFinite(candidate) ? candidate : 0;
+  }
+  const parsed = new Date(candidate).getTime();
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function mergeDeletedEntitiesMap(
+  localMap?: Record<string, Record<string, number>> | null,
+  remoteMap?: Record<string, Record<string, number>> | null,
+): Record<string, Record<string, number>> {
+  const result: Record<string, Record<string, number>> = {};
+  const applySource = (src?: Record<string, Record<string, number>> | null) => {
+    if (!src || typeof src !== "object") return;
+    for (const [collection, idMap] of Object.entries(src)) {
+      if (!collection || !idMap || typeof idMap !== "object") continue;
+      if (!result[collection]) result[collection] = {};
+      for (const [id, rawTs] of Object.entries(idMap)) {
+        const cleanId = String(id || "").trim();
+        const ts = Number(rawTs || 0);
+        if (cleanId && Number.isFinite(ts) && ts > 0) {
+          result[collection][cleanId] = Math.max(Number(result[collection][cleanId] || 0), ts);
+        }
+      }
+    }
+  };
+  applySource(localMap);
+  applySource(remoteMap);
+  return result;
+}
+
+interface MergeByIdOptions<T> {
+  preferLocalOnTie?: boolean;
+  deletedTimestamps?: Record<string, number>;
+  idExtractor?: (item: T) => string;
+  preserveSoftDeleted?: boolean;
+}
+
+function mergeById<T extends Record<string, any>>(
   localList: T[] = [],
   remoteList: T[] = [],
   deletedIds: Set<string> = new Set(),
   timestampExtractor?: (item: T) => number,
+  options?: MergeByIdOptions<T>,
 ): T[] {
+  const getId = options?.idExtractor || ((item: T) => (item?.id ? String(item.id) : ""));
+  const getTs = timestampExtractor || extractRecordTimestamp;
+  const deletedTimestamps = options?.deletedTimestamps || {};
+  const preferLocalOnTie = Boolean(options?.preferLocalOnTie);
+  const preserveSoftDeleted = Boolean(options?.preserveSoftDeleted);
+
+  const isTombstoned = (id: string, item: T): boolean => {
+    if (deletedIds.has(id)) return true;
+    const delTs = Number(deletedTimestamps[id] || 0);
+    if (delTs <= 0) return false;
+    const itemTs = getTs(item);
+    return delTs >= itemTs;
+  };
+
   const map = new Map<string, T>();
   for (const item of localList) {
-    if (!item || !item.id) continue;
-    const id = String(item.id);
-    if (deletedIds.has(id)) continue;
+    if (!item) continue;
+    const id = getId(item);
+    if (!id) continue;
+    if (isTombstoned(id, item)) {
+      if (preserveSoftDeleted) {
+        map.set(id, { ...item, deleted: true });
+      }
+      continue;
+    }
     map.set(id, item);
   }
   for (const item of remoteList) {
-    if (!item || !item.id) continue;
-    const id = String(item.id);
-    if (deletedIds.has(id)) continue;
+    if (!item) continue;
+    const id = getId(item);
+    if (!id) continue;
+    if (isTombstoned(id, item)) {
+      if (preserveSoftDeleted) {
+        const existing = map.get(id);
+        map.set(id, existing ? { ...item, ...existing, deleted: true } : { ...item, deleted: true });
+      }
+      continue;
+    }
     const existing = map.get(id);
     if (!existing) {
       map.set(id, item);
-    } else if (timestampExtractor) {
-      const localTs = timestampExtractor(existing);
-      const remoteTs = timestampExtractor(item);
-      if (remoteTs >= localTs) {
-        map.set(id, { ...existing, ...item });
-      }
-    } else {
+      continue;
+    }
+    const localTs = getTs(existing);
+    const remoteTs = getTs(item);
+
+    // Soft-delete flag protection: never let an older non-deleted copy resurrect a soft-deleted record
+    if (existing.deleted && !item.deleted && localTs >= remoteTs) {
+      map.set(id, existing);
+      continue;
+    }
+    if (item.deleted && !existing.deleted && remoteTs >= localTs) {
+      map.set(id, { ...existing, ...item, deleted: true });
+      continue;
+    }
+
+    if (remoteTs > localTs) {
+      map.set(id, { ...existing, ...item });
+    } else if (localTs > remoteTs) {
+      map.set(id, existing);
+    } else if (!preferLocalOnTie) {
       map.set(id, { ...existing, ...item });
     }
   }
@@ -215,6 +308,10 @@ export function buildCompactErpPayload() {
     warehouseInventoryItems: warehouseSnapshot.warehouseInventoryItems,
     warehouseTransfers: warehouseSnapshot.warehouseTransfers,
     warehouseTransactions: warehouseSnapshot.warehouseTransactions,
+    deletedWarehouseIds: warehouseSnapshot.deletedWarehouseIds,
+    deletedInventoryItemIds: warehouseSnapshot.deletedInventoryItemIds,
+    deletedEntities: state.deletedEntities || {},
+    accounts: state.accounts || [],
     employees: state.employees || [],
     deletedEmployeeIds: state.deletedEmployeeIds || LEGACY_DEFAULT_EMPLOYEE_IDS,
     users: state.users || [],
@@ -237,6 +334,7 @@ export function buildCompactErpPayload() {
     parkGames: state.parkGames || [],
     vouchers: state.vouchers || [],
     employeeCustodies: state.employeeCustodies || [],
+    reservations: state.reservations || [],
     journalEntries: state.journalEntries || [],
     deletedJournalEntries: state.deletedJournalEntries || [],
     treasuries: state.treasuries || [],
@@ -283,6 +381,11 @@ export function applyIncomingErpPayload(
     }
 
     const isAuthoritativeResetOverride = incomingResetEpoch > localResetEpoch;
+    const localStateUpdatedAt = Number(current._updatedAt || 0);
+    const remoteStateUpdatedAt = Number(incoming._updatedAt || 0);
+    const preferLocalOnTie =
+      !isAuthoritativeResetOverride &&
+      (localStateUpdatedAt >= remoteStateUpdatedAt || hasPendingOfflineChanges());
 
     // 0. Apply pending-order clear watermark & cancelled/paid tombstones FIRST so cleared orders NEVER resurrect
     tableOrdersStore.applyRemoteClearedBeforeTs(
@@ -292,6 +395,12 @@ export function applyIncomingErpPayload(
     );
     const effectiveOrdersClearedBeforeTs = tableOrdersStore.getClearedBeforeTs();
     const effectiveCancelledOrderIds = tableOrdersStore.getCancelledIds();
+
+    // 0b. Merge universal deletion tombstones across all ERP collections (Union + Max timestamp)
+    const mergedDeletedEntities = mergeDeletedEntitiesMap(
+      current.deletedEntities,
+      incoming.deletedEntities,
+    );
 
     // 1. Deleted tombstones (Users & Employees & Journal Entries)
     const deletedUsernames = new Set<string>(readDeletedUsernames());
@@ -330,6 +439,7 @@ export function applyIncomingErpPayload(
             incoming.employees,
             deletedEmpIds,
             (e: any) => new Date(e?.updated_at || e?.hire_date || 0).getTime() || 0,
+            { preferLocalOnTie },
           )
         : (current.employees || []).filter((e: any) => !deletedEmpIds.has(String(e.id)));
 
@@ -352,12 +462,19 @@ export function applyIncomingErpPayload(
             : typeof existing?.password === "string" && existing.password.trim().length > 0
               ? existing.password.trim()
               : "Admin@12345";
-        byUsername.set(
-          uname,
-          existing
-            ? { ...existing, ...u, password: resolvedPassword }
-            : { ...u, password: resolvedPassword },
-        );
+        if (!existing) {
+          byUsername.set(uname, { ...u, password: resolvedPassword });
+        } else {
+          const localTs = extractRecordTimestamp(existing);
+          const remoteTs = extractRecordTimestamp(u);
+          const remoteWins = remoteTs > localTs || (remoteTs === localTs && !preferLocalOnTie);
+          byUsername.set(
+            uname,
+            remoteWins
+              ? { ...existing, ...u, password: resolvedPassword }
+              : { ...u, ...existing, password: existing.password || resolvedPassword },
+          );
+        }
       }
       mergedUsers = Array.from(byUsername.values());
     } else {
@@ -366,30 +483,43 @@ export function applyIncomingErpPayload(
       );
     }
 
-    const mergedUserPermissions: Record<string, any> = {
-      ...(current.userPermissions || {}),
-      ...(incoming.userPermissions || {}),
-    };
+    const mergedUserPermissions: Record<string, any> = preferLocalOnTie
+      ? {
+          ...(incoming.userPermissions || {}),
+          ...(current.userPermissions || {}),
+        }
+      : {
+          ...(current.userPermissions || {}),
+          ...(incoming.userPermissions || {}),
+        };
     for (const uname of deletedUsernames) {
       delete mergedUserPermissions[uname];
     }
 
-    // 4. Merge or Replace Shifts, Tickets, Vouchers, Journals, AuditLogs
+    // 4. Merge or Replace Shifts, Tickets, Vouchers, Journals, Treasuries, Accounts, Mall, Park, AuditLogs
     const mergedRestaurantShifts = isAuthoritativeResetOverride
       ? Array.isArray(incoming.restaurantShifts)
         ? incoming.restaurantShifts
         : []
-      : Array.isArray(incoming.restaurantShifts)
-        ? mergeById(current.restaurantShifts || [], incoming.restaurantShifts)
-        : current.restaurantShifts || [];
+      : mergeById(
+          current.restaurantShifts || [],
+          Array.isArray(incoming.restaurantShifts) ? incoming.restaurantShifts : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.restaurantShifts },
+        );
 
     const mergedParkShifts = isAuthoritativeResetOverride
       ? Array.isArray(incoming.parkShifts)
         ? incoming.parkShifts
         : []
-      : Array.isArray(incoming.parkShifts)
-        ? mergeById(current.parkShifts || [], incoming.parkShifts)
-        : current.parkShifts || [];
+      : mergeById(
+          current.parkShifts || [],
+          Array.isArray(incoming.parkShifts) ? incoming.parkShifts : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.parkShifts },
+        );
 
     const voidedTargetIds = new Set<string>();
     const combinedAuditLogs = isAuthoritativeResetOverride
@@ -399,6 +529,9 @@ export function applyIncomingErpPayload(
       : mergeById(
           current.auditLogs || [],
           Array.isArray(incoming.auditLogs) ? incoming.auditLogs : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie },
         ).sort(
           (a: any, b: any) =>
             new Date(b.timestamp || 0).getTime() - new Date(a.timestamp || 0).getTime(),
@@ -414,186 +547,305 @@ export function applyIncomingErpPayload(
       ? Array.isArray(incoming.parkTicketTransactions)
         ? incoming.parkTicketTransactions
         : []
-      : Array.isArray(incoming.parkTicketTransactions)
-        ? mergeById(
-            current.parkTicketTransactions || [],
-            incoming.parkTicketTransactions,
-            voidedTargetIds,
-          )
-        : (current.parkTicketTransactions || []).filter(
-            (tx: any) => !voidedTargetIds.has(String(tx.id)),
-          );
+      : mergeById(
+          current.parkTicketTransactions || [],
+          Array.isArray(incoming.parkTicketTransactions) ? incoming.parkTicketTransactions : [],
+          voidedTargetIds,
+          undefined,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.parkTicketTransactions },
+        );
 
     const mergedVouchers = isAuthoritativeResetOverride
       ? Array.isArray(incoming.vouchers)
         ? incoming.vouchers
         : []
-      : Array.isArray(incoming.vouchers)
-        ? mergeById(current.vouchers || [], incoming.vouchers)
-        : current.vouchers || [];
+      : mergeById(
+          current.vouchers || [],
+          Array.isArray(incoming.vouchers) ? incoming.vouchers : [],
+          new Set(),
+          undefined,
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.vouchers,
+            preserveSoftDeleted: true,
+          },
+        );
 
     const mergedEmployeeCustodies = isAuthoritativeResetOverride
       ? Array.isArray(incoming.employeeCustodies)
         ? incoming.employeeCustodies
         : []
-      : Array.isArray(incoming.employeeCustodies)
-        ? mergeById(
-            current.employeeCustodies || [],
-            incoming.employeeCustodies,
-            new Set(),
-            (c: any) => new Date(c?.updated_at || c?.settled_at || c?.created_at || 0).getTime() || 0,
-          )
-        : current.employeeCustodies || [];
+      : mergeById(
+          current.employeeCustodies || [],
+          Array.isArray(incoming.employeeCustodies) ? incoming.employeeCustodies : [],
+          new Set(),
+          (c: any) => new Date(c?.updated_at || c?.settled_at || c?.created_at || 0).getTime() || 0,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.employeeCustodies },
+        );
+
+    const mergedReservations = isAuthoritativeResetOverride
+      ? Array.isArray(incoming.reservations)
+        ? incoming.reservations
+        : []
+      : mergeById(
+          current.reservations || [],
+          Array.isArray(incoming.reservations) ? incoming.reservations : [],
+          new Set(),
+          (r: any) => new Date(r?.updated_at || r?.created_at || 0).getTime() || 0,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.reservations },
+        );
 
     const mergedDeletedJournalEntries = isAuthoritativeResetOverride
       ? Array.isArray(incoming.deletedJournalEntries)
         ? incoming.deletedJournalEntries
         : []
-      : Array.isArray(incoming.deletedJournalEntries)
-        ? mergeById(current.deletedJournalEntries || [], incoming.deletedJournalEntries)
-        : current.deletedJournalEntries || [];
+      : mergeById(
+          current.deletedJournalEntries || [],
+          Array.isArray(incoming.deletedJournalEntries) ? incoming.deletedJournalEntries : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie },
+        );
 
     const mergedJournalEntries = isAuthoritativeResetOverride
       ? Array.isArray(incoming.journalEntries)
         ? incoming.journalEntries
         : []
-      : Array.isArray(incoming.journalEntries)
-        ? mergeById(
-            current.journalEntries || [],
-            incoming.journalEntries,
-            deletedJournalIds,
-          )
-        : (current.journalEntries || []).filter(
-            (j: any) => !deletedJournalIds.has(String(j.id)),
-          );
+      : mergeById(
+          current.journalEntries || [],
+          Array.isArray(incoming.journalEntries) ? incoming.journalEntries : [],
+          deletedJournalIds,
+          undefined,
+          { preferLocalOnTie },
+        );
 
     const mergedAttendance = isAuthoritativeResetOverride
       ? Array.isArray(incoming.attendance)
         ? incoming.attendance
         : []
-      : Array.isArray(incoming.attendance)
-        ? mergeById(current.attendance || [], incoming.attendance)
-        : current.attendance || [];
+      : mergeById(
+          current.attendance || [],
+          Array.isArray(incoming.attendance) ? incoming.attendance : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie },
+        );
 
     const mergedLoans = isAuthoritativeResetOverride
       ? Array.isArray(incoming.loans)
         ? incoming.loans
         : []
-      : Array.isArray(incoming.loans)
-        ? mergeById(current.loans || [], incoming.loans)
-        : current.loans || [];
+      : mergeById(
+          current.loans || [],
+          Array.isArray(incoming.loans) ? incoming.loans : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie },
+        );
 
     const mergedPayrolls = isAuthoritativeResetOverride
       ? Array.isArray(incoming.payrolls)
         ? incoming.payrolls
         : []
-      : Array.isArray(incoming.payrolls)
-        ? mergeById(current.payrolls || [], incoming.payrolls)
-        : current.payrolls || [];
+      : mergeById(
+          current.payrolls || [],
+          Array.isArray(incoming.payrolls) ? incoming.payrolls : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie },
+        );
 
     const mergedTreasuryTransactions = isAuthoritativeResetOverride
       ? Array.isArray(incoming.treasuryTransactions)
         ? incoming.treasuryTransactions
         : []
-      : Array.isArray(incoming.treasuryTransactions)
-        ? mergeById(current.treasuryTransactions || [], incoming.treasuryTransactions)
-        : current.treasuryTransactions || [];
+      : mergeById(
+          current.treasuryTransactions || [],
+          Array.isArray(incoming.treasuryTransactions) ? incoming.treasuryTransactions : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie },
+        );
 
-    const mergedTreasuries = Array.isArray(incoming.treasuries)
-      ? isAuthoritativeResetOverride
-        ? incoming.treasuries
-        : mergeById(current.treasuries || [], incoming.treasuries)
-      : current.treasuries || [];
+    const mergedTreasuries = isAuthoritativeResetOverride
+      ? Array.isArray(incoming.treasuries)
+        ? incoming.treasuries.filter(
+            (t: any) => t?.id && !mergedDeletedEntities.treasuries?.[String(t.id)],
+          )
+        : current.treasuries || []
+      : mergeById(
+          current.treasuries || [],
+          Array.isArray(incoming.treasuries) ? incoming.treasuries : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.treasuries },
+        );
+
+    const mergedAccounts = isAuthoritativeResetOverride
+      ? Array.isArray(incoming.accounts)
+        ? incoming.accounts.filter(
+            (a: any) => a?.code && !mergedDeletedEntities.accounts?.[String(a.code)],
+          )
+        : current.accounts || []
+      : Array.isArray(incoming.accounts)
+        ? mergeById(
+            current.accounts || [],
+            incoming.accounts,
+            new Set(),
+            undefined,
+            {
+              preferLocalOnTie,
+              deletedTimestamps: mergedDeletedEntities.accounts,
+              idExtractor: (a: any) => (a?.code ? String(a.code) : ""),
+            },
+          )
+        : (current.accounts || []).filter(
+            (a: any) => a?.code && !mergedDeletedEntities.accounts?.[String(a.code)],
+          );
+
+    const mergedSuppliers = isAuthoritativeResetOverride
+      ? Array.isArray(incoming.suppliers)
+        ? incoming.suppliers
+        : current.suppliers || []
+      : mergeById(
+          current.suppliers || [],
+          Array.isArray(incoming.suppliers) ? incoming.suppliers : [],
+          new Set(),
+          undefined,
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.suppliers,
+            preserveSoftDeleted: true,
+          },
+        );
 
     const mergedSalesInvoices = isAuthoritativeResetOverride
       ? Array.isArray(incoming.salesInvoices)
         ? incoming.salesInvoices
         : []
-      : Array.isArray(incoming.salesInvoices)
-        ? mergeById(
-            current.salesInvoices || [],
-            incoming.salesInvoices,
-            voidedTargetIds,
-          )
-        : (current.salesInvoices || []).filter(
-            (inv: any) => !voidedTargetIds.has(String(inv.id)),
-          );
+      : mergeById(
+          current.salesInvoices || [],
+          Array.isArray(incoming.salesInvoices) ? incoming.salesInvoices : [],
+          voidedTargetIds,
+          undefined,
+          { preferLocalOnTie },
+        );
 
     const mergedOrders = isAuthoritativeResetOverride
       ? Array.isArray(incoming.orders)
         ? incoming.orders
         : []
-      : Array.isArray(incoming.orders)
-        ? mergeById(current.orders || [], incoming.orders, voidedTargetIds)
-        : current.orders || [];
+      : mergeById(
+          current.orders || [],
+          Array.isArray(incoming.orders) ? incoming.orders : [],
+          voidedTargetIds,
+          undefined,
+          { preferLocalOnTie },
+        );
 
     const mergedSalesInvoicesLegacy = isAuthoritativeResetOverride
       ? Array.isArray(incoming.sales_invoices)
         ? incoming.sales_invoices
         : []
-      : Array.isArray(incoming.sales_invoices)
-        ? mergeById(current.sales_invoices || [], incoming.sales_invoices, voidedTargetIds)
-        : current.sales_invoices || [];
+      : mergeById(
+          current.sales_invoices || [],
+          Array.isArray(incoming.sales_invoices) ? incoming.sales_invoices : [],
+          voidedTargetIds,
+          undefined,
+          { preferLocalOnTie },
+        );
 
-    const mergedMallShops = Array.isArray(incoming.mallShops)
-      ? mergeById(current.mallShops || [], incoming.mallShops)
-      : current.mallShops || [];
+    const mergedMallShops = mergeById(
+      current.mallShops || [],
+      Array.isArray(incoming.mallShops) ? incoming.mallShops : [],
+      new Set(),
+      undefined,
+      { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.mallShops },
+    );
 
     const mergedMallPayments = isAuthoritativeResetOverride
       ? Array.isArray(incoming.mallPayments)
         ? incoming.mallPayments
         : []
-      : Array.isArray(incoming.mallPayments)
-        ? mergeById(current.mallPayments || [], incoming.mallPayments)
-        : current.mallPayments || [];
+      : mergeById(
+          current.mallPayments || [],
+          Array.isArray(incoming.mallPayments) ? incoming.mallPayments : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.mallPayments },
+        );
 
     const mergedMallGardenRevenues = isAuthoritativeResetOverride
       ? Array.isArray(incoming.mallGardenRevenues)
         ? incoming.mallGardenRevenues
         : []
-      : Array.isArray(incoming.mallGardenRevenues)
-        ? mergeById(current.mallGardenRevenues || [], incoming.mallGardenRevenues)
-        : current.mallGardenRevenues || [];
+      : mergeById(
+          current.mallGardenRevenues || [],
+          Array.isArray(incoming.mallGardenRevenues) ? incoming.mallGardenRevenues : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.mallGardenRevenues },
+        );
 
     const mergedMallGardenExpenses = isAuthoritativeResetOverride
       ? Array.isArray(incoming.mallGardenExpenses)
         ? incoming.mallGardenExpenses
         : []
-      : Array.isArray(incoming.mallGardenExpenses)
-        ? mergeById(current.mallGardenExpenses || [], incoming.mallGardenExpenses)
-        : current.mallGardenExpenses || [];
+      : mergeById(
+          current.mallGardenExpenses || [],
+          Array.isArray(incoming.mallGardenExpenses) ? incoming.mallGardenExpenses : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.mallGardenExpenses },
+        );
 
     const mergedPurchaseOrders = isAuthoritativeResetOverride
       ? Array.isArray(incoming.purchaseOrders)
         ? incoming.purchaseOrders
         : []
-      : Array.isArray(incoming.purchaseOrders)
-        ? mergeById(current.purchaseOrders || [], incoming.purchaseOrders)
-        : current.purchaseOrders || [];
+      : mergeById(
+          current.purchaseOrders || [],
+          Array.isArray(incoming.purchaseOrders) ? incoming.purchaseOrders : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.purchaseOrders },
+        );
 
     const mergedInventoryDocuments = isAuthoritativeResetOverride
       ? Array.isArray(incoming.inventoryDocuments)
         ? incoming.inventoryDocuments
         : []
-      : Array.isArray(incoming.inventoryDocuments)
-        ? mergeById(current.inventoryDocuments || [], incoming.inventoryDocuments)
-        : current.inventoryDocuments || [];
+      : mergeById(
+          current.inventoryDocuments || [],
+          Array.isArray(incoming.inventoryDocuments) ? incoming.inventoryDocuments : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.inventoryDocuments },
+        );
 
     const mergedReconciliations = isAuthoritativeResetOverride
       ? Array.isArray(incoming.reconciliations)
         ? incoming.reconciliations
         : []
-      : Array.isArray(incoming.reconciliations)
-        ? mergeById(current.reconciliations || [], incoming.reconciliations)
-        : current.reconciliations || [];
+      : mergeById(
+          current.reconciliations || [],
+          Array.isArray(incoming.reconciliations) ? incoming.reconciliations : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie },
+        );
 
     const mergedRestaurantRefundRecords = isAuthoritativeResetOverride
       ? Array.isArray(incoming.restaurantRefundRecords)
         ? incoming.restaurantRefundRecords
         : []
-      : Array.isArray(incoming.restaurantRefundRecords)
-        ? mergeById(current.restaurantRefundRecords || [], incoming.restaurantRefundRecords)
-        : current.restaurantRefundRecords || [];
+      : mergeById(
+          current.restaurantRefundRecords || [],
+          Array.isArray(incoming.restaurantRefundRecords) ? incoming.restaurantRefundRecords : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie },
+        );
 
     // Merge or reset pos_local_orders while strictly enforcing ordersClearedBeforeTs & cancelledOrderIds
     if (isAuthoritativeResetOverride) {
@@ -633,6 +885,7 @@ export function applyIncomingErpPayload(
           filteredIncoming,
           voidedTargetIds,
           (o: any) => new Date(o?.updated_at || o?.created_at || 0).getTime() || 0,
+          { preferLocalOnTie },
         );
         window.localStorage.setItem("pos_local_orders", JSON.stringify(mergedOrdersLocal));
       } catch {
@@ -651,6 +904,7 @@ export function applyIncomingErpPayload(
           incoming.localTables,
           new Set(),
           (t: any) => Number(t?.status_updated_at || 0),
+          { preferLocalOnTie },
         );
         window.localStorage.setItem("restocash_local_tables_v1", JSON.stringify(mergedTables));
       } catch {
@@ -658,13 +912,16 @@ export function applyIncomingErpPayload(
       }
     }
 
-    // Merge Warehouses & Inventory store live across devices (without echo loop)
+    // Merge Warehouses & Inventory store live across devices (including deletion tombstones, without echo loop)
     localWarehouseStore.applyRemoteSnapshot({
       warehouses: incoming.warehouses,
       warehouseInventory: incoming.warehouseInventory,
       warehouseInventoryItems: incoming.warehouseInventoryItems,
       warehouseTransfers: incoming.warehouseTransfers,
       warehouseTransactions: incoming.warehouseTransactions,
+      deletedWarehouseIds: incoming.deletedWarehouseIds,
+      deletedInventoryItemIds: incoming.deletedInventoryItemIds,
+      preferLocalOnTie,
     });
 
     const deletedTierIds = Array.from(
@@ -684,51 +941,106 @@ export function applyIncomingErpPayload(
       deletedTierIds,
     );
 
-    const mergedParkTicketItems = Array.isArray(incoming.parkTicketItems)
-      ? mergeById(current.parkTicketItems || [], incoming.parkTicketItems)
-      : current.parkTicketItems || [];
+    const mergedParkTicketItems = mergeById(
+      current.parkTicketItems || [],
+      Array.isArray(incoming.parkTicketItems) ? incoming.parkTicketItems : [],
+      new Set(),
+      undefined,
+      { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.parkTicketItems },
+    );
 
-    const mergedParkCustomers = Array.isArray(incoming.parkCustomers)
-      ? mergeById(current.parkCustomers || [], incoming.parkCustomers)
-      : current.parkCustomers || [];
+    const mergedParkCustomers = mergeById(
+      current.parkCustomers || [],
+      Array.isArray(incoming.parkCustomers) ? incoming.parkCustomers : [],
+      new Set(),
+      undefined,
+      { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.parkCustomers },
+    );
 
-    const mergedParkGames = Array.isArray(incoming.parkGames)
-      ? mergeById(current.parkGames || [], incoming.parkGames)
-      : current.parkGames || [];
+    const mergedParkGames = mergeById(
+      current.parkGames || [],
+      Array.isArray(incoming.parkGames) ? incoming.parkGames : [],
+      new Set(),
+      undefined,
+      { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.parkGames },
+    );
 
-    const mergedMallTerminatedArchive = Array.isArray(incoming.mallTerminatedContractsArchive)
-      ? mergeById(
-          current.mallTerminatedContractsArchive || [],
-          incoming.mallTerminatedContractsArchive,
-        )
-      : current.mallTerminatedContractsArchive || [];
+    const mergedMallTerminatedArchive = mergeById(
+      current.mallTerminatedContractsArchive || [],
+      Array.isArray(incoming.mallTerminatedContractsArchive)
+        ? incoming.mallTerminatedContractsArchive
+        : [],
+      new Set(),
+      undefined,
+      { preferLocalOnTie },
+    );
 
     const mergedPurchaseInvoices = isAuthoritativeResetOverride
       ? Array.isArray(incoming.purchaseInvoices)
         ? incoming.purchaseInvoices
         : []
-      : Array.isArray(incoming.purchaseInvoices)
-        ? mergeById(current.purchaseInvoices || [], incoming.purchaseInvoices)
-        : current.purchaseInvoices || [];
+      : mergeById(
+          current.purchaseInvoices || [],
+          Array.isArray(incoming.purchaseInvoices) ? incoming.purchaseInvoices : [],
+          new Set(),
+          undefined,
+          { preferLocalOnTie },
+        );
 
-    const mergedInventoryItems = Array.isArray(incoming.inventoryItems)
-      ? mergeById(current.inventoryItems || [], incoming.inventoryItems)
-      : current.inventoryItems || [];
+    const mergedInventoryItems = mergeById(
+      current.inventoryItems || [],
+      Array.isArray(incoming.inventoryItems) ? incoming.inventoryItems : [],
+      new Set(),
+      undefined,
+      { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.inventoryItems },
+    );
 
-    const mergedMenuRecipes = Array.isArray(incoming.menuRecipes)
-      ? mergeById(current.menuRecipes || [], incoming.menuRecipes)
-      : current.menuRecipes || [];
+    const mergedMenuRecipes = mergeById(
+      current.menuRecipes || [],
+      Array.isArray(incoming.menuRecipes) ? incoming.menuRecipes : [],
+      new Set(),
+      undefined,
+      { preferLocalOnTie },
+    );
+
+    // Resolve active shifts against the merged shifts lists so closed/deleted shifts propagate everywhere
+    const resolveActiveShift = (localActive: any, remoteActive: any, mergedList: any[]) => {
+      const candidate = isAuthoritativeResetOverride
+        ? remoteActive
+        : preferLocalOnTie
+          ? localActive || remoteActive
+          : remoteActive || localActive;
+      if (!candidate?.id) return null;
+      const canonical = mergedList.find((s: any) => s?.id === candidate.id);
+      if (!canonical || canonical.status !== "open") {
+        return mergedList.find((s: any) => s?.status === "open") || null;
+      }
+      return canonical;
+    };
+
+    const resolvedRestaurantActiveShift = resolveActiveShift(
+      current.restaurantActiveShift,
+      incoming.restaurantActiveShift,
+      mergedRestaurantShifts,
+    );
+    const resolvedParkActiveShift = resolveActiveShift(
+      current.parkActiveShift,
+      incoming.parkActiveShift,
+      mergedParkShifts,
+    );
 
     const nextState = {
       ...current,
       _updatedAt: Math.max(
-        Number(current._updatedAt || 0),
-        Number(incoming._updatedAt || Date.now()),
-      ),
+        localStateUpdatedAt,
+        remoteStateUpdatedAt,
+      ) || Date.now(),
       production_golive_reset_2026_12_06: Boolean(
         current.production_golive_reset_2026_12_06 || incoming.production_golive_reset_2026_12_06,
       ),
       productionResetEpoch: Math.max(localResetEpoch, incomingResetEpoch),
+      deletedEntities: mergedDeletedEntities,
+      accounts: mergedAccounts,
       employees: mergedEmployees,
       deletedEmployeeIds: Array.from(deletedEmpIds),
       users: mergedUsers,
@@ -739,14 +1051,10 @@ export function applyIncomingErpPayload(
       loans: mergedLoans,
       payrolls: mergedPayrolls,
       restaurantShifts: mergedRestaurantShifts,
-      restaurantActiveShift: isAuthoritativeResetOverride
-        ? incoming.restaurantActiveShift || null
-        : current.restaurantActiveShift || null,
+      restaurantActiveShift: resolvedRestaurantActiveShift,
       restaurantRefundRecords: mergedRestaurantRefundRecords,
       parkShifts: mergedParkShifts,
-      parkActiveShift: isAuthoritativeResetOverride
-        ? incoming.parkActiveShift || null
-        : current.parkActiveShift || null,
+      parkActiveShift: resolvedParkActiveShift,
       parkTicketTransactions: mergedParkTickets,
       parkTicketItems: mergedParkTicketItems,
       parkCustomers: mergedParkCustomers,
@@ -754,21 +1062,23 @@ export function applyIncomingErpPayload(
       parkOperationalTreasuries:
         isAuthoritativeResetOverride && Array.isArray(incoming.parkOperationalTreasuries)
           ? incoming.parkOperationalTreasuries
-          : Array.isArray(incoming.parkOperationalTreasuries)
-            ? mergeById(current.parkOperationalTreasuries || [], incoming.parkOperationalTreasuries)
-            : current.parkOperationalTreasuries || [],
+          : mergeById(
+              current.parkOperationalTreasuries || [],
+              Array.isArray(incoming.parkOperationalTreasuries)
+                ? incoming.parkOperationalTreasuries
+                : [],
+              new Set(),
+              undefined,
+              { preferLocalOnTie },
+            ),
       vouchers: mergedVouchers,
       employeeCustodies: mergedEmployeeCustodies,
+      reservations: mergedReservations,
       journalEntries: mergedJournalEntries,
       deletedJournalEntries: mergedDeletedJournalEntries,
       treasuries: mergedTreasuries,
       treasuryTransactions: mergedTreasuryTransactions,
-      suppliers:
-        isAuthoritativeResetOverride && Array.isArray(incoming.suppliers)
-          ? incoming.suppliers
-          : Array.isArray(incoming.suppliers)
-            ? mergeById(current.suppliers || [], incoming.suppliers)
-            : current.suppliers || [],
+      suppliers: mergedSuppliers,
       purchaseOrders: mergedPurchaseOrders,
       inventoryDocuments: mergedInventoryDocuments,
       reconciliations: mergedReconciliations,
@@ -975,6 +1285,7 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
         Boolean(localState?.production_golive_reset_2026_12_06) &&
         ((localState?.vouchers?.length || 0) > 0 ||
           (localState?.employeeCustodies?.length || 0) > 0 ||
+          (localState?.reservations?.length || 0) > 0 ||
           (localState?.restaurantShifts?.length || 0) > 0 ||
           (localState?.parkShifts?.length || 0) > 0 ||
           (localState?.journalEntries?.length || 0) > 0 ||
@@ -999,6 +1310,7 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
         Boolean(remoteState?.production_golive_reset_2026_12_06) ||
         (remoteState?.vouchers?.length || 0) > 0 ||
         (remoteState?.employeeCustodies?.length || 0) > 0 ||
+        (remoteState?.reservations?.length || 0) > 0 ||
         (remoteState?.restaurantShifts?.length || 0) > 0 ||
         (remoteState?.parkShifts?.length || 0) > 0;
 
@@ -1295,8 +1607,9 @@ export function createAppSync(queryClient: QueryClient) {
 
   const scheduleCloudAndRealtimePush = () => {
     if (isApplyingRemoteState) return;
+    // Mark local changes pending immediately so any concurrent pull prefers local edits & tombstones
+    setPendingOfflineChanges(true);
     if (!isNavigatorOnline()) {
-      setPendingOfflineChanges(true);
       emitSyncStatusChanged();
       return;
     }
@@ -1319,7 +1632,7 @@ export function createAppSync(queryClient: QueryClient) {
       );
       if (!ok && hasCloudSession) {
         setPendingOfflineChanges(true);
-      } else {
+      } else if (ok) {
         setPendingOfflineChanges(false);
         lastSyncAtIso = new Date().toISOString();
       }
@@ -1450,6 +1763,7 @@ export function createAppSync(queryClient: QueryClient) {
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "erp_store_state" }, (chg) => {
       const nextRow = (chg as any)?.new;
+      if (!nextRow || nextRow.id === GOLIVE_RESET_CLOUD_MARKER_ID) return;
       if (nextRow?.state && typeof nextRow.state === "object") {
         applyIncomingErpPayload(nextRow.state);
         lastSyncAtIso = new Date().toISOString();

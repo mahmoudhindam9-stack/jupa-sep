@@ -36,9 +36,11 @@ import {
   RestaurantShift,
   RestaurantRefundRecord,
   JournalEntry,
+  type FinancialReservation,
 } from "@/shared/services/erpStore";
 import { canCurrentUserCloseShift } from "@/shared/services/userAuthorization";
 import { printRawHtml } from "@/shared/utils/printAccountingDocument";
+import { translator } from "@/shared/services/translationService";
 import { toast } from "sonner";
 
 interface RestaurantShiftClosingReportModalProps {
@@ -64,14 +66,21 @@ export function RestaurantShiftClosingReportModal({
 }: RestaurantShiftClosingReportModalProps) {
   const [closedResult, setClosedResult] = useState<RestaurantShift | null>(viewOnlyShift || null);
   const [closingNotes, setClosingNotes] = useState("");
+  const [actualReceivedInput, setActualReceivedInput] = useState("");
+  const [selectedReservationId, setSelectedReservationId] = useState("");
+  const [reservationAmountInput, setReservationAmountInput] = useState("");
   const [activeTab, setActiveTab] = useState<"summary" | "transactions" | "journal_entries">(
     "summary",
   );
+  const isEn = translator.getLanguage() === "en";
 
   useEffect(() => {
     if (isOpen) {
       setClosedResult(viewOnlyShift || null);
       setClosingNotes("");
+      setActualReceivedInput("");
+      setSelectedReservationId("");
+      setReservationAmountInput("");
     }
   }, [isOpen, viewOnlyShift, shiftToClose, shift]);
 
@@ -135,6 +144,38 @@ export function RestaurantShiftClosingReportModal({
   }, [shiftRefunds]);
 
   const netSalesAmount = Math.max(0, grossSales - totalRefundsAmount);
+  const currentShiftAmount = Number(netSalesAmount.toFixed(2));
+
+  const activeReservations: FinancialReservation[] = useMemo(
+    () => erpStore.getActiveReservationsForDepartment("restaurant"),
+    [isOpen, closedResult],
+  );
+
+  const selectedReservation = useMemo(
+    () => activeReservations.find((r) => r.id === selectedReservationId) || null,
+    [activeReservations, selectedReservationId],
+  );
+
+  const parsedActualReceived =
+    actualReceivedInput.trim() === "" ? null : Number(actualReceivedInput);
+  const hasValidActualReceived =
+    parsedActualReceived !== null &&
+    Number.isFinite(parsedActualReceived) &&
+    parsedActualReceived >= 0;
+  const shiftDeficit =
+    hasValidActualReceived && parsedActualReceived! < currentShiftAmount
+      ? Number((currentShiftAmount - parsedActualReceived!).toFixed(2))
+      : 0;
+  const appliedReservationAmount =
+    shiftDeficit > 0 && selectedReservation
+      ? Math.max(0, Number(reservationAmountInput || 0))
+      : 0;
+  const computedGrandTotal = hasValidActualReceived
+    ? Number((parsedActualReceived! + appliedReservationAmount).toFixed(2))
+    : 0;
+  const computedVariance = hasValidActualReceived
+    ? Number((computedGrandTotal - currentShiftAmount).toFixed(2))
+    : 0;
 
   // Payment Breakdown
   const paymentBreakdown = useMemo(() => {
@@ -260,6 +301,33 @@ export function RestaurantShiftClosingReportModal({
       toast.error("غير مصرح للكاشير بإغلاق الوردية. إغلاق الورديات متاح للمدير أو المشرف فقط.");
       return;
     }
+    if (!hasValidActualReceived) {
+      toast.error(
+        isEn
+          ? "Entering the Actual Cash Received is mandatory before closing the shift."
+          : "إدخال المبلغ الفعلي المستلم إجباري قبل إغلاق الوردية.",
+      );
+      return;
+    }
+    if (appliedReservationAmount > 0 && !selectedReservation) {
+      toast.error(
+        isEn
+          ? "Please select an active reservation to cover the deficit."
+          : "يرجى اختيار أحد الحجوزات الحالية لتغطية عجز الوردية.",
+      );
+      return;
+    }
+    if (
+      selectedReservation &&
+      appliedReservationAmount > Number(selectedReservation.remaining_amount_usd || 0) + 0.02
+    ) {
+      toast.error(
+        isEn
+          ? "Applied reservation amount exceeds the remaining reservation balance."
+          : "مبلغ الحجز المدخل يتجاوز الرصيد المتبقي من الحجز المختار.",
+      );
+      return;
+    }
 
     try {
       // Update totals on shift before closing
@@ -270,7 +338,18 @@ export function RestaurantShiftClosingReportModal({
       currentShift.refunds_count = shiftRefunds.length;
       currentShift.payment_breakdown = paymentBreakdown;
 
-      const closed = erpStore.closeRestaurantShift(currentShift.id, closingNotes);
+      const closed = erpStore.closeRestaurantShift(currentShift.id, closingNotes, {
+        expected_amount: currentShiftAmount,
+        actual_received_amount: parsedActualReceived!,
+        reservation_id:
+          shiftDeficit > 0 && selectedReservation && appliedReservationAmount > 0
+            ? selectedReservation.id
+            : undefined,
+        reservation_amount:
+          shiftDeficit > 0 && selectedReservation && appliedReservationAmount > 0
+            ? appliedReservationAmount
+            : 0,
+      });
       setClosedResult(closed);
       toast.success(
         `تم إغلاق الوردية (${closed.shift_number}) بنجاح وترحيل القيود والحركات المحاسبية!`,
@@ -449,17 +528,40 @@ export function RestaurantShiftClosingReportModal({
           <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
             <div style="background: white; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 10px;">
               <span style="color: #64748b; font-size: 11px;">💵 نقدًا (Cash):</span>
-              <span style="float: left; font-family: monospace; font-weight: bold;">${(paymentBreakdown.cash || 0).toLocaleString()} EGP</span>
+              <span style="float: left; font-family: monospace; font-weight: bold;">${(paymentBreakdown.cash || 0).toLocaleString()}</span>
             </div>
             <div style="background: white; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 10px;">
               <span style="color: #64748b; font-size: 11px;">💳 بطاقة بنكية (Card):</span>
-              <span style="float: left; font-family: monospace; font-weight: bold;">${(paymentBreakdown.card || 0).toLocaleString()} EGP</span>
+              <span style="float: left; font-family: monospace; font-weight: bold;">${(paymentBreakdown.card || 0).toLocaleString()}</span>
             </div>
             <div style="background: white; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 10px;">
               <span style="color: #64748b; font-size: 11px;">📱 محفظة إلكترونية (Wallet):</span>
-              <span style="float: left; font-family: monospace; font-weight: bold;">${(paymentBreakdown.wallet || 0).toLocaleString()} EGP</span>
+              <span style="float: left; font-family: monospace; font-weight: bold;">${(paymentBreakdown.wallet || 0).toLocaleString()}</span>
             </div>
           </div>
+          ${
+            currentShift.actual_received_amount !== undefined
+              ? `
+          <div style="margin-top: 10px; padding-top: 8px; border-top: 1px dashed #cbd5e1; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; font-size: 11px;">
+            <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 8px;">
+              <div style="color: #64748b;">مبلغ الوردية الحالي:</div>
+              <strong style="font-family: monospace;">${Number(currentShift.expected_shift_amount ?? netSalesAmount).toLocaleString()}</strong>
+            </div>
+            <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 8px;">
+              <div style="color: #64748b;">المبلغ الفعلي المستلم:</div>
+              <strong style="font-family: monospace; color: #059669;">${Number(currentShift.actual_received_amount || 0).toLocaleString()}</strong>
+            </div>
+            <div style="background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px 8px;">
+              <div style="color: #64748b;">مبلغ الحجز المضاف (دون تكرار بالخزينة):</div>
+              <strong style="font-family: monospace; color: #0f766e;">${Number(currentShift.reservation_settlement_amount || 0).toLocaleString()}${currentShift.reservation_settlement_ref ? ` (${currentShift.reservation_settlement_ref})` : ""}</strong>
+            </div>
+            <div style="background: #f0fdf4; border: 1px solid #86efac; border-radius: 6px; padding: 6px 8px;">
+              <div style="color: #166534;">الإجمالي العام للوردية:</div>
+              <strong style="font-family: monospace; color: #14532d;">${Number(currentShift.grand_total_amount ?? currentShift.actual_received_amount ?? 0).toLocaleString()}</strong>
+            </div>
+          </div>`
+              : ""
+          }
         </div>
 
         <!-- Section 1: Completed Orders & Transactions -->
@@ -682,17 +784,220 @@ export function RestaurantShiftClosingReportModal({
             </div>
 
             {currentShift?.status === "open" && (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-black text-foreground shrink-0">ملاحظات الإغلاق:</span>
-                <input
-                  type="text"
-                  value={closingNotes}
-                  onChange={(e) => setClosingNotes(e.target.value)}
-                  placeholder="ملاحظات التسليم..."
-                  className="flex-1 h-9 px-3 rounded-xl bg-background border border-border text-xs font-bold"
-                />
+              <div className="space-y-3">
+                {/* Mandatory Actual Cash Received + Conditional Reservation Deficit Settlement */}
+                <div className="rounded-2xl border border-indigo-500/30 bg-indigo-500/5 p-3.5 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="rounded-xl border border-border bg-card px-3 py-2 flex items-center justify-between">
+                      <span className="text-xs font-bold text-muted-foreground">
+                        {isEn ? "Current Shift Amount:" : "مبلغ الوردية الحالي:"}
+                      </span>
+                      <span className="font-mono font-black text-base text-foreground tabular-nums">
+                        {currentShiftAmount.toLocaleString("en-US", {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}{" "}
+                        {currentShift.currency || "USD"}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        {isEn
+                          ? "Actual Cash Received (Mandatory) *"
+                          : "المبلغ الفعلي المستلم (إلزامي) *"}
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        required
+                        value={actualReceivedInput}
+                        onChange={(e) => setActualReceivedInput(e.target.value)}
+                        placeholder={
+                          isEn
+                            ? `Enter actual cash received (e.g. ${currentShiftAmount})`
+                            : `أدخل المبلغ الفعلي المستلم (مثال: ${currentShiftAmount})`
+                        }
+                        className="w-full h-9 px-3 rounded-xl bg-background border border-indigo-400/60 text-sm font-mono font-black focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+
+                  {shiftDeficit > 0 && (
+                    <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-black text-amber-800 dark:text-amber-300">
+                          {isEn
+                            ? `Shift Deficit Detected: ${shiftDeficit.toFixed(2)} — Apply Existing Reservation`
+                            : `يوجد عجز بالوردية بقيمة ${shiftDeficit.toFixed(2)} — يمكنك إضافة مبلغ من الحجوزات الحالية`}
+                        </span>
+                        <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400">
+                          {isEn
+                            ? "Reservation cash is NOT deposited to treasury again"
+                            : "مبلغ الحجز لا يدخل الخزينة مرة أخرى (أُودع مسبقاً عند الحجز)"}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-foreground block">
+                            {isEn ? "Select Existing Reservation:" : "اختر أحد الحجوزات الحالية:"}
+                          </label>
+                          <select
+                            value={selectedReservationId}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              setSelectedReservationId(nextId);
+                              const found = activeReservations.find((r) => r.id === nextId);
+                              if (found) {
+                                const suggested = Math.min(
+                                  shiftDeficit,
+                                  Number(found.remaining_amount_usd || 0),
+                                );
+                                setReservationAmountInput(String(Number(suggested.toFixed(2))));
+                              } else {
+                                setReservationAmountInput("");
+                              }
+                            }}
+                            className="w-full h-9 px-2.5 rounded-xl bg-background border border-border text-xs font-bold"
+                          >
+                            <option value="">
+                              {activeReservations.length === 0
+                                ? isEn
+                                  ? "No active reservations available"
+                                  : "لا توجد حجوزات حالية متاحة"
+                                : isEn
+                                  ? "-- Choose a reservation --"
+                                  : "-- اختر حجزاً لتغطية العجز --"}
+                            </option>
+                            {activeReservations.map((r) => (
+                              <option key={r.id} value={r.id}>
+                                {r.reservation_number} — {r.customer_name} (
+                                {isEn ? "Rem" : "متبقي"}: $
+                                {Number(r.remaining_amount_usd || 0).toFixed(2)}
+                                {Number(r.restaurant_amount || 0) > 0
+                                  ? ` | ${isEn ? "Rest" : "مطعم"}: ${r.restaurant_amount} ${r.currency}`
+                                  : ""}
+                                )
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="text-[11px] font-bold text-foreground block">
+                            {isEn ? "Applied Reservation Amount:" : "مبلغ الحجز المضاف:"}
+                          </label>
+                          <input
+                            type="number"
+                            step="any"
+                            min="0"
+                            max={selectedReservation ? selectedReservation.remaining_amount_usd : undefined}
+                            disabled={!selectedReservation}
+                            value={reservationAmountInput}
+                            onChange={(e) => setReservationAmountInput(e.target.value)}
+                            placeholder="0.00"
+                            className="w-full h-9 px-3 rounded-xl bg-background border border-border text-sm font-mono font-black disabled:opacity-50"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {hasValidActualReceived && (
+                    <div className="grid grid-cols-3 gap-2 pt-1 border-t border-border/60 text-xs">
+                      <div className="rounded-lg bg-card border border-border px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="text-muted-foreground font-bold">
+                          {isEn ? "Cash to Treasury" : "الفعلي المستلم"}
+                        </span>
+                        <span className="font-mono font-black text-emerald-700 dark:text-emerald-400">
+                          {parsedActualReceived!.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="rounded-lg bg-card border border-border px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="text-muted-foreground font-bold">
+                          {isEn ? "Reservation Cover" : "مبلغ الحجز"}
+                        </span>
+                        <span className="font-mono font-black text-teal-700 dark:text-teal-400">
+                          {appliedReservationAmount.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 flex items-center justify-between">
+                        <span className="text-emerald-800 dark:text-emerald-300 font-black">
+                          {isEn ? "Grand Total" : "الإجمالي العام"}
+                        </span>
+                        <span className="font-mono font-black text-emerald-800 dark:text-emerald-200">
+                          {computedGrandTotal.toFixed(2)}
+                          {Math.abs(computedVariance) > 0.01 && (
+                            <span className="text-[10px] mx-1 text-rose-600">
+                              ({computedVariance > 0 ? "+" : ""}
+                              {computedVariance.toFixed(2)})
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-black text-foreground shrink-0">
+                    {isEn ? "Closing Notes:" : "ملاحظات الإغلاق:"}
+                  </span>
+                  <input
+                    type="text"
+                    value={closingNotes}
+                    onChange={(e) => setClosingNotes(e.target.value)}
+                    placeholder={isEn ? "Handover notes..." : "ملاحظات التسليم..."}
+                    className="flex-1 h-9 px-3 rounded-xl bg-background border border-border text-xs font-bold"
+                  />
+                </div>
               </div>
             )}
+
+            {currentShift?.status === "closed" &&
+              currentShift.actual_received_amount !== undefined && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 text-xs">
+                  <div>
+                    <span className="text-muted-foreground block text-[11px]">
+                      {isEn ? "Shift Amount" : "مبلغ الوردية"}
+                    </span>
+                    <strong className="font-mono font-black">
+                      {Number(currentShift.expected_shift_amount ?? netSalesAmount).toFixed(2)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground block text-[11px]">
+                      {isEn ? "Actual Received" : "الفعلي المستلم"}
+                    </span>
+                    <strong className="font-mono font-black text-emerald-700">
+                      {Number(currentShift.actual_received_amount || 0).toFixed(2)}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground block text-[11px]">
+                      {isEn ? "Reservation Applied" : "تغطية الحجز"}
+                    </span>
+                    <strong className="font-mono font-black text-teal-700">
+                      {Number(currentShift.reservation_settlement_amount || 0).toFixed(2)}
+                      {currentShift.reservation_settlement_ref
+                        ? ` (${currentShift.reservation_settlement_ref})`
+                        : ""}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-muted-foreground block text-[11px]">
+                      {isEn ? "Grand Total" : "الإجمالي العام"}
+                    </span>
+                    <strong className="font-mono font-black text-foreground">
+                      {Number(
+                        currentShift.grand_total_amount ?? currentShift.actual_received_amount ?? 0,
+                      ).toFixed(2)}
+                    </strong>
+                  </div>
+                </div>
+              )}
           </div>
         )}
 

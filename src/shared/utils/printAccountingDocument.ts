@@ -1,3 +1,5 @@
+import { translator, type AppLanguage } from "@/shared/services/translationService";
+
 export type PrintColumn = { key: string; label: string; align?: "left" | "center" | "right" };
 
 const escapeHtml = (value: unknown) => {
@@ -196,23 +198,38 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
   <title>${escapeHtml(options.title)}</title>
   <style>
     @page {
-      size: 210mm 148mm;
-      margin: 4mm;
+      size: A4 portrait;
+      margin: 0;
     }
     * { box-sizing: border-box; }
     html, body {
-      margin: 0;
-      padding: 0;
-      width: 202mm;
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 210mm;
+      min-height: 148mm;
       background: #ffffff;
       color: #0f172a;
       font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
       direction: rtl;
       text-align: right;
     }
+    .half-a4-top-slot {
+      position: relative;
+      top: 0;
+      left: 0;
+      width: 210mm;
+      height: 148mm;
+      max-height: 148mm;
+      padding: 4mm 5mm;
+      margin: 0;
+      overflow: hidden;
+      page-break-inside: avoid;
+      page-break-after: avoid;
+    }
     .voucher-sheet {
-      width: 202mm;
-      min-height: 136mm;
+      width: 100%;
+      height: 140mm;
+      max-height: 140mm;
       border: 1.8px solid #0f172a;
       border-radius: 6px;
       padding: 7px 11px;
@@ -366,6 +383,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
   </style>
 </head>
 <body>
+  <div class="half-a4-top-slot">
   <div class="voucher-sheet">
     <div>
       <div class="voucher-header">
@@ -432,10 +450,11 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       </div>
 
       <div class="footer">
-        <span>سند رسمي صادر من نظام Restocash ERP — نموذج نصف ورقة A4 (210×148mm)</span>
+        <span>سند رسمي صادر من نظام Restocash ERP — نموذج نصف ورقة A4 علوي (210×148mm)</span>
         <span>مرجع: #${escapeHtml(options.documentNo)}</span>
       </div>
     </div>
+  </div>
   </div>
 </body>
 </html>`;
@@ -444,6 +463,309 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
 export function printHalfA4VoucherDocument(options: HalfA4VoucherPrintOptions): boolean {
   if (typeof window === "undefined") return false;
   return printRawHtml(buildHalfA4VoucherHtml(options));
+}
+
+export interface ReservationReceiptPrintOptions {
+  referenceNumber: string;
+  customerName: string;
+  customerPhone: string;
+  currency: string;
+  exchangeRate?: number;
+  treasuryName: string;
+  totalAmount: number;
+  parkAmount: number;
+  restaurantAmount: number;
+  settledAmount?: number;
+  remainingAmount?: number;
+  startDatetime: string;
+  endDatetime: string;
+  description?: string;
+  status?: string;
+  createdBy?: string;
+  createdAt?: string;
+  lang?: AppLanguage;
+}
+
+export function buildHalfA4ReservationReceiptHtml(
+  options: ReservationReceiptPrintOptions,
+): string {
+  const lang: AppLanguage = options.lang || translator.getLanguage() || "ar";
+  const isEn = lang === "en";
+  const dir = isEn ? "ltr" : "rtl";
+  const alignStart = isEn ? "left" : "right";
+  const alignEnd = isEn ? "right" : "left";
+
+  const fmtAmt = (n: number) =>
+    Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const fmtDt = (iso: string) => {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString(isEn ? "en-US" : "ar-EG", {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  };
+
+  const title = isEn
+    ? `Reservation Receipt #${options.referenceNumber}`
+    : `إيصال استلام حجز #${options.referenceNumber}`;
+
+  const statusText =
+    options.status === "settled"
+      ? isEn
+        ? "Fully Settled"
+        : "تمت التصفية بالكامل"
+      : options.status === "partially_settled"
+        ? isEn
+          ? "Partially Settled"
+          : "تصفية جزئية"
+        : isEn
+          ? "Active — Deposited in Treasury"
+          : "حجز نشط — مودَع بالخزينة";
+
+  const remaining =
+    options.remainingAmount !== undefined
+      ? options.remainingAmount
+      : Math.max(0, Number(options.totalAmount || 0) - Number(options.settledAmount || 0));
+
+  return `<!doctype html>
+<html lang="${lang}" dir="${dir}">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 0;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 210mm;
+      min-height: 148mm;
+      background: #ffffff;
+      color: #0f172a;
+      font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
+      direction: ${dir};
+      text-align: ${alignStart};
+    }
+    .half-a4-top-slot {
+      position: relative;
+      top: 0;
+      left: 0;
+      width: 210mm;
+      height: 148mm;
+      max-height: 148mm;
+      padding: 4mm 5mm;
+      margin: 0;
+      overflow: hidden;
+      page-break-inside: avoid;
+      page-break-after: avoid;
+    }
+    .receipt-sheet {
+      width: 100%;
+      height: 140mm;
+      max-height: 140mm;
+      border: 1.8px solid #0f172a;
+      border-radius: 6px;
+      padding: 8px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 2px solid #0f766e;
+      padding-bottom: 6px;
+      margin-bottom: 6px;
+      gap: 8px;
+    }
+    .brand { font-size: 14px; font-weight: 900; color: #0f172a; }
+    .brand-sub { font-size: 9px; color: #64748b; margin-top: 2px; }
+    .badge {
+      display: inline-block;
+      background: #f0fdfa;
+      color: #0f766e;
+      border: 1.5px solid #5eead4;
+      border-radius: 6px;
+      padding: 3px 14px;
+      font-size: 13px;
+      font-weight: 900;
+    }
+    .status-line { font-size: 9px; color: #475569; margin-top: 2px; font-weight: bold; }
+    .doc-meta { text-align: ${alignEnd}; font-size: 9.5px; line-height: 1.45; color: #334155; }
+    .amount-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: #f0fdfa;
+      border: 1px solid #99f6e4;
+      border-radius: 6px;
+      padding: 6px 10px;
+      margin-bottom: 6px;
+    }
+    .amount-big { font-size: 16px; font-weight: 900; font-family: monospace; color: #0f766e; }
+    .info-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 5px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      padding: 6px 8px;
+      margin-bottom: 6px;
+      font-size: 9.5px;
+    }
+    .info-cell .lbl { display: block; font-size: 8.5px; color: #64748b; margin-bottom: 1px; }
+    .info-cell .val { font-weight: bold; color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; font-size: 10px; margin-bottom: 6px; }
+    th {
+      background: #f1f5f9;
+      color: #0f172a;
+      font-weight: bold;
+      padding: 5px 6px;
+      border: 1px solid #cbd5e1;
+      text-align: ${alignStart};
+      font-size: 9.5px;
+    }
+    td { border: 1px solid #cbd5e1; padding: 5px 6px; }
+    .signatures {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      text-align: center;
+      font-size: 10px;
+      color: #334155;
+      margin-top: 6px;
+    }
+    .sig-line {
+      border-top: 1px dashed #64748b;
+      margin-top: 20px;
+      padding-top: 4px;
+      font-weight: bold;
+    }
+    .footer {
+      margin-top: 5px;
+      padding-top: 4px;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      font-size: 8.5px;
+      color: #64748b;
+    }
+    @media print {
+      body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <div class="half-a4-top-slot">
+    <div class="receipt-sheet">
+      <div>
+        <div class="header">
+          <div>
+            <div class="brand">Restocash ERP</div>
+            <div class="brand-sub">${isEn ? "Financial Management — Reservations Desk" : "الإدارة المالية — قسم الحجوزات"}</div>
+          </div>
+          <div style="text-align:center">
+            <div class="badge">${isEn ? "Reservation Deposit Receipt" : "إيصال استلام حجز"}</div>
+            <div class="status-line">${escapeHtml(statusText)}</div>
+          </div>
+          <div class="doc-meta">
+            <div><strong>${isEn ? "Ref No.:" : "رقم الحجز:"}</strong> <span style="font-family:monospace">#${escapeHtml(options.referenceNumber)}</span></div>
+            <div><strong>${isEn ? "Issued:" : "تاريخ الإصدار:"}</strong> ${escapeHtml(fmtDt(options.createdAt || new Date().toISOString()))}</div>
+          </div>
+        </div>
+
+        <div class="amount-bar">
+          <div>
+            <div style="font-size:9px;color:#475569;font-weight:bold">${isEn ? "Total Reservation Deposit Received:" : "إجمالي مبلغ الحجز المستلم:"}</div>
+            <div class="amount-big">${fmtAmt(options.totalAmount)} ${escapeHtml(options.currency)}</div>
+          </div>
+          <div style="font-size:9.5px;color:#334155;font-weight:bold;text-align:${alignEnd}">
+            <div>${isEn ? "Treasury:" : "الخزينة:"} ${escapeHtml(options.treasuryName)}</div>
+            ${
+              options.exchangeRate && Number(options.exchangeRate) > 0 && options.currency !== "USD"
+                ? `<div>${isEn ? "Rate:" : "المعامل:"} $1 = ${Number(options.exchangeRate).toLocaleString("en-US")} ${escapeHtml(options.currency)}</div>`
+                : ""
+            }
+          </div>
+        </div>
+
+        <div class="info-grid">
+          <div class="info-cell">
+            <span class="lbl">${isEn ? "Customer Name" : "اسم العميل"}</span>
+            <span class="val">${escapeHtml(options.customerName)}</span>
+          </div>
+          <div class="info-cell">
+            <span class="lbl">${isEn ? "Phone Number" : "رقم التليفون"}</span>
+            <span class="val" style="font-family:monospace">${escapeHtml(options.customerPhone || "—")}</span>
+          </div>
+          <div class="info-cell">
+            <span class="lbl">${isEn ? "Reservation Start" : "بداية الحجز"}</span>
+            <span class="val">${escapeHtml(fmtDt(options.startDatetime))}</span>
+          </div>
+          <div class="info-cell">
+            <span class="lbl">${isEn ? "Reservation End" : "نهاية الحجز"}</span>
+            <span class="val">${escapeHtml(fmtDt(options.endDatetime))}</span>
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th style="width:32%">${isEn ? "Department Allocation" : "توزيع مبلغ الحجز"}</th>
+              <th style="width:22%;text-align:${alignEnd}">${isEn ? "Allocated Amount" : "المبلغ المخصص"}</th>
+              <th>${isEn ? "Statement / Notes" : "البيان والملاحظات"}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td style="font-weight:bold">${isEn ? "Park Entry Tickets (Park Shift)" : "حجز تذاكر الدخول (وردية الحديقة)"}</td>
+              <td style="text-align:${alignEnd};font-family:monospace;font-weight:bold;color:#047857">${fmtAmt(options.parkAmount)} ${escapeHtml(options.currency)}</td>
+              <td rowspan="2" style="vertical-align:top">${escapeHtml(options.description || "—")}</td>
+            </tr>
+            <tr>
+              <td style="font-weight:bold">${isEn ? "Restaurant Booking (Restaurant Shift)" : "حجز المطعم (وردية المطعم)"}</td>
+              <td style="text-align:${alignEnd};font-family:monospace;font-weight:bold;color:#0369a1">${fmtAmt(options.restaurantAmount)} ${escapeHtml(options.currency)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div>
+        <div class="signatures">
+          <div><div class="sig-line">${isEn ? "Customer Signature" : "توقيع العميل"}</div></div>
+          <div><div class="sig-line">${isEn ? "Treasury / Accountant" : "أمين الخزينة / المحاسب"}</div></div>
+          <div><div class="sig-line">${isEn ? "Management Approval" : "اعتماد الإدارة"}</div></div>
+        </div>
+        <div class="footer">
+          <span>${isEn ? "Restocash ERP — Top Half-A4 Reservation Receipt (210×148mm)" : "نظام Restocash ERP — إيصال حجز نصف ورقة A4 علوي (210×148mm)"}</span>
+          <span>${isEn ? `Remaining: ${fmtAmt(remaining)} ${escapeHtml(options.currency)}` : `المتبقي للتصفية: ${fmtAmt(remaining)} ${escapeHtml(options.currency)}`}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+export function printHalfA4ReservationReceipt(
+  options: ReservationReceiptPrintOptions,
+): boolean {
+  if (typeof window === "undefined") return false;
+  const targetLang: AppLanguage = options.lang || translator.getLanguage() || "ar";
+  return printRawHtml(buildHalfA4ReservationReceiptHtml({ ...options, lang: targetLang }), {
+    forceLang: targetLang,
+  });
 }
 
 export function printEmployeeCustodyDocument(custody: {
@@ -690,10 +1012,22 @@ export function printEmployeeCustodyDocument(custody: {
 }
 
 
-export function printRawHtml(htmlContent: string): boolean {
+export function printRawHtml(
+  htmlContent: string,
+  titleOrOptions?: string | { title?: string; forceLang?: AppLanguage },
+): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
 
   try {
+    const customTitle = typeof titleOrOptions === "string" ? titleOrOptions : titleOrOptions?.title;
+    const forceLang = typeof titleOrOptions === "object" ? titleOrOptions?.forceLang : undefined;
+    const effectiveLang: AppLanguage = forceLang || translator.getLanguage() || "ar";
+    const isEn = effectiveLang === "en";
+
+    const localizedHtml = isEn
+      ? translator.translateHtmlDocument(htmlContent, "en")
+      : htmlContent;
+
     // Remove any existing preview overlay
     const existingOverlay = document.getElementById("erp-print-preview-overlay");
     if (existingOverlay) {
@@ -701,12 +1035,14 @@ export function printRawHtml(htmlContent: string): boolean {
     }
 
     // Extract title from HTML if available
-    const titleMatch = htmlContent.match(/<title>(.*?)<\/title>/i);
-    const docTitle = titleMatch?.[1] ? titleMatch[1].trim() : "معاينة وطباعة المستند المالي";
+    const titleMatch = localizedHtml.match(/<title>(.*?)<\/title>/i);
+    const rawDocTitle =
+      customTitle || titleMatch?.[1]?.trim() || (isEn ? "Document Print Preview" : "معاينة وطباعة المستند المالي");
+    const docTitle = isEn ? translator.t(rawDocTitle, "en") : rawDocTitle;
 
     const overlay = document.createElement("div");
     overlay.id = "erp-print-preview-overlay";
-    overlay.dir = "rtl";
+    overlay.dir = isEn ? "ltr" : "rtl";
     overlay.style.cssText =
       "position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,0.82);backdrop-filter:blur(4px);display:flex;flex-direction:column;font-family:'Cairo','Tajawal',system-ui,sans-serif;";
 
@@ -721,8 +1057,12 @@ export function printRawHtml(htmlContent: string): boolean {
     titleWrap.innerHTML = `
       <span style="display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;background:#10b981;color:#fff;font-size:18px;font-weight:900;">🖨️</span>
       <div>
-        <div style="font-size:14px;font-weight:800;color:#fff;">${docTitle}</div>
-        <div style="font-size:11px;color:#94a3b8;">معاينة حية للتقرير قبل الطباعة — جاهز للطباعة المباشرة أو الحفظ كملف PDF</div>
+        <div style="font-size:14px;font-weight:800;color:#fff;">${escapeHtml(docTitle)}</div>
+        <div style="font-size:11px;color:#94a3b8;">${
+          isEn
+            ? "Live Document Preview — Ready to Print or Save as PDF"
+            : "معاينة حية للتقرير قبل الطباعة — جاهز للطباعة المباشرة أو الحفظ كملف PDF"
+        }</div>
       </div>
     `;
 
@@ -735,22 +1075,22 @@ export function printRawHtml(htmlContent: string): boolean {
     const printBtn = document.createElement("button");
     printBtn.type = "button";
     printBtn.style.cssText = `${btnStyleBase}background:#10b981;color:#ffffff;box-shadow:0 2px 8px rgba(16,185,129,0.35);`;
-    printBtn.innerHTML = "🖨️ طباعة التقرير الآن / حفظ PDF";
+    printBtn.innerHTML = isEn ? "🖨️ Print Now / Save PDF" : "🖨️ طباعة التقرير الآن / حفظ PDF";
 
     const popupBtn = document.createElement("button");
     popupBtn.type = "button";
     popupBtn.style.cssText = `${btnStyleBase}background:#2563eb;color:#ffffff;`;
-    popupBtn.innerHTML = "🗔 فتح في نافذة مستقلة";
+    popupBtn.innerHTML = isEn ? "🗔 Open in New Window" : "🗔 فتح في نافذة مستقلة";
 
     const downloadBtn = document.createElement("button");
     downloadBtn.type = "button";
     downloadBtn.style.cssText = `${btnStyleBase}background:#334155;color:#f8fafc;border:1px solid #475569;`;
-    downloadBtn.innerHTML = "📥 تنزيل التقرير";
+    downloadBtn.innerHTML = isEn ? "📥 Download Report" : "📥 تنزيل التقرير";
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.style.cssText = `${btnStyleBase}background:#e11d48;color:#ffffff;`;
-    closeBtn.innerHTML = "✕ إغلاق المعاينة";
+    closeBtn.innerHTML = isEn ? "✕ Close Preview" : "✕ إغلاق المعاينة";
 
     actionsWrap.appendChild(printBtn);
     actionsWrap.appendChild(popupBtn);
@@ -759,6 +1099,9 @@ export function printRawHtml(htmlContent: string): boolean {
 
     toolbar.appendChild(titleWrap);
     toolbar.appendChild(actionsWrap);
+
+    // Use localizedHtml for iframe, popup, and download
+    htmlContent = localizedHtml;
 
     // Preview container & iframe
     const previewContainer = document.createElement("div");
@@ -1284,8 +1627,17 @@ export interface SmartStocktakingSheetOptions {
   items: SmartStocktakingItemRow[];
 }
 
-export function printSmartStocktakingSheet(options: SmartStocktakingSheetOptions): boolean {
-  const printTime = new Date().toLocaleString("ar-EG", {
+export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOptions): string {
+  const isEn = translator.getLanguage() === "en";
+  const dir = isEn ? "ltr" : "rtl";
+  const alignStart = isEn ? "left" : "right";
+  const alignEnd = isEn ? "right" : "left";
+  const tr = (val?: string | null, fallback = "") => {
+    const raw = String(val || fallback);
+    return isEn ? translator.t(raw, "en") : raw;
+  };
+
+  const printTime = new Date().toLocaleString(isEn ? "en-US" : "ar-EG", {
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -1307,21 +1659,25 @@ export function printSmartStocktakingSheet(options: SmartStocktakingSheetOptions
       return `
       <tr>
         <td style="text-align:center;width:44px">
-          <div class="check-box-main" title="مربع علامة الفحص"></div>
+          <div class="check-box-main" title="${isEn ? "Check box" : "مربع علامة الفحص"}"></div>
         </td>
         <td style="text-align:center;font-family:monospace;font-weight:bold;width:30px">${idx + 1}</td>
         <td style="font-family:monospace;font-size:10.5px;width:85px;font-weight:bold;color:#334155">
           ${escapeHtml(item.code || item.barcode || `ITM-${idx + 1}`)}
         </td>
         <td style="font-weight:bold;font-size:12px;color:#0f172a">
-          ${escapeHtml(item.name_ar)}
-          ${isLow && !blind ? '<span class="low-badge">نقص حد أدنى</span>' : ""}
+          ${escapeHtml(tr(item.name_ar))}
+          ${
+            isLow && !blind
+              ? `<span class="low-badge">${isEn ? "Below Minimum" : "نقص حد أدنى"}</span>`
+              : ""
+          }
         </td>
         <td style="font-size:10.5px;color:#475569;width:105px">
-          ${escapeHtml(item.category || "خامات ومواد أولية")}
+          ${escapeHtml(tr(item.category, isEn ? "Raw Materials" : "خامات ومواد أولية"))}
         </td>
         <td style="text-align:center;font-weight:bold;width:55px;background:#f8fafc">
-          ${escapeHtml(item.unit || "وحدة")}
+          ${escapeHtml(tr(item.unit, isEn ? "Unit" : "وحدة"))}
         </td>
         ${
           blind
@@ -1338,31 +1694,37 @@ export function printSmartStocktakingSheet(options: SmartStocktakingSheetOptions
         </td>
         <td style="width:165px;font-size:10px;color:#334155">
           <div class="cond-row">
-            <span class="cond-item"><span class="mini-box"></span> سليم</span>
-            <span class="cond-item"><span class="mini-box"></span> تالف</span>
-            <span class="cond-item"><span class="mini-box"></span> منتهي</span>
+            <span class="cond-item"><span class="mini-box"></span> ${isEn ? "Good" : "سليم"}</span>
+            <span class="cond-item"><span class="mini-box"></span> ${isEn ? "Damaged" : "تالف"}</span>
+            <span class="cond-item"><span class="mini-box"></span> ${isEn ? "Expired" : "منتهي"}</span>
           </div>
         </td>
       </tr>`;
     })
     .join("");
 
-  const htmlContent = `<!DOCTYPE html>
-<html dir="rtl" lang="ar">
+  const titleText = options.reportTitle
+    ? tr(options.reportTitle)
+    : isEn
+      ? "Smart Inventory Stocktaking Sheet"
+      : "استمارة ومحضر الجرد الذكي للمخزون";
+
+  return `<!DOCTYPE html>
+<html dir="${dir}" lang="${isEn ? "en" : "ar"}">
 <head>
   <meta charset="utf-8" />
-  <title>قائمة الجرد الذكي للمخزون - ${escapeHtml(docNo)}</title>
+  <title>${escapeHtml(isEn ? "Smart Inventory Stocktaking Sheet" : "قائمة الجرد الذكي للمخزون")} - ${escapeHtml(docNo)}</title>
   <style>
     @page { size: A4 portrait; margin: 10mm; }
     * { box-sizing: border-box; }
     body {
-      font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
+      font-family: ${isEn ? "'Inter', 'Segoe UI', Arial, sans-serif" : "Tahoma, 'Segoe UI', Arial, sans-serif"};
       color: #0f172a;
       margin: 0;
       padding: 8px;
       background: #ffffff;
-      direction: rtl;
-      text-align: right;
+      direction: ${dir};
+      text-align: ${alignStart};
     }
     .header-box {
       display: flex;
@@ -1386,7 +1748,7 @@ export function printSmartStocktakingSheet(options: SmartStocktakingSheetOptions
       border-radius: 999px;
       display: inline-block;
     }
-    .meta-box { font-size: 10.5px; color: #334155; text-align: left; line-height: 1.5; }
+    .meta-box { font-size: 10.5px; color: #334155; text-align: ${alignEnd}; line-height: 1.5; }
     .info-bar {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -1420,7 +1782,7 @@ export function printSmartStocktakingSheet(options: SmartStocktakingSheetOptions
       padding: 7px 5px;
       border: 1px solid #0f172a;
       font-size: 10.5px;
-      text-align: right;
+      text-align: ${alignStart};
     }
     td {
       border: 1px solid #94a3b8;
@@ -1466,7 +1828,7 @@ export function printSmartStocktakingSheet(options: SmartStocktakingSheetOptions
     }
     .low-badge {
       display: inline-block;
-      margin-right: 6px;
+      margin-${isEn ? "left" : "right"}: 6px;
       padding: 1px 5px;
       font-size: 9px;
       background: #fee2e2;
@@ -1518,93 +1880,133 @@ export function printSmartStocktakingSheet(options: SmartStocktakingSheetOptions
   <div class="header-box">
     <div>
       <div class="brand">Restocash ERP</div>
-      <div class="brand-sub">نظام إدارة المستودعات والرقابة المخزنية الذكية</div>
+      <div class="brand-sub">${isEn ? "Smart Warehouse & Inventory Control System" : "نظام إدارة المستودعات والرقابة المخزنية الذكية"}</div>
     </div>
     <div style="text-align:center">
-      <div class="doc-title">${escapeHtml(options.reportTitle || "استمارة ومحضر الجرد الذكي للمخزون")}</div>
-      <div class="doc-subtitle">${blind ? "نموذج جرد أعمى للمطابقة الميدانية (بدون إظهار الرصيد الدفتري)" : "نموذج جرد تفصيلي بالمقارنة مع الرصيد الدفتري"}</div>
+      <div class="doc-title">${escapeHtml(titleText)}</div>
+      <div class="doc-subtitle">${
+        blind
+          ? isEn
+            ? "Blind Field Stocktake Form (Book Balance Hidden)"
+            : "نموذج جرد أعمى للمطابقة الميدانية (بدون إظهار الرصيد الدفتري)"
+          : isEn
+            ? "Detailed Stocktake Form Compared Against Book Balance"
+            : "نموذج جرد تفصيلي بالمقارنة مع الرصيد الدفتري"
+      }</div>
     </div>
     <div class="meta-box">
-      <div><strong>رقم محضر الجرد:</strong> ${escapeHtml(docNo)}</div>
-      <div><strong>تاريخ وتوقيت الإصدار:</strong> ${escapeHtml(printTime)}</div>
-      <div><strong>الفرع:</strong> ${escapeHtml(options.branchName || "الفرع الرئيسي")}</div>
+      <div><strong>${isEn ? "Stocktake Ref:" : "رقم محضر الجرد:"}</strong> ${escapeHtml(docNo)}</div>
+      <div><strong>${isEn ? "Issue Date & Time:" : "تاريخ وتوقيت الإصدار:"}</strong> ${escapeHtml(printTime)}</div>
+      <div><strong>${isEn ? "Branch:" : "الفرع:"}</strong> ${escapeHtml(tr(options.branchName, isEn ? "Main Branch" : "الفرع الرئيسي"))}</div>
     </div>
   </div>
 
   <div class="info-bar">
     <div class="info-cell">
-      <span class="lbl">المستودع / المخزن المستهدف:</span>
-      <span class="val">${escapeHtml(options.warehouseName || "جميع المخازن (جرد شامل)")}</span>
+      <span class="lbl">${isEn ? "Target Warehouse:" : "المستودع / المخزن المستهدف:"}</span>
+      <span class="val">${escapeHtml(tr(options.warehouseName, isEn ? "All Warehouses (Full Count)" : "جميع المخازن (جرد شامل)"))}</span>
     </div>
     <div class="info-cell">
-      <span class="lbl">إجمالي عدد الأصناف بالقائمة:</span>
-      <span class="val">${items.length} صنف مخزني</span>
+      <span class="lbl">${isEn ? "Total Items Listed:" : "إجمالي عدد الأصناف بالقائمة:"}</span>
+      <span class="val">${items.length} ${isEn ? "items" : "صنف مخزني"}</span>
     </div>
     <div class="info-cell">
-      <span class="lbl">أصناف دون الحد الأدنى:</span>
-      <span class="val" style="color:${lowStockCount > 0 ? "#dc2626" : "#15803d"}">${lowStockCount} صنف</span>
+      <span class="lbl">${isEn ? "Below Minimum Stock:" : "أصناف دون الحد الأدنى:"}</span>
+      <span class="val" style="color:${lowStockCount > 0 ? "#dc2626" : "#15803d"}">${lowStockCount} ${isEn ? "items" : "صنف"}</span>
     </div>
     <div class="info-cell">
-      <span class="lbl">${blind ? "مسؤول الجرد الميداني:" : "إجمالي القيمة الدفترية:"}</span>
-      <span class="val">${blind ? escapeHtml(options.responsiblePerson || "لجنة الجرد") : `${totalBookValue.toLocaleString("en-US", { minimumFractionDigits: 2 })}`}</span>
+      <span class="lbl">${
+        blind
+          ? isEn
+            ? "Field Count Officer:"
+            : "مسؤول الجرد الميداني:"
+          : isEn
+            ? "Total Book Value:"
+            : "إجمالي القيمة الدفترية:"
+      }</span>
+      <span class="val">${
+        blind
+          ? escapeHtml(tr(options.responsiblePerson, isEn ? "Stocktaking Committee" : "لجنة الجرد"))
+          : `${totalBookValue.toLocaleString("en-US", { minimumFractionDigits: 2 })}`
+      }</span>
     </div>
   </div>
 
   <div class="instructions-banner">
-    <span><strong>تعليمات الجرد الذكي:</strong> ضع علامة (✓) في مربع الفحص <strong>[ ☐ ]</strong> بجانب كل صنف فور عده، واكتب الكمية الفعلية وحالة الصلاحية بدقة.</span>
-    <span><strong>تاريخ الجرد الفعلي:</strong> ____ / ____ / 2026</span>
+    <span><strong>${isEn ? "Smart Stocktake Instructions:" : "تعليمات الجرد الذكي:"}</strong> ${
+      isEn
+        ? "Mark (✓) in the check box <strong>[ ☐ ]</strong> next to each item once counted, then record the actual quantity and expiry condition accurately."
+        : "ضع علامة (✓) في مربع الفحص <strong>[ ☐ ]</strong> بجانب كل صنف فور عده، واكتب الكمية الفعلية وحالة الصلاحية بدقة."
+    }</span>
+    <span><strong>${isEn ? "Actual Count Date:" : "تاريخ الجرد الفعلي:"}</strong> ____ / ____ / 2026</span>
   </div>
 
   <table>
     <thead>
       <tr>
-        <th style="text-align:center;width:44px">☐ فحص</th>
-        <th style="text-align:center;width:30px">م</th>
-        <th style="width:85px">كود الصنف</th>
-        <th>اسم الصنف المخزني</th>
-        <th style="width:105px">التصنيف</th>
-        <th style="text-align:center;width:55px">الوحدة</th>
-        ${blind ? "" : '<th style="text-align:center;width:78px">الرصيد الدفتري</th>'}
-        <th style="text-align:center;width:110px">الكمية الفعلية المعدودة</th>
-        <th style="text-align:center;width:95px">الفرق (عجز / +زيادة)</th>
-        <th style="text-align:center;width:165px">حالة الصنف والصلاحية</th>
+        <th style="text-align:center;width:44px">${isEn ? "☐ Check" : "☐ فحص"}</th>
+        <th style="text-align:center;width:30px">${isEn ? "#" : "م"}</th>
+        <th style="width:85px">${isEn ? "Item Code" : "كود الصنف"}</th>
+        <th>${isEn ? "Inventory Item Name" : "اسم الصنف المخزني"}</th>
+        <th style="width:105px">${isEn ? "Category" : "التصنيف"}</th>
+        <th style="text-align:center;width:55px">${isEn ? "Unit" : "الوحدة"}</th>
+        ${
+          blind
+            ? ""
+            : `<th style="text-align:center;width:78px">${isEn ? "Book Balance" : "الرصيد الدفتري"}</th>`
+        }
+        <th style="text-align:center;width:110px">${isEn ? "Actual Counted Qty" : "الكمية الفعلية المعدودة"}</th>
+        <th style="text-align:center;width:95px">${isEn ? "Variance (-/+)" : "الفرق (عجز / +زيادة)"}</th>
+        <th style="text-align:center;width:165px">${isEn ? "Condition & Expiry" : "حالة الصنف والصلاحية"}</th>
       </tr>
     </thead>
     <tbody>
       ${
         rowsHtml ||
-        `<tr><td colspan="${blind ? 9 : 10}" style="text-align:center;padding:24px;font-weight:bold;color:#64748b">لا توجد أصناف مخزنية مسجلة في هذا النطاق</td></tr>`
+        `<tr><td colspan="${blind ? 9 : 10}" style="text-align:center;padding:24px;font-weight:bold;color:#64748b">${
+          isEn
+            ? "No inventory items registered within this scope"
+            : "لا توجد أصناف مخزنية مسجلة في هذا النطاق"
+        }</td></tr>`
       }
     </tbody>
   </table>
 
   <div class="summary-notes">
-    <strong>ملاحظات لجنة الجرد والتسويات المقترحة (تلف / عجز / زيادة):</strong>
+    <strong>${
+      isEn
+        ? "Stocktaking Committee Notes & Proposed Adjustments (Damage / Shortage / Surplus):"
+        : "ملاحظات لجنة الجرد والتسويات المقترحة (تلف / عجز / زيادة):"
+    }</strong>
   </div>
 
   <div class="signatures">
     <div>
-      <div class="sig-line">أمين المستودع المسؤول</div>
-      <div style="font-size:9.5px;color:#64748b;margin-top:3px">الاسم والتوقيع</div>
+      <div class="sig-line">${isEn ? "Warehouse Keeper" : "أمين المستودع المسؤول"}</div>
+      <div style="font-size:9.5px;color:#64748b;margin-top:3px">${isEn ? "Name & Signature" : "الاسم والتوقيع"}</div>
     </div>
     <div>
-      <div class="sig-line">عضو / رئيس لجنة الجرد الميداني</div>
-      <div style="font-size:9.5px;color:#64748b;margin-top:3px">الاسم والتوقيع</div>
+      <div class="sig-line">${isEn ? "Field Stocktake Committee Head" : "عضو / رئيس لجنة الجرد الميداني"}</div>
+      <div style="font-size:9.5px;color:#64748b;margin-top:3px">${isEn ? "Name & Signature" : "الاسم والتوقيع"}</div>
     </div>
     <div>
-      <div class="sig-line">مراجعة واعتماد المدير المالي</div>
-      <div style="font-size:9.5px;color:#64748b;margin-top:3px">الاسم والتوقيع والختم</div>
+      <div class="sig-line">${isEn ? "Financial Manager Review & Approval" : "مراجعة واعتماد المدير المالي"}</div>
+      <div style="font-size:9.5px;color:#64748b;margin-top:3px">${isEn ? "Name, Signature & Stamp" : "الاسم والتوقيع والختم"}</div>
     </div>
   </div>
 
   <div class="footer">
-    <span>استمارة جرد ذكية معتمدة صادرة من نظام Restocash ERP</span>
-    <span>رقم المرجع: ${escapeHtml(docNo)}</span>
-    <span>يرجى حفظ الأصل الموقّع في أرشيف الرقابة المخزنية</span>
+    <span>${isEn ? "Certified Smart Stocktake Sheet issued by Restocash ERP" : "استمارة جرد ذكية معتمدة صادرة من نظام Restocash ERP"}</span>
+    <span>${isEn ? "Ref:" : "رقم المرجع:"} ${escapeHtml(docNo)}</span>
+    <span>${isEn ? "Please archive the signed original in Inventory Control records" : "يرجى حفظ الأصل الموقّع في أرشيف الرقابة المخزنية"}</span>
   </div>
 </body>
 </html>`;
+}
 
+export function printSmartStocktakingSheet(options: SmartStocktakingSheetOptions): boolean {
+  const htmlContent = buildSmartStocktakingSheetHtml(options);
   return printRawHtml(htmlContent);
 }
+
 

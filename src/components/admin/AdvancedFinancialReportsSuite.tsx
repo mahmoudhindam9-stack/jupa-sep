@@ -1217,10 +1217,9 @@ export function AdvancedFinancialReportsSuite({
 
   // Excel Export Helper
   const exportRowsToExcel = (rows: Record<string, any>[], sheetName: string, fileName: string) => {
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, sheetName.slice(0, 31));
-    XLSX.writeFile(wb, `${fileName}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    exportSheetsToXlsx(`${fileName}_${new Date().toISOString().slice(0, 10)}`, [
+      { name: sheetName, rows },
+    ]);
   };
 
   return (

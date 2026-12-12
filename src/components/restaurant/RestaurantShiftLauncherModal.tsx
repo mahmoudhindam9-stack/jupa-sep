@@ -35,6 +35,7 @@ import {
 } from "@/shared/services/userAuthorization";
 import { toast } from "sonner";
 import { useNavigate } from "@tanstack/react-router";
+import { useSettings } from "@/hooks/use-settings";
 
 interface RestaurantShiftLauncherModalProps {
   isOpen: boolean;
@@ -61,7 +62,8 @@ export function RestaurantShiftLauncherModal({
   const isCashier = currentIdentity.isCashier;
   const canCloseShifts = currentIdentity.canCloseShifts;
   const canEditExchangeRate = canCurrentUserEditExchangeRate();
-  const referenceSspRate = Number(erpStore.getExchangeRate("SSP") || 0);
+  const { exchangeRates } = useSettings();
+  const referenceSspRate = Number(exchangeRates?.SSP || erpStore.getExchangeRate("SSP") || 0);
 
   // Unified New Shift Form State (Base currency USD + mandatory SSP exchange rate)
   const [autoShiftNumber, setAutoShiftNumber] = useState("");
@@ -170,10 +172,11 @@ export function RestaurantShiftLauncherModal({
       return;
     }
 
-    const parsedShiftRate = Number(shiftExchangeRate);
-    if (!shiftExchangeRate.trim() || !Number.isFinite(parsedShiftRate) || parsedShiftRate <= 0) {
+    const trimmedRate = shiftExchangeRate.trim();
+    const parsedShiftRate = trimmedRate ? Number(trimmedRate) : referenceSspRate;
+    if (!Number.isFinite(parsedShiftRate) || parsedShiftRate <= 0) {
       toast.error(
-        "إدخال معامل الصرف (سعر الدولار مقابل الجنيه السوداني) إجباري في بداية الوردية وبقيمة أكبر من صفر",
+        "يرجى إدخال معامل صرف صحيح أكبر من صفر أو ضبط المعامل الأساسي في الشريط العلوي",
       );
       return;
     }
@@ -365,34 +368,30 @@ export function RestaurantShiftLauncherModal({
                       </div>
 
                       <div className="space-y-1.5">
-                        <Label className="text-xs font-black text-foreground flex items-center gap-1">
+                        <Label className="text-xs font-black text-foreground flex items-center gap-1 flex-wrap">
                           <span>معامل الصرف (1$ = ? جنيه سوداني SSP)</span>
-                          <span className="text-rose-600">*</span>
-                          <span className="text-[10px] font-bold text-rose-600">(إجباري)</span>
+                          <span className="text-[10px] font-bold text-emerald-600">
+                            (عند تركه فارغاً يُعتمد المعامل الأساسي في الأعلى)
+                          </span>
                         </Label>
                         <Input
                           data-testid="cashier-shift-exchange-rate-input"
                           type="number"
                           min="0.01"
                           step="any"
-                          required
                           value={shiftExchangeRate}
                           onChange={(e) => setShiftExchangeRate(e.target.value)}
                           placeholder={
                             referenceSspRate > 0
-                              ? `أدخل المعامل (المرجعي: ${referenceSspRate})`
+                              ? `افتراضي من الأعلى: ${referenceSspRate.toLocaleString()} SSP`
                               : "أدخل سعر الدولار مقابل الجنيه السوداني..."
                           }
-                          className={`h-10 rounded-xl text-xs font-mono font-black bg-background ${
-                            !shiftExchangeRate.trim()
-                              ? "border-amber-500/70 focus-visible:ring-amber-500/30"
-                              : "border-emerald-500/60"
-                          }`}
+                          className="h-10 rounded-xl text-xs font-mono font-black bg-background border-emerald-500/60"
                         />
                         {referenceSspRate > 0 && (
                           <p className="text-[10px] text-muted-foreground font-semibold">
-                            السعر المرجعي بالنظام: $1 = {referenceSspRate.toLocaleString()} SSP — لا
-                            يمكن تعديل المعامل بعد فتح الوردية إلا بصلاحية المدير
+                            المعامل الأساسي الحالي: $1 = {referenceSspRate.toLocaleString()} SSP —
+                            يُعتمد تلقائياً عند ترك الخانة فارغة، ولا يمكن تعديله بعد الفتح إلا بصلاحية المدير
                           </p>
                         )}
                       </div>

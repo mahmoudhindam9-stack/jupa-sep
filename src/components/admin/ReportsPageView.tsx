@@ -17,6 +17,7 @@ import {
   printRawHtml,
   printSmartStocktakingSheet,
 } from "@/shared/utils/printAccountingDocument";
+import { exportSheetsToXlsx } from "@/shared/utils/financialReportDates";
 import { AdvancedFinancialReportsSuite } from "@/components/admin/AdvancedFinancialReportsSuite";
 import { QualityControlReportsView } from "@/components/restaurant/QualityControlReportsView";
 import * as XLSX from "xlsx";
@@ -281,11 +282,9 @@ export function ReportsPage() {
         "المبلغ المحصل بالعملة": snap.paymentAmount,
       };
     });
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(rows);
-    ws["!views"] = [{ RTL: true }];
-    XLSX.utils.book_append_sheet(wb, ws, "المبيعات");
-    XLSX.writeFile(wb, `financial-report-${from || "all"}-${to || "all"}.xlsx`);
+    exportSheetsToXlsx(`financial-report-${from || "all"}-${to || "all"}`, [
+      { name: "المبيعات", rows },
+    ]);
   };
 
   const inventoryValue = (inventoryQuery.data ?? []).reduce(

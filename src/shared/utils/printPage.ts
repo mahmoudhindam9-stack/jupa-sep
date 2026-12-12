@@ -1,7 +1,10 @@
 import { printRawHtml } from "./printAccountingDocument";
+import { translator } from "../services/translationService";
 
 export function printCurrentPage(customTitle?: string) {
   if (typeof window === "undefined" || typeof document === "undefined") return;
+  const isEn = translator.getLanguage() === "en";
+  const dir = isEn ? "ltr" : "rtl";
 
   // Locate the most specific printable area currently visible on screen
   const targetEl =
@@ -28,11 +31,12 @@ export function printCurrentPage(customTitle?: string) {
     .map((el) => el.outerHTML)
     .join("\n");
 
-  const docTitle = customTitle || document.title || "طباعة مستند النظام";
-  const nowStr = new Date().toLocaleString("ar-EG");
+  const rawTitle = customTitle || document.title || (isEn ? "System Document Print" : "طباعة مستند النظام");
+  const docTitle = isEn ? translator.t(rawTitle, "en") : rawTitle;
+  const nowStr = new Date().toLocaleString(isEn ? "en-US" : "ar-EG");
 
   const htmlContent = `<!DOCTYPE html>
-<html dir="rtl" lang="ar">
+<html dir="${dir}" lang="${isEn ? "en" : "ar"}">
 <head>
   <meta charset="utf-8" />
   <title>${docTitle}</title>
@@ -42,8 +46,8 @@ export function printCurrentPage(customTitle?: string) {
     html, body {
       background: #ffffff !important;
       color: #0f172a !important;
-      font-family: 'Cairo', 'Tajawal', 'Segoe UI', Tahoma, sans-serif !important;
-      direction: rtl;
+      font-family: ${isEn ? "'Inter', 'Segoe UI', Arial, sans-serif" : "'Cairo', 'Tajawal', 'Segoe UI', Tahoma, sans-serif"} !important;
+      direction: ${dir};
       margin: 0 !important;
       padding: 16px !important;
       height: auto !important;
@@ -73,10 +77,10 @@ export function printCurrentPage(customTitle?: string) {
   <div class="erp-auto-print-header">
     <div>
       <h1>${docTitle}</h1>
-      <div style="font-size:11px;color:#475569;">نظام الإدارة المالية والتشغيلية الشامل — Restocash ERP</div>
+      <div style="font-size:11px;color:#475569;">${isEn ? "Integrated Financial & Operational ERP System — Restocash ERP" : "نظام الإدارة المالية والتشغيلية الشامل — Restocash ERP"}</div>
     </div>
-    <div style="font-size:11px;color:#475569;text-align:left;">
-      <div>تاريخ الطباعة: ${nowStr}</div>
+    <div style="font-size:11px;color:#475569;text-align:${isEn ? "right" : "left"};">
+      <div>${isEn ? "Print Date:" : "تاريخ الطباعة:"} ${nowStr}</div>
     </div>
   </div>
   <div class="erp-printed-body">${clone.innerHTML}</div>

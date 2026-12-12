@@ -2,6 +2,7 @@
 import { useState } from "react";
 import * as XLSX from "xlsx";
 import { erpStore, type Account, type JournalEntry } from "@/shared/services/erpStore";
+import { exportSheetsToXlsx } from "@/shared/utils/financialReportDates";
 import {
   printAccountingDocument,
   printImportReportDocument,
@@ -121,10 +122,9 @@ export function exportLedgerDocumentToExcel(rows: any[]) {
   if (!flat.length) {
     return;
   }
-  const ws = XLSX.utils.json_to_sheet(flat);
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "القيود");
-  XLSX.writeFile(wb, `القيود_المحاسبية_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  exportSheetsToXlsx(`القيود_المحاسبية_${new Date().toISOString().slice(0, 10)}`, [
+    { name: "القيود", rows: flat },
+  ]);
 }
 
 export function LedgerBottomDialogs({

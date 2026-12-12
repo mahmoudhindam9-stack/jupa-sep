@@ -41,17 +41,11 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
     state.parkTicketTransactions = [];
   });
 
-  it("requires a positive exchange rate when starting Restaurant and Park shifts", () => {
+  it("adopts main header SSP rate when exchange rate is blank, and rejects explicit <= 0", () => {
     setupUsersAndLogin("cashier", "cashier_rate_test", "كاشير اختبار المعامل");
+    const mainSspRate = erpStore.getExchangeRate("SSP");
 
-    expect(() =>
-      erpStore.startNewRestaurantShift({
-        shift_number: "وردية مطعم بدون معامل",
-        currency: "USD",
-        require_exchange_rate: true,
-      }),
-    ).toThrow(/معامل الصرف/);
-
+    // Explicit zero or negative exchange rate must still be rejected
     expect(() =>
       erpStore.startNewRestaurantShift({
         shift_number: "وردية مطعم بمعامل صفر",
@@ -61,13 +55,25 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
       }),
     ).toThrow(/معامل الصرف/);
 
-    expect(() =>
-      erpStore.startNewParkShift({
-        shift_number: "وردية حديقة بدون معامل",
-        currency: "USD",
-        require_exchange_rate: true,
-      }),
-    ).toThrow(/معامل الصرف/);
+    // Omitting exchange rate adopts the main header SSP rate seamlessly
+    const fallbackRestShift = erpStore.startNewRestaurantShift({
+      shift_number: "وردية مطعم بمعامل افتراضي",
+      currency: "USD",
+      require_exchange_rate: true,
+    });
+    expect(fallbackRestShift.ssp_exchange_rate).toBe(mainSspRate);
+    // Reset active shift before testing explicit rate
+    erpStore.getState().restaurantShifts = [];
+    erpStore.getState().restaurantActiveShift = null;
+
+    const fallbackParkShift = erpStore.startNewParkShift({
+      shift_number: "وردية حديقة بمعامل افتراضي",
+      currency: "USD",
+      require_exchange_rate: true,
+    });
+    expect(fallbackParkShift.ssp_exchange_rate).toBe(mainSspRate);
+    erpStore.getState().parkShifts = [];
+    erpStore.getState().parkActiveShift = null;
 
     const restShift = erpStore.startNewRestaurantShift({
       shift_number: "وردية مطعم بمعامل 4500",
@@ -186,7 +192,9 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
       description: "توريد مبيعات الوردية الصباحية",
     });
 
-    expect(receiptHtml).toContain("size: 210mm 148mm;");
+    expect(receiptHtml).toContain("size: A4 portrait;");
+    expect(receiptHtml).toContain("height: 148mm;");
+    expect(receiptHtml).toContain("half-a4-top-slot");
     expect(receiptHtml).toContain("سند قبض");
     expect(receiptHtml).toContain("RV-101");
     expect(receiptHtml).toContain("4,500");
@@ -210,7 +218,8 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
       description: "صيانة ألعاب الحديقة",
     });
 
-    expect(paymentHtml).toContain("size: 210mm 148mm;");
+    expect(paymentHtml).toContain("size: A4 portrait;");
+    expect(paymentHtml).toContain("height: 148mm;");
     expect(paymentHtml).toContain("سند صرف");
     expect(paymentHtml).toContain("PV-202");
   });

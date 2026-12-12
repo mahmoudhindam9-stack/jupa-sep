@@ -22,6 +22,7 @@ import { useSettings } from "@/hooks/use-settings";
 import { convertToInventoryUnit } from "@/shared/utils/inventoryUtils";
 import { inventoryService } from "@/features/inventory/services/inventoryService";
 import { printSmartStocktakingSheet } from "@/shared/utils/printAccountingDocument";
+import { exportSheetsToXlsx } from "@/shared/utils/financialReportDates";
 import {
   Pencil,
   Trash2,
@@ -3502,12 +3503,9 @@ function InventoryPage() {
                               البيان: tx.note || "",
                             };
                           });
-                          const ws = XLSX.utils.json_to_sheet(exportRows);
-                          const wb = XLSX.utils.book_new();
-                          XLSX.utils.book_append_sheet(wb, ws, "سجل_التوالف");
-                          XLSX.writeFile(
-                            wb,
-                            `سجل_التوالف_والهالك_${new Date().toISOString().split("T")[0]}.xlsx`,
+                          exportSheetsToXlsx(
+                            `سجل_التوالف_والهالك_${new Date().toISOString().split("T")[0]}`,
+                            [{ name: "سجل_التوالف", rows: exportRows }],
                           );
                         }}
                       >
@@ -3970,10 +3968,7 @@ function InventoryPage() {
                       });
                     }
 
-                    const ws = XLSX.utils.json_to_sheet(exportData);
-                    const wb = XLSX.utils.book_new();
-                    XLSX.utils.book_append_sheet(wb, ws, "التقرير");
-                    XLSX.writeFile(wb, fileName);
+                    exportSheetsToXlsx(fileName, [{ name: "التقرير", rows: exportData }]);
                   }}
                   className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs cursor-pointer"
                 >

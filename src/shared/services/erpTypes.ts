@@ -850,6 +850,14 @@ export interface ParkShift {
   notes?: string;
   total_revenue_usd?: number;
   total_transactions_count?: number;
+  expected_shift_amount?: number;
+  actual_received_amount?: number;
+  reservation_settlement_amount?: number;
+  reservation_settlement_id?: string;
+  reservation_settlement_ref?: string;
+  reservation_settlement_customer?: string;
+  grand_total_amount?: number;
+  cash_variance?: number;
 }
 
 export interface RestaurantShift {
@@ -885,6 +893,14 @@ export interface RestaurantShift {
   };
   generated_journal_refs?: string[];
   notes?: string;
+  expected_shift_amount?: number;
+  actual_received_amount?: number;
+  reservation_settlement_amount?: number;
+  reservation_settlement_id?: string;
+  reservation_settlement_ref?: string;
+  reservation_settlement_customer?: string;
+  grand_total_amount?: number;
+  cash_variance?: number;
 }
 
 export interface RestaurantRefundRecord {
@@ -964,6 +980,53 @@ export interface EmployeeCustody {
   updated_by?: string;
 }
 
+export interface ReservationSettlementRecord {
+  id: string;
+  department: "park" | "restaurant";
+  shift_id: string;
+  shift_number: string;
+  amount_in_reservation_currency: number;
+  amount_usd: number;
+  settled_at: string;
+  settled_by: string;
+  journal_ref?: string;
+  notes?: string;
+}
+
+export interface FinancialReservation {
+  id: string;
+  reservation_number: string;
+  customer_id: string;
+  customer_name: string;
+  customer_phone: string;
+  currency: "USD" | "SSP" | "EGP" | string;
+  exchange_rate: number;
+  treasury_id: string;
+  treasury_name: string;
+  park_tickets_amount: number;
+  restaurant_amount: number;
+  total_amount: number;
+  total_amount_usd: number;
+  park_settled_amount: number;
+  restaurant_settled_amount: number;
+  settled_amount: number;
+  remaining_amount: number;
+  remaining_amount_usd: number;
+  start_datetime: string;
+  end_datetime: string;
+  statement: string;
+  status: "active" | "partially_settled" | "settled";
+  treasury_transaction_id?: string;
+  treasury_delta_posted?: number;
+  treasury_currency_posted?: string;
+  journal_entry_ref?: string;
+  settlements: ReservationSettlementRecord[];
+  created_at: string;
+  created_by: string;
+  updated_at?: string;
+  updated_by?: string;
+}
+
 export interface ERPStoreState {
   branches: Branch[];
   currentBranchId: string;
@@ -973,6 +1036,7 @@ export interface ERPStoreState {
   treasuryTransactions: TreasuryTransaction[];
   vouchers: Voucher[];
   employeeCustodies?: EmployeeCustody[];
+  reservations?: FinancialReservation[];
   accounts: Account[];
   journalEntries: JournalEntry[];
   auditLogs: AuditLog[];

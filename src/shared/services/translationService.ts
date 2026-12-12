@@ -2004,6 +2004,116 @@ export const AR_TO_EN_DICTIONARY: Record<string, string> = {
   "مزامنة فورية": "Instant Sync",
   "مزامنة فورية مع قاعدة البيانات و Vercel": "Instant Sync with Supabase & Vercel",
   "التنقل السريع بين الأقسام": "Quick Module Switcher",
+
+  // === Reports, Stocktake (الجرد), Vouchers, Shifts & Reservations ===
+  "استمارة ومحضر الجرد الذكي للمخزون": "Smart Inventory Stocktake Form & Report",
+  "قائمة الجرد الذكي للمخزون": "Smart Inventory Stocktake List",
+  "نظام إدارة المستودعات والرقابة المخزنية الذكية": "Smart Warehouse & Inventory Control System",
+  "نموذج جرد أعمى للمطابقة الميدانية (بدون إظهار الرصيد الدفتري)": "Blind Stocktake Form (Book Balance Hidden)",
+  "نموذج جرد تفصيلي بالمقارنة مع الرصيد الدفتري": "Detailed Stocktake Form (With Book Balance Comparison)",
+  "رقم محضر الجرد:": "Stocktake Sheet No.:",
+  "تاريخ وتوقيت الإصدار:": "Issue Date & Time:",
+  "الفرع:": "Branch:",
+  "المستودع / المخزن المستهدف:": "Target Warehouse:",
+  "جميع المخازن (جرد شامل)": "All Warehouses (Full Stocktake)",
+  "إجمالي عدد الأصناف بالقائمة:": "Total Items in List:",
+  "أصناف دون الحد الأدنى:": "Items Below Minimum Level:",
+  "مسؤول الجرد الميداني:": "Field Stocktake Officer:",
+  "إجمالي القيمة الدفترية:": "Total Book Value:",
+  "لجنة الجرد": "Stocktake Committee",
+  "تعليمات الجرد الذكي:": "Stocktake Instructions:",
+  "ضع علامة (✓) في مربع الفحص": "Check (✓) the inspection box",
+  "بجانب كل صنف فور عده، واكتب الكمية الفعلية وحالة الصلاحية بدقة.": "next to each item after counting, and accurately record the actual quantity and expiry condition.",
+  "تاريخ الجرد الفعلي:": "Actual Stocktake Date:",
+  "فحص": "Check",
+  "كود الصنف": "Item Code",
+  "اسم الصنف المخزني": "Inventory Item Name",
+  "التصنيف": "Category",
+  "الكمية الفعلية المعدودة": "Actual Counted Qty",
+  "الفرق (عجز / +زيادة)": "Variance (-Short / +Over)",
+  "حالة الصنف والصلاحية": "Condition & Expiry",
+  "لا توجد أصناف مخزنية مسجلة في هذا النطاق": "No inventory items recorded in this scope",
+  "ملاحظات لجنة الجرد والتسويات المقترحة (تلف / عجز / زيادة):": "Stocktake Committee Notes & Proposed Adjustments (Damage / Shortage / Surplus):",
+  "أمين المستودع المسؤول": "Warehouse Keeper",
+  "عضو / رئيس لجنة الجرد الميداني": "Stocktake Committee Lead",
+  "مراجعة واعتماد المدير المالي": "Financial Manager Approval",
+  "الاسم والتوقيع": "Name & Signature",
+  "الاسم والتوقيع والختم": "Name, Signature & Stamp",
+  "استمارة جرد ذكية معتمدة صادرة من نظام Restocash ERP": "Official Smart Stocktake Form Issued by Restocash ERP",
+  "رقم المرجع:": "Reference No.:",
+  "يرجى حفظ الأصل الموقّع في أرشيف الرقابة المخزنية": "Please retain the signed original in the inventory control archive",
+  "سليم": "Good",
+  "تالف": "Damaged",
+  "منتهي": "Expired",
+  "منخفض": "Low",
+  "تقرير الجرد": "Stocktake Report",
+  "تقرير المخزون": "Inventory Report",
+  "تقرير حركة المخزون": "Inventory Movements Report",
+  "تقرير الأصناف الناقصة": "Low Stock Report",
+  "تقرير الهالك والتالف": "Waste & Damaged Stock Report",
+  "تقرير تكلفة الطعام": "Food Cost Report",
+  "تقرير إغلاق وردية كاشير المطعم والحركات المحاسبية": "Restaurant Cashier Shift Closing & Accounting Report",
+  "نظام إدارة المطعم ونقاط البيع المتكامل — ترحيل القيود اليومية والمبيعات والمرتجعات": "Integrated Restaurant POS — Daily Journal Entries, Sales & Refunds",
+  "Restocash ERP — تقرير إغلاق وردية تذاكر ومرافق الحديقة": "Restocash ERP — Park Tickets & Facilities Shift Closing Report",
+  "وثيقة محاسبية رسمية معتمدة ومرفق بها قيود الإقفال وحركات المبيعات والمرتجع": "Official Accounting Shift Closing Document with Journal Entries, Sales & Refunds",
+  "مستند رقم:": "Document No.:",
+  "تاريخ الطباعة:": "Print Date:",
+  "سند وتقرير مالي رسمي - Restocash ERP": "Official Financial Voucher & Report - Restocash ERP",
+  "نظام الإدارة المالية والمحاسبية الشامل — Restocash ERP": "Comprehensive Financial & Accounting System — Restocash ERP",
+  "نظام الإدارة المالية والتشغيلية الشامل — Restocash ERP": "Comprehensive Financial & Operations System — Restocash ERP",
+  "إعداد المحاسب / المسؤول": "Prepared By Accountant",
+  "اعتماد الإدارة المالية": "Financial Management Approval",
+  "مستند محاسبي صادر من نظام Restocash ERP": "Official Accounting Document Issued by Restocash ERP",
+  "صفحة 1 من 1": "Page 1 of 1",
+  "لا توجد بيانات ضمن الفترة المحددة": "No data available for the selected period",
+  "معاينة وطباعة المستند المالي": "Financial Document Print Preview",
+  "معاينة حية للتقرير قبل الطباعة — جاهز للطباعة المباشرة أو الحفظ كملف PDF": "Live Report Preview — Ready to Print or Save as PDF",
+  "طباعة التقرير الآن / حفظ PDF": "Print Now / Save PDF",
+  "فتح في نافذة مستقلة": "Open in New Window",
+  "تنزيل التقرير": "Download Report",
+  "إغلاق المعاينة": "Close Preview",
+  "سند رسمي صادر من نظام Restocash ERP — نموذج نصف ورقة A4 (210×148mm)": "Official Voucher — Restocash ERP — Top Half-A4 Format (210×148mm)",
+  "معتمد ومرحّل محاسبياً": "Approved & Posted",
+  "المبلغ المقبوض:": "Amount Received:",
+  "المبلغ المصروف:": "Amount Paid:",
+  "معامل الصرف:": "Exchange Rate:",
+  "إجمالي الفاتورة:": "Invoice Total:",
+  "متبقي آجل:": "Remaining Credit:",
+  "استلمنا من": "Received From",
+  "يصرف إلى": "Paid To",
+  "المودِع / الدافع": "Payer / Depositor",
+  "أمين الخزينة / المحاسب": "Cashier / Accountant",
+  "اعتماد الإدارة": "Management Approval",
+  "البند / التصنيف": "Category / Item",
+  "الحساب المحاسبي": "Ledger Account",
+  "متزن ✓": "Balanced ✓",
+  "مدين (Debit)": "Debit",
+  "دائن (Credit)": "Credit",
+  "مسمى الوردية:": "Shift Name:",
+  "الكاشير المسؤول:": "Cashier:",
+  "وقت البدء:": "Start Time:",
+  "وقت الإغلاق:": "Close Time:",
+  "عميل نقدي": "Walk-in Customer",
+  "فيزا": "Visa",
+  "آجل": "Credit",
+  "تيك أواي": "Takeaway",
+  "الحجوزات الحالية": "Current Reservations",
+  "فتح حجز جديد": "New Reservation",
+  "تعديل الحجز": "Edit Reservation",
+  "إيصال استلام حجز": "Reservation Deposit Receipt",
+  "تصفية الحجز": "Reservation Settlement",
+  "المبلغ الفعلي المستلم": "Actual Cash Received",
+  "مبلغ الوردية الحالي": "Current Shift Amount",
+  "مبلغ الحجز المضاف": "Applied Reservation Amount",
+  "الإجمالي العام للوردية": "Shift Grand Total",
+  "عجز الوردية": "Shift Deficit",
+  "حجز تذاكر الدخول (الحديقة)": "Park Entry Tickets Allocation",
+  "حجز المطعم": "Restaurant Allocation",
+  "إجمالي مبلغ الحجز": "Total Reservation Amount",
+  "تاريخ ووقت الانتهاء": "End Date & Time",
+  "تحت التصفية": "Active / Pending Settlement",
+  "تصفية جزئية": "Partially Settled",
+  "تمت التصفية": "Settled",
 };
 
 const ARABIC_CHAR_REGEX = /[\u0600-\u06FF]/;
@@ -2064,6 +2174,7 @@ export class TranslationService {
   private isObserving = false;
   private isTranslating = false;
   private observer: MutationObserver | null = null;
+  private listeners: Set<(lang: AppLanguage) => void> = new Set();
 
   constructor() {
     if (typeof window !== "undefined") {
@@ -2076,8 +2187,20 @@ export class TranslationService {
     return this.currentLang;
   }
 
+  subscribe(listener: (lang: AppLanguage) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
   setLanguage(lang: AppLanguage): void {
     this.currentLang = lang;
+    this.listeners.forEach((fn) => {
+      try {
+        fn(lang);
+      } catch {}
+    });
     if (typeof window !== "undefined") {
       localStorage.setItem("app_lang", lang);
       document.documentElement.lang = lang;
@@ -2138,6 +2261,74 @@ export class TranslationService {
     }
 
     return translated;
+  }
+
+  /**
+   * Translates a full printable HTML document (for iframes / PDF reports / stocktake sheets)
+   * into clean LTR English when targetLang is "en" (or current language is "en").
+   */
+  translateHtmlDocument(html: string, forceLang?: AppLanguage): string {
+    const targetLang = forceLang || this.currentLang;
+    if (targetLang !== "en" || !html) return html;
+
+    let result = html
+      .replace(/<html([^>]*?)\blang=["']ar["']/gi, '<html$1lang="en"')
+      .replace(/<html([^>]*?)\bdir=["']rtl["']/gi, '<html$1dir="ltr"')
+      .replace(/direction\s*:\s*rtl/gi, "direction: ltr")
+      .replace(/text-align\s*:\s*right/gi, "text-align: left")
+      .replace(/border-right\s*:/gi, "border-left:")
+      .replace(/padding-right\s*:/gi, "padding-left:")
+      .replace(/margin-right\s*:/gi, "margin-left:");
+
+    // Ensure <html ...> has dir="ltr" lang="en" if not present
+    if (!/<html[^>]*dir=/i.test(result)) {
+      result = result.replace(/<html/i, '<html lang="en" dir="ltr"');
+    }
+
+    // Use DOMParser in browser environments for exact safe text-node translation (skipping <style>/<script>)
+    if (typeof window !== "undefined" && typeof DOMParser !== "undefined") {
+      try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(result, "text/html");
+        doc.documentElement.lang = "en";
+        doc.documentElement.dir = "ltr";
+
+        if (doc.title && ARABIC_CHAR_REGEX.test(doc.title)) {
+          doc.title = this.translateTextString(doc.title);
+        }
+
+        const walker = doc.createTreeWalker(doc.body || doc.documentElement, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          const parent = node.parentElement;
+          if (
+            parent &&
+            (parent.tagName === "STYLE" ||
+              parent.tagName === "SCRIPT" ||
+              parent.tagName === "NOSCRIPT" ||
+              parent.closest(".no-translate"))
+          ) {
+            continue;
+          }
+          const val = node.nodeValue || "";
+          if (val && ARABIC_CHAR_REGEX.test(val)) {
+            node.nodeValue = this.translateTextString(val);
+          }
+        }
+        return "<!doctype html>\n" + doc.documentElement.outerHTML;
+      } catch {
+        // Fallback to regex tag-safe text translation below
+      }
+    }
+
+    // Safe non-DOM fallback (e.g. Node/Vitest without DOMParser): translate text outside <style>/<script> tags
+    const parts = result.split(/(<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>|<[^>]+>)/gi);
+    return parts
+      .map((part) => {
+        if (!part || part.startsWith("<")) return part;
+        return ARABIC_CHAR_REGEX.test(part) ? this.translateTextString(part) : part;
+      })
+      .join("");
   }
 
   private translateSingleTextNode(textNode: Text): void {

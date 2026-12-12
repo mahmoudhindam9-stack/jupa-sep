@@ -1,6 +1,7 @@
 // @ts-nocheck
 import React, { useState, useMemo, useEffect } from "react";
 import * as XLSX from "xlsx";
+import { writeLocalizedXlsxWorkbook } from "@/shared/utils/financialReportDates";
 import {
   Printer,
   FileSpreadsheet,
@@ -1063,7 +1064,7 @@ export function TreasuryReportModal({
     XLSX.utils.book_append_sheet(wb, ws2, "القيود المحاسبية");
 
     const fileName = `تقرير_الخزائن_${selectedTreasury ? selectedTreasury.name_ar.replace(/\s+/g, "_") : "مجمع"}_${new Date().toISOString().slice(0, 10)}.xlsx`;
-    XLSX.writeFile(wb, fileName);
+    writeLocalizedXlsxWorkbook(wb, fileName);
   };
 
   if (!isOpen) return null;

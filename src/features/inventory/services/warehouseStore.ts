@@ -13,6 +13,8 @@ const INVENTORY_ITEMS_KEY = "ydb_inventory_items_v2";
 const INVENTORY_INITIALIZED_KEY = "ydb_inventory_initialized_v2";
 const TRANSACTIONS_KEY = "ydb_inventory_transactions_v2";
 const DEDUCTED_ORDERS_KEY = "restocash_deducted_order_ids_v1";
+const DELETED_WAREHOUSES_KEY = "ydb_deleted_warehouses_v2";
+const DELETED_INVENTORY_ITEMS_KEY = "ydb_deleted_inventory_items_v2";
 
 const DEFAULT_WAREHOUSES: Warehouse[] = [
   {
@@ -222,6 +224,29 @@ export class LocalWarehouseStore {
     }
   }
 
+  private getDeletedMap(key: string): Record<string, number> {
+    const raw = this.getItem<Record<string, number>>(key, {});
+    return raw && typeof raw === "object" ? raw : {};
+  }
+
+  private recordDeletion(key: string, id: string, ts: number = Date.now()): void {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) return;
+    const map = this.getDeletedMap(key);
+    map[cleanId] = Math.max(Number(map[cleanId] || 0), ts);
+    this.setItem(key, map);
+  }
+
+  private clearDeletion(key: string, id: string): void {
+    const cleanId = String(id || "").trim();
+    if (!cleanId) return;
+    const map = this.getDeletedMap(key);
+    if (cleanId in map) {
+      delete map[cleanId];
+      this.setItem(key, map);
+    }
+  }
+
   getSyncSnapshot() {
     return {
       warehouses: this.getItem<Warehouse[]>(WAREHOUSES_KEY, []),
@@ -229,6 +254,8 @@ export class LocalWarehouseStore {
       warehouseInventoryItems: this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []),
       warehouseTransfers: this.getItem<WarehouseTransfer[]>(WAREHOUSE_TRANSFERS_KEY, []).slice(0, 300),
       warehouseTransactions: this.getItem<InventoryTransaction[]>(TRANSACTIONS_KEY, []).slice(0, 500),
+      deletedWarehouseIds: this.getDeletedMap(DELETED_WAREHOUSES_KEY),
+      deletedInventoryItemIds: this.getDeletedMap(DELETED_INVENTORY_ITEMS_KEY),
     };
   }
 
@@ -238,19 +265,47 @@ export class LocalWarehouseStore {
     warehouseInventoryItems?: InventoryItem[];
     warehouseTransfers?: WarehouseTransfer[];
     warehouseTransactions?: InventoryTransaction[];
+    deletedWarehouseIds?: Record<string, number>;
+    deletedInventoryItemIds?: Record<string, number>;
+    preferLocalOnTie?: boolean;
   }): boolean {
     if (typeof window === "undefined" || !window.localStorage || !snapshot) return false;
     let changed = false;
+
+    const mergeDeletionMaps = (
+      localMap: Record<string, number>,
+      remoteMap?: Record<string, number>,
+    ): Record<string, number> => {
+      const merged: Record<string, number> = { ...localMap };
+      if (remoteMap && typeof remoteMap === "object") {
+        for (const [id, rawTs] of Object.entries(remoteMap)) {
+          const ts = Number(rawTs || 0);
+          if (id && ts > 0) {
+            merged[id] = Math.max(Number(merged[id] || 0), ts);
+          }
+        }
+      }
+      return merged;
+    };
+
     const mergeListById = <T extends { id?: string; updated_at?: string; created_at?: string }>(
       localList: T[],
       remoteList: T[],
+      deletedMap: Record<string, number> = {},
     ): T[] => {
+      const isDeleted = (item: T): boolean => {
+        if (!item?.id) return true;
+        const delTs = Number(deletedMap[String(item.id)] || 0);
+        if (delTs <= 0) return false;
+        const itemTs = new Date(item.updated_at || item.created_at || 0).getTime() || 0;
+        return delTs >= itemTs;
+      };
       const map = new Map<string, T>();
       for (const item of localList) {
-        if (item?.id) map.set(String(item.id), item);
+        if (item?.id && !isDeleted(item)) map.set(String(item.id), item);
       }
       for (const item of remoteList) {
-        if (!item?.id) continue;
+        if (!item?.id || isDeleted(item)) continue;
         const id = String(item.id);
         const existing = map.get(id);
         if (!existing) {
@@ -258,7 +313,7 @@ export class LocalWarehouseStore {
         } else {
           const localTs = new Date(existing.updated_at || existing.created_at || 0).getTime() || 0;
           const remoteTs = new Date(item.updated_at || item.created_at || 0).getTime() || 0;
-          if (remoteTs >= localTs) {
+          if (remoteTs > localTs || (remoteTs === localTs && !snapshot.preferLocalOnTie)) {
             map.set(id, { ...existing, ...item });
           }
         }
@@ -268,23 +323,55 @@ export class LocalWarehouseStore {
 
     this.suppressSyncEvent = true;
     try {
-      if (Array.isArray(snapshot.warehouses) && snapshot.warehouses.length > 0) {
-        const merged = mergeListById(this.getItem<Warehouse[]>(WAREHOUSES_KEY, []), snapshot.warehouses);
+      const mergedDeletedWarehouses = mergeDeletionMaps(
+        this.getDeletedMap(DELETED_WAREHOUSES_KEY),
+        snapshot.deletedWarehouseIds,
+      );
+      const mergedDeletedItems = mergeDeletionMaps(
+        this.getDeletedMap(DELETED_INVENTORY_ITEMS_KEY),
+        snapshot.deletedInventoryItemIds,
+      );
+
+      if (Object.keys(mergedDeletedWarehouses).length > 0) {
+        this.setItem(DELETED_WAREHOUSES_KEY, mergedDeletedWarehouses);
+      }
+      if (Object.keys(mergedDeletedItems).length > 0) {
+        this.setItem(DELETED_INVENTORY_ITEMS_KEY, mergedDeletedItems);
+      }
+
+      if (Array.isArray(snapshot.warehouses) || Object.keys(mergedDeletedWarehouses).length > 0) {
+        const merged = mergeListById(
+          this.getItem<Warehouse[]>(WAREHOUSES_KEY, []),
+          Array.isArray(snapshot.warehouses) ? snapshot.warehouses : [],
+          mergedDeletedWarehouses,
+        );
         this.setItem(WAREHOUSES_KEY, merged);
         changed = true;
       }
-      if (Array.isArray(snapshot.warehouseInventory) && snapshot.warehouseInventory.length > 0) {
+      if (
+        Array.isArray(snapshot.warehouseInventory) ||
+        Object.keys(mergedDeletedWarehouses).length > 0 ||
+        Object.keys(mergedDeletedItems).length > 0
+      ) {
         const merged = mergeListById(
           this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []),
-          snapshot.warehouseInventory,
+          Array.isArray(snapshot.warehouseInventory) ? snapshot.warehouseInventory : [],
+        ).filter(
+          (row) =>
+            !mergedDeletedWarehouses[String(row.warehouse_id)] &&
+            !mergedDeletedItems[String(row.inventory_id)],
         );
         this.setItem(WAREHOUSE_INV_KEY, merged);
         changed = true;
       }
-      if (Array.isArray(snapshot.warehouseInventoryItems) && snapshot.warehouseInventoryItems.length > 0) {
+      if (
+        Array.isArray(snapshot.warehouseInventoryItems) ||
+        Object.keys(mergedDeletedItems).length > 0
+      ) {
         const merged = mergeListById(
           this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []),
-          snapshot.warehouseInventoryItems,
+          Array.isArray(snapshot.warehouseInventoryItems) ? snapshot.warehouseInventoryItems : [],
+          mergedDeletedItems,
         );
         this.setItem(INVENTORY_ITEMS_KEY, merged);
         changed = true;
@@ -317,9 +404,12 @@ export class LocalWarehouseStore {
 
   // --- Warehouses ---
   getWarehouses(): Warehouse[] {
-    let list = this.getItem<Warehouse[]>(WAREHOUSES_KEY, []);
-    if (list.length === 0) {
-      list = DEFAULT_WAREHOUSES;
+    const deletedMap = this.getDeletedMap(DELETED_WAREHOUSES_KEY);
+    let list = this.getItem<Warehouse[]>(WAREHOUSES_KEY, []).filter(
+      (w) => w?.id && !deletedMap[String(w.id)],
+    );
+    if (list.length === 0 && Object.keys(deletedMap).length === 0) {
+      list = DEFAULT_WAREHOUSES.filter((w) => !deletedMap[String(w.id)]);
       this.setItem(WAREHOUSES_KEY, list);
     }
     return list;
@@ -390,8 +480,12 @@ export class LocalWarehouseStore {
     if (wh.is_default) {
       throw new Error("لا يمكن حذف المخزن الافتراضي للمطعم");
     }
+    this.recordDeletion(DELETED_WAREHOUSES_KEY, id);
     list = list.filter((w) => w.id !== id);
     this.saveWarehouses(list);
+
+    const whInv = this.getWarehouseInventory().filter((r) => r.warehouse_id !== id);
+    this.saveWarehouseInventory(whInv);
   }
 
   // --- Inventory Items ---
@@ -454,6 +548,7 @@ export class LocalWarehouseStore {
     let item: InventoryItem;
 
     if (id) {
+      this.clearDeletion(DELETED_INVENTORY_ITEMS_KEY, id);
       const idx = list.findIndex((i) => i.id === id);
       if (idx !== -1) {
         list[idx] = {
@@ -525,6 +620,7 @@ export class LocalWarehouseStore {
   }
 
   deleteInventoryItem(id: string): void {
+    this.recordDeletion(DELETED_INVENTORY_ITEMS_KEY, id);
     let list = this.getInventory();
     list = list.filter((i) => i.id !== id);
     this.saveInventory(list);

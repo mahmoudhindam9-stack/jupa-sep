@@ -39,6 +39,7 @@ const getLineBaseValue = (
 import { AccountSearchSelect } from "@/components/AccountSearchSelect";
 import { VouchersLedgerSection } from "@/components/admin/VouchersLedgerSection";
 import { EmployeeCustodiesPanel } from "@/components/admin/EmployeeCustodiesPanel";
+import { CurrentReservationsPanel } from "@/components/admin/CurrentReservationsPanel";
 import { AccountsPage } from "@/components/admin/AccountsPageView";
 import { TreasuryManagementView } from "@/components/admin/TreasuryManagementView";
 import { TreasuryReportModal } from "@/components/admin/TreasuryReportModal";
@@ -3488,6 +3489,8 @@ function LedgerPage() {
                   </div>
                 )}
               </div>
+
+              <CurrentReservationsPanel />
 
               <EmployeeCustodiesPanel
                 onOpenDisburseVoucher={

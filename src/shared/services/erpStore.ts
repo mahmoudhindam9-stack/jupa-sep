@@ -16,6 +16,7 @@ import {
   type EmployeeLoan,
   type ERPStoreState,
   type ExtendedInventoryItem,
+  type FinancialReservation,
   type InventoryDocument,
   type InventoryDocumentItem,
   type InventorySettings,
@@ -626,6 +627,19 @@ export class ERPStore {
             balance: 0,
           },
         ];
+        const parsedDeletedEntities: Record<string, Record<string, number>> =
+          parsed.deletedEntities && typeof parsed.deletedEntities === "object"
+            ? parsed.deletedEntities
+            : {};
+        const deletedTreasuryIds = new Set<string>(
+          Object.keys(parsedDeletedEntities.treasuries || {}),
+        );
+        const deletedAccountCodes = new Set<string>(
+          Object.keys(parsedDeletedEntities.accounts || {}),
+        );
+
+        treasuries = treasuries.filter((t) => t && t.id && !deletedTreasuryIds.has(String(t.id)));
+
         const validSalesContainerIds = new Set(defaultSalesContainers.map((c) => c.id));
         let mainCashier = treasuries.find(
           (t) =>
@@ -633,7 +647,7 @@ export class ERPStore {
             t.linked_to_restaurant ||
             (t.name_ar && t.name_ar.includes("الكاشير")),
         );
-        if (!mainCashier) {
+        if (!mainCashier && !deletedTreasuryIds.has("tr-1")) {
           mainCashier = {
             id: "tr-1",
             branch_id: "branch-1",
@@ -652,7 +666,7 @@ export class ERPStore {
             containers: defaultSalesContainers,
           };
           treasuries.push(mainCashier);
-        } else {
+        } else if (mainCashier) {
           mainCashier.id = "tr-1";
           mainCashier.name_ar = "خزينة الكاشير";
           mainCashier.linked_to_restaurant = true;
@@ -671,20 +685,25 @@ export class ERPStore {
         });
         const seenTreasuryIds = /* @__PURE__ */ new Set();
         treasuries = treasuries.filter((t) => {
-          if (!t.id || seenTreasuryIds.has(t.id)) return false;
+          if (!t.id || seenTreasuryIds.has(t.id) || deletedTreasuryIds.has(String(t.id))) return false;
           seenTreasuryIds.add(t.id);
           return true;
         });
         const loadedAccounts =
           parsed.accounts !== void 0 && Array.isArray(parsed.accounts)
-            ? parsed.accounts.map((a) => ({
-                ...a,
-                level: a.level ?? 2,
-                status: a.status ?? "active",
-              }))
-            : [...DEFAULT_ACCOUNTS];
+            ? parsed.accounts
+                .filter((a) => a && !deletedAccountCodes.has(String(a.code)))
+                .map((a) => ({
+                  ...a,
+                  level: a.level ?? 2,
+                  status: a.status ?? "active",
+                }))
+            : DEFAULT_ACCOUNTS.filter((a) => !deletedAccountCodes.has(String(a.code)));
         ORACLE_MIGRATION_ACCOUNTS.forEach((oracleAcc) => {
-          if (!loadedAccounts.some((a) => a.code === oracleAcc.code))
+          if (
+            !deletedAccountCodes.has(String(oracleAcc.code)) &&
+            !loadedAccounts.some((a) => a.code === oracleAcc.code)
+          )
             loadedAccounts.push({
               ...oracleAcc,
               balance: 0,
@@ -702,6 +721,7 @@ export class ERPStore {
         DEFAULT_TREASURIES.forEach((dt) => {
           if (
             dt.id !== "tr-admin-usd" &&
+            !deletedTreasuryIds.has(dt.id) &&
             !loadedTreasuries.some((lt) => lt.id === dt.id || lt.deleted)
           )
             loadedTreasuries.push({ ...dt });
@@ -802,6 +822,12 @@ export class ERPStore {
                 deleted: !!v.deleted,
               }))
             : [],
+          employeeCustodies: isFreshFinancialStart && Array.isArray(parsed.employeeCustodies)
+            ? parsed.employeeCustodies
+            : [],
+          reservations: isFreshFinancialStart && Array.isArray(parsed.reservations)
+            ? parsed.reservations
+            : [],
           accounts: loadedAccounts,
           journalEntries: loadedJournalEntries,
           auditLogs: isFreshFinancialStart ? parsed.auditLogs || [] : [],
@@ -844,11 +870,16 @@ export class ERPStore {
           wipe_journal_entries_2026_08_18_v3: true,
           employees: resolvedEmployees,
           deletedEmployeeIds: resolvedDeletedEmployeeIds,
+          deletedEntities: parsedDeletedEntities,
           attendance: isFreshFinancialStart ? parsed.attendance || [] : [],
           loans: isFreshFinancialStart ? parsed.loans || [] : [],
           payrolls: isFreshFinancialStart ? parsed.payrolls || [] : [],
           mallShops:
-            parsed.mallShops && parsed.mallShops.length > 0 ? parsed.mallShops : DEFAULT_MALL_SHOPS,
+            Array.isArray(parsed.mallShops) &&
+            (parsed.mallShops.length > 0 ||
+              Object.keys(parsedDeletedEntities.mallShops || {}).length > 0)
+              ? parsed.mallShops
+              : DEFAULT_MALL_SHOPS,
           mallCustomFieldDefinitions:
             Array.isArray(parsed.mallCustomFieldDefinitions) &&
             parsed.mallCustomFieldDefinitions.length > 0
@@ -860,7 +891,9 @@ export class ERPStore {
           mallGardenExpenses: isFreshFinancialStart && Array.isArray(parsed.mallGardenExpenses) ? parsed.mallGardenExpenses : [],
           mallTerminatedContractsArchive: isFreshFinancialStart ? parsed.mallTerminatedContractsArchive || [] : [],
           parkTicketItems:
-            parsed.parkTicketItems && parsed.parkTicketItems.length > 0
+            Array.isArray(parsed.parkTicketItems) &&
+            (parsed.parkTicketItems.length > 0 ||
+              Object.keys(parsedDeletedEntities.parkTicketItems || {}).length > 0)
               ? parsed.parkTicketItems
               : DEFAULT_PARK_TICKET_ITEMS,
           parkCustomers:
@@ -1221,6 +1254,7 @@ export class ERPStore {
       treasuryTransactions: [],
       vouchers: [],
       employeeCustodies: [],
+      reservations: [],
       accounts: DEFAULT_ACCOUNTS,
       journalEntries: [],
       auditLogs: [],
@@ -1268,7 +1302,31 @@ export class ERPStore {
       financial_transactions_zero_reset_2026_10_26: true,
       production_golive_reset_2026_12_06: true,
       productionResetEpoch: PRODUCTION_GOLIVE_RESET_EPOCH,
+      deletedEntities: {},
     };
+  }
+  recordEntityDeletion(collection: string, id: string | undefined | null, ts: number = Date.now()) {
+    const cleanId = String(id || "").trim();
+    if (!collection || !cleanId) return;
+    if (!this.state.deletedEntities || typeof this.state.deletedEntities !== "object") {
+      this.state.deletedEntities = {};
+    }
+    if (
+      !this.state.deletedEntities[collection] ||
+      typeof this.state.deletedEntities[collection] !== "object"
+    ) {
+      this.state.deletedEntities[collection] = {};
+    }
+    const prev = Number(this.state.deletedEntities[collection][cleanId] || 0);
+    this.state.deletedEntities[collection][cleanId] = Math.max(prev, ts);
+  }
+  clearEntityDeletion(collection: string, id: string | undefined | null) {
+    const cleanId = String(id || "").trim();
+    if (!collection || !cleanId || !this.state.deletedEntities?.[collection]) return;
+    delete this.state.deletedEntities[collection][cleanId];
+  }
+  getDeletedEntityIds(collection: string): Record<string, number> {
+    return (this.state.deletedEntities && this.state.deletedEntities[collection]) || {};
   }
   saveState() {
     if (this.state.journalEntries) this.state.journalEntries = [...this.state.journalEntries];
@@ -1342,6 +1400,9 @@ export class ERPStore {
   }
   getState() {
     return this.state;
+  }
+  getTreasuries() {
+    return (this.state.treasuries || []).filter((t: any) => t && !t.deleted);
   }
   getCurrentBranch() {
     return (
@@ -2368,6 +2429,8 @@ export class ERPStore {
       return { success: false, blocked: true, reason: check.reason };
     }
     sup.deleted = true;
+    (sup as any).updated_at = new Date().toISOString();
+    this.recordEntityDeletion("suppliers", id);
     this.saveState();
     this.logAction("ADMIN", "حذف مورد", `تم حذف المورد: ${sup.name_ar} (#${id})`, "DELETE");
     this.notify();
@@ -2381,7 +2444,7 @@ export class ERPStore {
       if (payload.category !== undefined) {
         nextPayload.category = this.normalizeSupplierCategory(payload.category);
       }
-      Object.assign(sup, nextPayload);
+      Object.assign(sup, nextPayload, { updated_at: new Date().toISOString() });
       const targetCode = payload.account_code || sup.account_code;
       if (targetCode) {
         const acc = this.state.accounts.find((a) => a.code === targetCode);
@@ -2402,6 +2465,7 @@ export class ERPStore {
     const sup = this.state.suppliers.find((s) => s.id === id);
     if (sup) {
       sup.balance += amount;
+      (sup as any).updated_at = new Date().toISOString();
       this.saveState();
       this.notify();
     }
@@ -2712,6 +2776,7 @@ export class ERPStore {
       }
     }
 
+    const nowIso = new Date().toISOString();
     const treasury = {
       id: customId || "tr-" + Date.now(),
       branch_id: customBranchId || this.state.currentBranchId,
@@ -2728,7 +2793,13 @@ export class ERPStore {
       deleted: false,
       containers: resolvedContainers,
       linked_to_restaurant: resolvedLinked,
+      created_at: nowIso,
+      updated_at: nowIso,
     };
+    this.clearEntityDeletion("treasuries", treasury.id);
+    if (finalAccountCode) {
+      this.clearEntityDeletion("accounts", finalAccountCode);
+    }
     this.state.treasuries.push(treasury);
     this.recalculateAccountBalances();
     this.saveState();
@@ -2744,11 +2815,12 @@ export class ERPStore {
   updateTreasury(id, payload) {
     const tr = this.state.treasuries.find((t) => t.id === id);
     if (tr) {
-      Object.assign(tr, payload);
+      Object.assign(tr, payload, { updated_at: new Date().toISOString() });
       if (tr.account_code && payload?.name_ar) {
         const linkedAcc = this.state.accounts.find((a) => a.code === tr.account_code);
         if (linkedAcc) {
           linkedAcc.name_ar = payload.name_ar;
+          (linkedAcc as any).updated_at = new Date().toISOString();
         }
       }
       this.saveState();
@@ -2881,6 +2953,7 @@ export class ERPStore {
       const oldState = tr.is_open;
       tr.is_open = isOpen;
       tr.status = isOpen ? "active" : "closed";
+      (tr as any).updated_at = new Date().toISOString();
       this.saveState();
       this.logAction(
         "ADMIN",
@@ -2904,6 +2977,7 @@ export class ERPStore {
       tr.deleted = true;
       tr.is_open = false;
       this.state.treasuries.splice(trIndex, 1);
+      this.recordEntityDeletion("treasuries", id);
       this.saveState();
       this.logAction("ADMIN", "حذف خزينة", `تم حذف الخزينة ${tr.name_ar}`, "DELETE");
       this.notify();
@@ -2928,6 +3002,7 @@ export class ERPStore {
     this.state.reconciliations.unshift(recon);
     tr.balance = actualCount;
     tr.available_balance = actualCount;
+    (tr as any).updated_at = new Date().toISOString();
     this.postReconciliationJournal(recon, tr);
     this.saveState();
     this.logAction(
@@ -3034,6 +3109,8 @@ export class ERPStore {
         if (cnt) cnt.balance -= amount;
       }
     }
+    const txNowIso = /* @__PURE__ */ new Date().toISOString();
+    (tr as any).updated_at = txNowIso;
     const tx = {
       id: "tx-" + Date.now() + "-" + Math.random().toString(36).substr(2, 4),
       branch_id: this.state.currentBranchId,
@@ -3044,7 +3121,7 @@ export class ERPStore {
       payment_method: paymentMethod || "cash",
       note,
       related_entity_id: relatedId,
-      created_at: /* @__PURE__ */ new Date().toISOString(),
+      created_at: txNowIso,
     };
     this.state.treasuryTransactions.unshift(tx);
     this.saveState();
@@ -3245,7 +3322,9 @@ export class ERPStore {
       system_binding,
       currency,
       sync_status: system_binding && system_binding !== "none" ? "pending" : "synced",
-    };
+      updated_at: new Date().toISOString(),
+    } as Account;
+    this.clearEntityDeletion("accounts", cleanCode);
     this.state.accounts.push(account);
     this.recalculateAccountBalances();
     this.saveState();
@@ -3273,6 +3352,7 @@ export class ERPStore {
     }
     if (acc) {
       acc.status = status;
+      (acc as any).updated_at = new Date().toISOString();
       this.saveState();
       this.logAction(
         "ADMIN",
@@ -3338,6 +3418,11 @@ export class ERPStore {
     }
     const oldBinding = acc.system_binding;
     Object.assign(acc, payload);
+    (acc as any).updated_at = new Date().toISOString();
+    if (payload.code && payload.code.trim() !== code) {
+      this.recordEntityDeletion("accounts", code);
+      this.clearEntityDeletion("accounts", acc.code);
+    }
     if (payload.system_binding !== void 0 && payload.system_binding !== oldBinding)
       acc.sync_status = payload.system_binding !== "none" ? "pending" : "synced";
     this.recalculateAccountBalances();
@@ -3468,6 +3553,7 @@ export class ERPStore {
     }
 
     this.state.accounts.splice(index, 1);
+    this.recordEntityDeletion("accounts", code);
     this.recalculateAccountBalances();
     this.saveState();
     this.logAction(
@@ -6498,6 +6584,10 @@ export class ERPStore {
         nextTreasury.balance -= nextAmount;
       }
       nextTreasury.available_balance = nextTreasury.balance;
+      (nextTreasury as any).updated_at = nowIso;
+      if (oldTreasury && oldTreasury.id !== nextTreasury.id) {
+        (oldTreasury as any).updated_at = nowIso;
+      }
 
       const linkedTx = (this.state.treasuryTransactions || []).find(
         (tx) => tx.related_entity_id === voucher.id,
@@ -6834,6 +6924,8 @@ export class ERPStore {
     vch.deleted_at = nowIso;
     vch.deleted_by = currentUser;
     vch.deleted_reason = delReason;
+    (vch as any).updated_at = nowIso;
+    this.recordEntityDeletion("vouchers", id);
 
     if (!Array.isArray(vch.audit_history)) {
       vch.audit_history = [];
@@ -8395,6 +8487,7 @@ export class ERPStore {
             location_zone: nextLocationZone,
             location_override: nextLocationOverride,
             custom_fields: nextCustomFields,
+            updated_at: new Date().toISOString(),
           }
         : s,
     );
@@ -8541,6 +8634,12 @@ export class ERPStore {
     });
   }
   deleteMallShop(id) {
+    this.recordEntityDeletion("mallShops", id);
+    (this.state.mallPayments || []).forEach((p) => {
+      if (p.shop_id === id && p.id) {
+        this.recordEntityDeletion("mallPayments", p.id);
+      }
+    });
     this.state.mallShops = (this.state.mallShops || []).filter((s) => s.id !== id);
     this.state.mallPayments = (this.state.mallPayments || []).filter((p) => p.shop_id !== id);
     this.saveState();
@@ -8636,6 +8735,7 @@ export class ERPStore {
     }
   }
   deleteMallPayment(id) {
+    this.recordEntityDeletion("mallPayments", id);
     this.state.mallPayments = (this.state.mallPayments || []).filter((p) => p.id !== id);
     this.saveState();
     this.logAction("ADMIN", "حذف دفعة إيجار", `تم حذف دفعة الإيجار رقم ${id}`, "DELETE");
@@ -8706,6 +8806,7 @@ export class ERPStore {
     }
   }
   deleteMallGardenRevenue(id) {
+    this.recordEntityDeletion("mallGardenRevenues", id);
     this.state.mallGardenRevenues = (this.state.mallGardenRevenues || []).filter(
       (r) => r.id !== id,
     );
@@ -8779,6 +8880,7 @@ export class ERPStore {
     }
   }
   deleteMallGardenExpense(id) {
+    this.recordEntityDeletion("mallGardenExpenses", id);
     this.state.mallGardenExpenses = (this.state.mallGardenExpenses || []).filter(
       (e) => e.id !== id,
     );
@@ -9275,7 +9377,7 @@ export class ERPStore {
 
   updateParkTicketItem(id: string, updates: Partial<ParkTicketItem>) {
     this.state.parkTicketItems = (this.state.parkTicketItems || DEFAULT_PARK_TICKET_ITEMS).map(
-      (t) => (t.id === id ? { ...t, ...updates } : t),
+      (t) => (t.id === id ? { ...t, ...updates, updated_at: new Date().toISOString() } : t),
     );
     this.saveState();
     this.logAction("ADMIN", "تحديث تذكرة", `تم تحديث بيانات التذكرة رقم ${id}`, "UPDATE");
@@ -9283,6 +9385,7 @@ export class ERPStore {
 
   deleteParkTicketItem(id: string) {
     const item = (this.state.parkTicketItems || DEFAULT_PARK_TICKET_ITEMS).find((t) => t.id === id);
+    this.recordEntityDeletion("parkTicketItems", id);
     this.state.parkTicketItems = (this.state.parkTicketItems || DEFAULT_PARK_TICKET_ITEMS).filter(
       (t) => t.id !== id,
     );
@@ -9524,7 +9627,7 @@ export class ERPStore {
     let updatedCust: ParkCustomer | undefined;
     this.state.parkCustomers = this.getParkCustomers().map((c) => {
       if (c.id !== id) return c;
-      const next = { ...c, ...updates };
+      const next = { ...c, ...updates, updated_at: new Date().toISOString() };
       updatedCust = next;
       if (next.account_code) {
         const acc = (this.state.accounts || []).find((a) => a.code === next.account_code);
@@ -9556,6 +9659,7 @@ export class ERPStore {
       return { success: false, blocked: true, reason: check.reason };
     }
     const existing = this.getParkCustomers().find((c) => c.id === id);
+    this.recordEntityDeletion("parkCustomers", id);
     this.state.parkCustomers = this.getParkCustomers().filter((c) => c.id !== id);
     this.saveState();
     if (existing) {
@@ -9572,7 +9676,11 @@ export class ERPStore {
   updateParkOperationalTreasuryLink(id: string, realTreasuryId: string) {
     this.state.parkOperationalTreasuries = (
       this.state.parkOperationalTreasuries || DEFAULT_PARK_OPERATIONAL_TREASURIES
-    ).map((t) => (t.id === id ? { ...t, linked_real_treasury_id: realTreasuryId } : t));
+    ).map((t) =>
+      t.id === id
+        ? { ...t, linked_real_treasury_id: realTreasuryId, updated_at: new Date().toISOString() }
+        : t,
+    );
     this.saveState();
     this.logAction(
       "ADMIN",
@@ -9718,21 +9826,13 @@ export class ERPStore {
     }
 
     const rawProvidedRate =
-      payload.ssp_exchange_rate !== undefined ? payload.ssp_exchange_rate : payload.exchange_rate;
-    if (payload.require_exchange_rate) {
-      if (
-        rawProvidedRate === undefined ||
-        rawProvidedRate === null ||
-        !Number.isFinite(Number(rawProvidedRate)) ||
-        Number(rawProvidedRate) <= 0
-      ) {
-        throw new Error(
-          "إدخال معامل الصرف (سعر الدولار مقابل الجنيه السوداني) إجباري عند فتح الوردية وبقيمة أكبر من صفر.",
-        );
-      }
-    } else if (
+      payload.ssp_exchange_rate !== undefined && payload.ssp_exchange_rate !== null && String(payload.ssp_exchange_rate).trim() !== ""
+        ? payload.ssp_exchange_rate
+        : payload.exchange_rate !== undefined && payload.exchange_rate !== null && String(payload.exchange_rate).trim() !== ""
+          ? payload.exchange_rate
+          : undefined;
+    if (
       rawProvidedRate !== undefined &&
-      rawProvidedRate !== null &&
       (!Number.isFinite(Number(rawProvidedRate)) || Number(rawProvidedRate) <= 0)
     ) {
       throw new Error("معامل الصرف يجب أن يكون رقماً صحيحاً أكبر من صفر.");
@@ -9745,16 +9845,22 @@ export class ERPStore {
         : `وردية تذاكر #${(this.state.parkShifts?.length || 0) + 1} - ${new Date().toLocaleDateString("ar-EG")}`;
 
     const chosenCurrency = (payload.currency || "USD").toUpperCase();
+    const fallbackMainSspRate = Math.max(1, Number(this.getExchangeRate("SSP") || 1));
     const chosenRate =
-      rawProvidedRate !== undefined && rawProvidedRate !== null && Number(rawProvidedRate) > 0
+      rawProvidedRate !== undefined && Number(rawProvidedRate) > 0
         ? Number(rawProvidedRate)
-        : this.getExchangeRate(chosenCurrency);
+        : chosenCurrency === "SSP"
+          ? fallbackMainSspRate
+          : fallbackMainSspRate;
     const resolvedSspRate =
-      payload.ssp_exchange_rate && Number(payload.ssp_exchange_rate) > 0
+      payload.ssp_exchange_rate !== undefined &&
+      payload.ssp_exchange_rate !== null &&
+      String(payload.ssp_exchange_rate).trim() !== "" &&
+      Number(payload.ssp_exchange_rate) > 0
         ? Number(payload.ssp_exchange_rate)
-        : chosenRate > 1
-          ? chosenRate
-          : Number(this.getExchangeRate("SSP") || chosenRate);
+        : rawProvidedRate !== undefined && Number(rawProvidedRate) > 0
+          ? Number(rawProvidedRate)
+          : fallbackMainSspRate;
     const openingBalance = Number(payload.opening_balance || 0);
     const openingNotes = payload.opening_notes ?? payload.notes;
 
@@ -9841,11 +9947,13 @@ export class ERPStore {
     }
 
     const oldName = shift.shift_number;
-    Object.assign(shift, normalizedUpdates);
+    Object.assign(shift, normalizedUpdates, { updated_at: new Date().toISOString() });
 
     // If active shift matches, update active shift as well
     if (this.state.parkActiveShift && this.state.parkActiveShift.id === shiftId) {
-      Object.assign(this.state.parkActiveShift, normalizedUpdates);
+      Object.assign(this.state.parkActiveShift, normalizedUpdates, {
+        updated_at: new Date().toISOString(),
+      });
     }
 
     // If shift number changed, sync open transactions
@@ -9897,7 +10005,7 @@ export class ERPStore {
     const tx = txs.find((t) => t.id === txId || t.tx_number === txId);
     if (!tx) throw new Error("معاملة التذاكر غير موجودة!");
 
-    Object.assign(tx, updates);
+    Object.assign(tx, updates, { updated_at: new Date().toISOString() });
     this.saveState();
     this.logAction(
       "POS",
@@ -9919,6 +10027,8 @@ export class ERPStore {
       (s) => s.id === shiftId || s.shift_number === shiftId || s.auto_shift_number === shiftId,
     );
 
+    this.recordEntityDeletion("parkShifts", shift?.id || shiftId);
+
     // Remove from array safely
     this.state.parkShifts = shifts.filter(
       (s) => s.id !== shiftId && s.shift_number !== shiftId && s.auto_shift_number !== shiftId,
@@ -9935,6 +10045,11 @@ export class ERPStore {
     let removedTxsCount = 0;
     if (this.state.parkTicketTransactions) {
       const initialCount = this.state.parkTicketTransactions.length;
+      this.state.parkTicketTransactions.forEach((tx) => {
+        if ((tx.shift_id === shiftId || tx.shift_number === shiftId) && tx.id) {
+          this.recordEntityDeletion("parkTicketTransactions", tx.id);
+        }
+      });
       this.state.parkTicketTransactions = this.state.parkTicketTransactions.filter(
         (tx) => tx.shift_id !== shiftId && tx.shift_number !== shiftId,
       );
@@ -10396,7 +10511,15 @@ export class ERPStore {
     return tx;
   }
 
-  closeParkShift(shiftId?: string) {
+  closeParkShift(
+    shiftId?: string,
+    settlement?: {
+      expected_amount?: number;
+      actual_received_amount?: number;
+      reservation_id?: string;
+      reservation_amount?: number;
+    },
+  ) {
     const identity = this.resolveCurrentActorIdentity();
     if (identity.isCashier || !identity.canCloseShifts) {
       throw new Error("غير مصرح للكاشير بإغلاق الوردية. إغلاق الورديات متاح للمدير أو المشرف فقط.");
@@ -10434,13 +10557,6 @@ export class ERPStore {
     const generatedJournalRefs: string[] = [];
     const opBalancesAtClose: Record<string, number> = {};
 
-    const methodArMap: Record<string, string> = {
-      cash: "نقدي",
-      visa: "فيزا / بطاقة",
-      bank_transfer: "تحويل بنكي",
-      credit: "آجل على الحساب",
-    };
-
     const shiftDate = (activeShift.start_at || now.toISOString()).split("T")[0];
     const cashierName = activeShift.cashier_name || "كاشير الحديقة";
     const consolidatedRef = `SHIFT-PARK-${activeShift.auto_shift_number || activeShift.id}`;
@@ -10454,9 +10570,46 @@ export class ERPStore {
         t.journal_entry_ref.includes("معلقة"),
     );
 
+    const completedShiftUsd = shiftTransactions
+      .filter((t) => t.status === "completed")
+      .reduce((sum, t) => sum + Number(t.total_usd || 0), 0);
+    const refundedShiftUsd = shiftTransactions
+      .filter((t) => t.status === "refunded")
+      .reduce((sum, t) => sum + Number(t.total_usd || 0), 0);
+    const computedExpectedUsd = Math.max(0, Number((completedShiftUsd - refundedShiftUsd).toFixed(2)));
+    const expectedShiftAmount =
+      settlement?.expected_amount !== undefined && Number.isFinite(Number(settlement.expected_amount))
+        ? Math.max(0, Number(Number(settlement.expected_amount).toFixed(2)))
+        : computedExpectedUsd;
+
+    let appliedReservationUsd = 0;
+    let settledReservationRecord: FinancialReservation | null = null;
+    if (settlement?.reservation_id && Number(settlement.reservation_amount || 0) > 0) {
+      const requestedResAmt = Number(Number(settlement.reservation_amount).toFixed(2));
+      const resSettlement = this.settleReservationInShift({
+        reservationId: settlement.reservation_id,
+        department: "park",
+        shiftId: activeShift.id,
+        shiftNumber: activeShift.shift_number,
+        amountUsd: requestedResAmt,
+        journalRef: consolidatedRef,
+        skipJournal: true,
+      });
+      appliedReservationUsd = resSettlement.settledUsd;
+      settledReservationRecord = resSettlement.reservation;
+    }
+
+    const actualReceivedAmount =
+      settlement?.actual_received_amount !== undefined &&
+      Number.isFinite(Number(settlement.actual_received_amount))
+        ? Math.max(0, Number(Number(settlement.actual_received_amount).toFixed(2)))
+        : expectedShiftAmount;
+    const grandTotalAmount = Number((actualReceivedAmount + appliedReservationUsd).toFixed(2));
+    const cashVariance = Number((grandTotalAmount - expectedShiftAmount).toFixed(2));
+
     const netByAccountAndCurrency = new Map<
       string,
-      { account_code: string; currency: "USD" | "SSP"; rate: number; netAmount: number }
+      { account_code: string; currency: "USD" | "SSP"; rate: number; netAmount: number; isCash: boolean }
     >();
 
     shiftTransactions.forEach((tx) => {
@@ -10489,7 +10642,7 @@ export class ERPStore {
             : this.getExchangeRate(curr);
       const amt = Number(tx.total_paid_in_currency || 0);
       if (amt > 0) {
-        const key = `${debitAccountCode}:${curr}:${rate}`;
+        const key = `${debitAccountCode}:${curr}:${rate}:${tx.payment_method === "cash" ? "cash" : "noncash"}`;
         const prev = netByAccountAndCurrency.get(key);
         if (prev) {
           prev.netAmount += amt;
@@ -10499,10 +10652,41 @@ export class ERPStore {
             currency: curr,
             rate,
             netAmount: amt,
+            isCash: tx.payment_method === "cash",
           });
         }
       }
     });
+
+    // Compute how much cash should actually enter real treasuries.
+    // CRITICAL: Applied reservation amount ALREADY entered the treasury when the reservation was created — NEVER deposit it again!
+    const sspRate = Math.max(1, Number(activeShift.ssp_exchange_rate || this.getExchangeRate("SSP") || 1));
+    let totalCashOpUsd = 0;
+    let totalNonCashOpUsd = 0;
+    opTreasuries.forEach((opTr) => {
+      const amt = Number(opTr.balance || 0);
+      if (amt <= 0) return;
+      const usdVal = opTr.currency === "USD" ? amt : amt / sspRate;
+      if (opTr.payment_method === "cash") {
+        totalCashOpUsd += usdVal;
+      } else {
+        totalNonCashOpUsd += usdVal;
+      }
+    });
+
+    const hasExplicitSettlement = settlement?.actual_received_amount !== undefined;
+    const cashAfterReservationUsd = Math.max(0, totalCashOpUsd - appliedReservationUsd);
+    const maxCashDepositUsd = hasExplicitSettlement
+      ? Math.max(
+          0,
+          Math.min(
+            cashAfterReservationUsd,
+            Math.max(0, actualReceivedAmount - totalNonCashOpUsd),
+          ),
+        )
+      : cashAfterReservationUsd;
+    const cashDepositRatio =
+      totalCashOpUsd > 0 ? Math.max(0, Math.min(1, maxCashDepositUsd / totalCashOpUsd)) : 0;
 
     // Transfer balances from operational treasuries to linked real treasuries
     opTreasuries.forEach((opTr) => {
@@ -10514,21 +10698,32 @@ export class ERPStore {
           (this.state.treasuries || []).find((t) => t.id === opTr.linked_real_treasury_id) ||
           this.state.treasuries[0];
         const realTrName = realTr ? realTr.name_ar : "الخزينة الرئيسية";
-        const rate = opTr.currency === "SSP" ? this.getExchangeRate("SSP") : 1;
+        const rate = opTr.currency === "SSP" ? sspRate : 1;
+        const effectiveAmt =
+          opTr.payment_method === "cash"
+            ? Number((amt * cashDepositRatio).toFixed(2))
+            : amt;
+        const effectiveUsd = opTr.currency === "USD" ? effectiveAmt : effectiveAmt / rate;
 
-        if (realTr) {
-          realTr.balance = (realTr.balance || 0) + (opTr.currency === "USD" ? amt : amt / rate);
+        if (realTr && effectiveUsd > 0) {
+          realTr.balance = Number(((realTr.balance || 0) + effectiveUsd).toFixed(2));
+          if (realTr.available_balance !== undefined) {
+            realTr.available_balance = realTr.balance;
+          }
+          (realTr as any).updated_at = now.toISOString();
         }
 
-        destinationTransfers.push({
-          op_treasury_id: opTr.id,
-          op_treasury_name: opTr.name_ar,
-          real_treasury_id: opTr.linked_real_treasury_id,
-          real_treasury_name: realTrName,
-          currency: opTr.currency,
-          amount: amt,
-          journal_ref: consolidatedRef,
-        });
+        if (effectiveAmt > 0) {
+          destinationTransfers.push({
+            op_treasury_id: opTr.id,
+            op_treasury_name: opTr.name_ar,
+            real_treasury_id: opTr.linked_real_treasury_id,
+            real_treasury_name: realTrName,
+            currency: opTr.currency,
+            amount: effectiveAmt,
+            journal_ref: consolidatedRef,
+          });
+        }
 
         opTr.balance = 0;
       }
@@ -10536,16 +10731,28 @@ export class ERPStore {
 
     // Create ONE single consolidated journal entry in General Ledger for the closed Park shift
     const consolidatedLines: any[] = [];
+    let remainingReservationToOffsetUsd = appliedReservationUsd;
     for (const bucket of netByAccountAndCurrency.values()) {
       if (bucket.netAmount > 0) {
-        consolidatedLines.push({
-          account_code: bucket.account_code,
-          debit: bucket.netAmount,
-          credit: 0,
-          currency: bucket.currency,
-          rate: bucket.rate,
-          description: `إيداع صافي مبيعات الحديقة - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
-        });
+        let cashDebitAmt = bucket.netAmount;
+        if (bucket.isCash && remainingReservationToOffsetUsd > 0) {
+          const bucketUsd = bucket.currency === "USD" ? bucket.netAmount : bucket.netAmount / bucket.rate;
+          const offsetUsd = Math.min(bucketUsd, remainingReservationToOffsetUsd);
+          const offsetInBucketCurrency =
+            bucket.currency === "USD" ? offsetUsd : Number((offsetUsd * bucket.rate).toFixed(2));
+          cashDebitAmt = Math.max(0, Number((bucket.netAmount - offsetInBucketCurrency).toFixed(2)));
+          remainingReservationToOffsetUsd = Math.max(0, Number((remainingReservationToOffsetUsd - offsetUsd).toFixed(2)));
+        }
+        if (cashDebitAmt > 0) {
+          consolidatedLines.push({
+            account_code: bucket.account_code,
+            debit: cashDebitAmt,
+            credit: 0,
+            currency: bucket.currency,
+            rate: bucket.rate,
+            description: `إيداع صافي مبيعات الحديقة - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+          });
+        }
         consolidatedLines.push({
           account_code: "401000",
           debit: 0,
@@ -10553,6 +10760,28 @@ export class ERPStore {
           currency: bucket.currency,
           rate: bucket.rate,
           description: `إيرادات مبيعات الحديقة - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+        });
+      }
+    }
+
+    if (appliedReservationUsd > 0) {
+      const resLiabilityCode = this.ensureReservationLiabilityAccount();
+      consolidatedLines.push({
+        account_code: resLiabilityCode,
+        debit: appliedReservationUsd,
+        credit: 0,
+        currency: "USD",
+        rate: 1,
+        description: `تسوية حجز ${settledReservationRecord?.reservation_number || ""} (${settledReservationRecord?.customer_name || ""}) لتكملة وردية الحديقة (أُودع بالخزينة مسبقاً)`,
+      });
+      if (remainingReservationToOffsetUsd > 0.005) {
+        consolidatedLines.push({
+          account_code: "401000",
+          debit: 0,
+          credit: Number(remainingReservationToOffsetUsd.toFixed(2)),
+          currency: "USD",
+          rate: 1,
+          description: `إيرادات حديقة مغطاة من رصيد الحجز ${settledReservationRecord?.reservation_number || ""}`,
         });
       }
     }
@@ -10573,6 +10802,14 @@ export class ERPStore {
     activeShift.operational_treasury_balances_at_close = opBalancesAtClose;
     activeShift.destination_transfers = destinationTransfers;
     activeShift.generated_journal_refs = generatedJournalRefs;
+    activeShift.expected_shift_amount = expectedShiftAmount;
+    activeShift.actual_received_amount = actualReceivedAmount;
+    activeShift.reservation_settlement_amount = appliedReservationUsd;
+    activeShift.reservation_settlement_id = settledReservationRecord?.id;
+    activeShift.reservation_settlement_ref = settledReservationRecord?.reservation_number;
+    activeShift.reservation_settlement_customer = settledReservationRecord?.customer_name;
+    activeShift.grand_total_amount = grandTotalAmount;
+    activeShift.cash_variance = cashVariance;
 
     this.state.parkActiveShift = null;
 
@@ -10778,21 +11015,13 @@ export class ERPStore {
     }
 
     const rawProvidedRate =
-      payload.ssp_exchange_rate !== undefined ? payload.ssp_exchange_rate : payload.exchange_rate;
-    if (payload.require_exchange_rate) {
-      if (
-        rawProvidedRate === undefined ||
-        rawProvidedRate === null ||
-        !Number.isFinite(Number(rawProvidedRate)) ||
-        Number(rawProvidedRate) <= 0
-      ) {
-        throw new Error(
-          "إدخال معامل الصرف (سعر الدولار مقابل الجنيه السوداني) إجباري عند فتح الوردية وبقيمة أكبر من صفر.",
-        );
-      }
-    } else if (
+      payload.ssp_exchange_rate !== undefined && payload.ssp_exchange_rate !== null && String(payload.ssp_exchange_rate).trim() !== ""
+        ? payload.ssp_exchange_rate
+        : payload.exchange_rate !== undefined && payload.exchange_rate !== null && String(payload.exchange_rate).trim() !== ""
+          ? payload.exchange_rate
+          : undefined;
+    if (
       rawProvidedRate !== undefined &&
-      rawProvidedRate !== null &&
       (!Number.isFinite(Number(rawProvidedRate)) || Number(rawProvidedRate) <= 0)
     ) {
       throw new Error("معامل الصرف يجب أن يكون رقماً صحيحاً أكبر من صفر.");
@@ -10805,18 +11034,22 @@ export class ERPStore {
         : `وردية مطعم #${(this.state.restaurantShifts?.length || 0) + 1} - ${new Date().toLocaleDateString("ar-EG")}`;
 
     const chosenCurrency = (payload.currency || "USD").toUpperCase();
+    const fallbackMainSspRate = Math.max(1, Number(this.getExchangeRate("SSP") || 1));
     const chosenRate =
-      rawProvidedRate !== undefined && rawProvidedRate !== null && Number(rawProvidedRate) > 0
+      rawProvidedRate !== undefined && Number(rawProvidedRate) > 0
         ? Number(rawProvidedRate)
         : chosenCurrency === "USD"
-          ? 1
-          : this.getExchangeRate(chosenCurrency);
+          ? fallbackMainSspRate
+          : fallbackMainSspRate;
     const resolvedSspRate =
-      payload.ssp_exchange_rate && Number(payload.ssp_exchange_rate) > 0
+      payload.ssp_exchange_rate !== undefined &&
+      payload.ssp_exchange_rate !== null &&
+      String(payload.ssp_exchange_rate).trim() !== "" &&
+      Number(payload.ssp_exchange_rate) > 0
         ? Number(payload.ssp_exchange_rate)
-        : chosenRate > 1
-          ? chosenRate
-          : Number(this.getExchangeRate("SSP") || chosenRate);
+        : rawProvidedRate !== undefined && Number(rawProvidedRate) > 0
+          ? Number(rawProvidedRate)
+          : fallbackMainSspRate;
     const openingBalance = Number(payload.opening_balance || 0);
     const openingNotes = payload.opening_notes ?? payload.notes;
 
@@ -10962,6 +11195,7 @@ export class ERPStore {
 
     shifts.splice(shiftIdx, 1);
     this.state.restaurantShifts = shifts;
+    this.recordEntityDeletion("restaurantShifts", shiftId);
 
     if (this.state.restaurantActiveShift?.id === shiftId) {
       this.state.restaurantActiveShift = null;
@@ -11051,7 +11285,16 @@ export class ERPStore {
     return active;
   }
 
-  closeRestaurantShift(shiftId?: string, closingNotes?: string): RestaurantShift {
+  closeRestaurantShift(
+    shiftId?: string,
+    closingNotes?: string,
+    settlement?: {
+      expected_amount?: number;
+      actual_received_amount?: number;
+      reservation_id?: string;
+      reservation_amount?: number;
+    },
+  ): RestaurantShift {
     const identity = this.resolveCurrentActorIdentity();
     if (identity.isCashier || !identity.canCloseShifts) {
       throw new Error("غير مصرح للكاشير بإغلاق الوردية. إغلاق الورديات متاح للمدير أو المشرف فقط.");
@@ -11095,7 +11338,80 @@ export class ERPStore {
           : this.getExchangeRate(shiftCurrency);
     const consolidatedRef = `SHIFT-REST-${activeShift.auto_shift_number || activeShift.id}`;
 
-    if (netSales > 0) {
+    const expectedShiftAmount =
+      settlement?.expected_amount !== undefined && Number.isFinite(Number(settlement.expected_amount))
+        ? Math.max(0, Number(Number(settlement.expected_amount).toFixed(2)))
+        : netSales;
+
+    let appliedReservationUsd = 0;
+    let settledReservationRecord: FinancialReservation | null = null;
+    if (settlement?.reservation_id && Number(settlement.reservation_amount || 0) > 0) {
+      const requestedResAmt = Number(Number(settlement.reservation_amount).toFixed(2));
+      const resSettlement = this.settleReservationInShift({
+        reservationId: settlement.reservation_id,
+        department: "restaurant",
+        shiftId: activeShift.id,
+        shiftNumber: activeShift.shift_number,
+        amountUsd: requestedResAmt,
+        journalRef: consolidatedRef,
+        skipJournal: true,
+      });
+      appliedReservationUsd = resSettlement.settledUsd;
+      settledReservationRecord = resSettlement.reservation;
+    }
+
+    const actualReceivedAmount =
+      settlement?.actual_received_amount !== undefined &&
+      Number.isFinite(Number(settlement.actual_received_amount))
+        ? Math.max(0, Number(Number(settlement.actual_received_amount).toFixed(2)))
+        : expectedShiftAmount;
+    const grandTotalAmount = Number((actualReceivedAmount + appliedReservationUsd).toFixed(2));
+    const cashVariance = Number((grandTotalAmount - expectedShiftAmount).toFixed(2));
+
+    activeShift.expected_shift_amount = expectedShiftAmount;
+    activeShift.actual_received_amount = actualReceivedAmount;
+    activeShift.reservation_settlement_amount = appliedReservationUsd;
+    activeShift.reservation_settlement_id = settledReservationRecord?.id;
+    activeShift.reservation_settlement_ref = settledReservationRecord?.reservation_number;
+    activeShift.reservation_settlement_customer = settledReservationRecord?.customer_name;
+    activeShift.grand_total_amount = grandTotalAmount;
+    activeShift.cash_variance = cashVariance;
+
+    // CRITICAL: If POS sales during this shift already incremented the linked restaurant treasury,
+    // offset the applied reservation amount so the reservation cash NEVER enters any treasury twice!
+    const linkedRestTreasury = (this.state.treasuries || []).find(
+      (t) => t.linked_to_restaurant && !t.deleted,
+    );
+    if (appliedReservationUsd > 0 && linkedRestTreasury) {
+      const shiftStartMs = new Date(activeShift.start_at || 0).getTime() - 60000;
+      const shiftPosCashSalesSum = (this.state.treasuryTransactions || [])
+        .filter(
+          (tx) =>
+            tx.treasury_id === linkedRestTreasury.id &&
+            tx.type === "sales" &&
+            new Date(tx.created_at || 0).getTime() >= shiftStartMs,
+        )
+        .reduce((sum, tx) => sum + Number(tx.amount || 0), 0);
+
+      if (shiftPosCashSalesSum > 0) {
+        const offsetAmount = Number(Math.min(shiftPosCashSalesSum, appliedReservationUsd).toFixed(2));
+        if (offsetAmount > 0) {
+          this.addTreasuryTransaction(
+            linkedRestTreasury.id,
+            "withdrawal",
+            offsetAmount,
+            linkedRestTreasury.currency === "MULTI" ? "USD" : linkedRestTreasury.currency || "USD",
+            `تسوية مبلغ حجز ${settledReservationRecord?.reservation_number || ""} (${settledReservationRecord?.customer_name || ""}) عند إغلاق وردية المطعم - تم إيداعه بالخزينة مسبقاً عند إنشاء الحجز`,
+            `${consolidatedRef}-RES-OFFSET`,
+            "cash",
+            undefined,
+            true,
+          );
+        }
+      }
+    }
+
+    if (netSales > 0 || appliedReservationUsd > 0) {
       const existingConsolidated = (this.state.journalEntries || []).find(
         (je) => je.reference === consolidatedRef,
       );
@@ -11103,16 +11419,15 @@ export class ERPStore {
         const pb = activeShift.payment_breakdown || { cash: 0, card: 0, wallet: 0 };
         const rawSum = (Number(pb.cash) || 0) + (Number(pb.card) || 0) + (Number(pb.wallet) || 0);
         const lines: any[] = [];
-        const linkedRestTreasury = (this.state.treasuries || []).find(
-          (t) => t.linked_to_restaurant && !t.deleted,
-        );
         const cashAcc = linkedRestTreasury?.account_code || "101000";
+        const resLiabilityCode = appliedReservationUsd > 0 ? this.ensureReservationLiabilityAccount() : "21050";
 
-        if (rawSum > 0) {
+        if (rawSum > 0 && netSales > 0) {
           const ratio = netSales / rawSum;
-          const netCash = Number(((Number(pb.cash) || 0) * ratio).toFixed(2));
+          const rawNetCash = Number(((Number(pb.cash) || 0) * ratio).toFixed(2));
+          const netCash = Math.max(0, Number((rawNetCash - appliedReservationUsd).toFixed(2)));
           const netCard = Number(((Number(pb.card) || 0) * ratio).toFixed(2));
-          const netWallet = Number(Math.max(0, netSales - netCash - netCard).toFixed(2));
+          const netWallet = Number(Math.max(0, netSales - rawNetCash - netCard).toFixed(2));
 
           if (netCash > 0) {
             lines.push({
@@ -11144,37 +11459,54 @@ export class ERPStore {
               description: `مبيعات المطعم (محفظة) - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
             });
           }
-        } else {
+        } else if (netSales > 0) {
+          const netCashOnly = Math.max(0, Number((netSales - appliedReservationUsd).toFixed(2)));
+          if (netCashOnly > 0) {
+            lines.push({
+              account_code: cashAcc,
+              debit: netCashOnly,
+              credit: 0,
+              currency: shiftCurrency,
+              rate: shiftRate,
+              description: `صافي مبيعات المطعم - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+            });
+          }
+        }
+
+        if (appliedReservationUsd > 0) {
           lines.push({
-            account_code: cashAcc,
-            debit: netSales,
+            account_code: resLiabilityCode,
+            debit: appliedReservationUsd,
             credit: 0,
             currency: shiftCurrency,
             rate: shiftRate,
-            description: `صافي مبيعات المطعم - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+            description: `تسوية حجز ${settledReservationRecord?.reservation_number || ""} (${settledReservationRecord?.customer_name || ""}) في وردية المطعم (أُودع بالخزينة مسبقاً)`,
           });
         }
 
-        lines.push({
-          account_code: "401000",
-          debit: 0,
-          credit: netSales,
-          currency: shiftCurrency,
-          rate: shiftRate,
-          description: `إيرادات مبيعات المطعم - الكاشير: ${cashierName} - التاريخ: ${shiftDate} (${activeShift.shift_number})`,
-        });
+        const totalDebits = lines.reduce((sum, l) => sum + Number(l.debit || 0), 0);
+        if (totalDebits > 0) {
+          lines.push({
+            account_code: "401000",
+            debit: 0,
+            credit: Number(totalDebits.toFixed(2)),
+            currency: shiftCurrency,
+            rate: shiftRate,
+            description: `إيرادات مبيعات المطعم - الكاشير: ${cashierName} - التاريخ: ${shiftDate} (${activeShift.shift_number})`,
+          });
 
-        try {
-          const je = this.addJournalEntry(
-            `مبيعات المطعم - التاريخ: ${shiftDate} - الكاشير: ${cashierName} (${activeShift.shift_number})`,
-            lines,
-            consolidatedRef,
-            shiftCurrency,
-            shiftDate,
-          );
-          activeShift.generated_journal_refs = [je.reference || je.id];
-        } catch (err) {
-          console.warn("Could not post consolidated restaurant shift journal entry:", err);
+          try {
+            const je = this.addJournalEntry(
+              `مبيعات المطعم - التاريخ: ${shiftDate} - الكاشير: ${cashierName} (${activeShift.shift_number})`,
+              lines,
+              consolidatedRef,
+              shiftCurrency,
+              shiftDate,
+            );
+            activeShift.generated_journal_refs = [je.reference || je.id];
+          } catch (err) {
+            console.warn("Could not post consolidated restaurant shift journal entry:", err);
+          }
         }
       }
     }
@@ -12155,6 +12487,612 @@ export class ERPStore {
     this.saveState();
     this.notify();
     return settledRecord;
+  }
+
+  // ===========================================================================
+  // Financial Reservations (الحجوزات الحالية وتصفيتها مع الورديات)
+  // ===========================================================================
+
+  ensureReservationLiabilityAccount(): string {
+    if (!Array.isArray(this.state.accounts)) {
+      this.state.accounts = [...DEFAULT_ACCOUNTS];
+    }
+    const liabilityCode = "21050";
+    if (!this.state.accounts.some((a) => a.code === liabilityCode)) {
+      this.state.accounts.push({
+        id: "acc-res-21050",
+        code: liabilityCode,
+        name_ar: "تأمينات وحجوزات العملاء المقدمة",
+        name_en: "Customer Advance Reservations",
+        type: "liability",
+        category: "current_liabilities",
+        parent_code: "21000",
+        level: 4,
+        balance: 0,
+        initial_balance: 0,
+        currency: "USD",
+        status: "active",
+      });
+      this.saveState();
+    }
+    return liabilityCode;
+  }
+
+  private ensureCustomerForReservation(
+    customerName: string,
+    customerPhone: string,
+    currency: string,
+  ): ParkCustomer {
+    const cleanName = String(customerName || "").trim();
+    const cleanPhone = String(customerPhone || "").trim();
+    const customers = this.getParkCustomers();
+    const matched = customers.find((c) => {
+      if (cleanPhone && c.phone && c.phone.trim() === cleanPhone) return true;
+      return c.name_ar.trim().toLowerCase() === cleanName.toLowerCase();
+    });
+    if (matched) {
+      let updated = false;
+      if (cleanPhone && !matched.phone) {
+        matched.phone = cleanPhone;
+        updated = true;
+      }
+      if (updated) {
+        this.saveState();
+      }
+      return matched;
+    }
+    return this.addParkCustomer({
+      name_ar: cleanName,
+      phone: cleanPhone,
+      currency,
+      notes: "تم التسجيل تلقائياً من نظام الحجوزات المالية",
+    });
+  }
+
+  private computeTreasuryPostingAmount(
+    amountInCurrency: number,
+    currency: string,
+    exchangeRate: number,
+    treasury: TreasuryAccount,
+  ): { delta: number; txCurrency: string } {
+    const resCurr = String(currency || "USD").toUpperCase();
+    const trCurr = String(treasury.currency || "USD").toUpperCase();
+    const rate = resCurr === "USD" ? 1 : Math.max(1, Number(exchangeRate || this.getExchangeRate(resCurr) || 1));
+    const amountUsd = resCurr === "USD" ? amountInCurrency : amountInCurrency / rate;
+
+    if (trCurr === resCurr) {
+      return { delta: Number(amountInCurrency.toFixed(2)), txCurrency: resCurr };
+    }
+    if (trCurr === "USD" || trCurr === "MULTI") {
+      return { delta: Number(amountUsd.toFixed(2)), txCurrency: "USD" };
+    }
+    const trRate = Math.max(1, Number(this.getExchangeRate(trCurr) || 1));
+    return { delta: Number((amountUsd * trRate).toFixed(2)), txCurrency: trCurr };
+  }
+
+  getReservations(options?: { includeSettled?: boolean }): FinancialReservation[] {
+    if (!Array.isArray(this.state.reservations)) {
+      this.state.reservations = [];
+    }
+    const list = [...this.state.reservations].sort((a, b) =>
+      String(b.created_at || "").localeCompare(String(a.created_at || "")),
+    );
+    if (options?.includeSettled) {
+      return list;
+    }
+    return list.filter((r) => r.status !== "settled" && Number(r.remaining_amount || 0) > 0.009);
+  }
+
+  getActiveReservationsForDepartment(department: "park" | "restaurant"): FinancialReservation[] {
+    const active = this.getReservations({ includeSettled: false });
+    return active.sort((a, b) => {
+      const aHasDept =
+        department === "park"
+          ? Number(a.park_tickets_amount || 0) > Number(a.park_settled_amount || 0)
+          : Number(a.restaurant_amount || 0) > Number(a.restaurant_settled_amount || 0);
+      const bHasDept =
+        department === "park"
+          ? Number(b.park_tickets_amount || 0) > Number(b.park_settled_amount || 0)
+          : Number(b.restaurant_amount || 0) > Number(b.restaurant_settled_amount || 0);
+      if (aHasDept !== bHasDept) return aHasDept ? -1 : 1;
+      return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+    });
+  }
+
+  createReservation(payload: {
+    customer_name: string;
+    customer_phone: string;
+    currency: "USD" | "SSP" | "EGP" | string;
+    exchange_rate?: number;
+    treasury_id: string;
+    park_tickets_amount?: number;
+    restaurant_amount?: number;
+    total_amount?: number;
+    start_datetime: string;
+    end_datetime: string;
+    statement?: string;
+  }): FinancialReservation {
+    const cleanName = String(payload.customer_name || "").trim();
+    const cleanPhone = String(payload.customer_phone || "").trim();
+    if (!cleanName) throw new Error("يرجى إدخال اسم العميل.");
+    if (!cleanPhone) throw new Error("يرجى إدخال رقم تليفون العميل.");
+
+    const treasury = (this.state.treasuries || []).find(
+      (t) => t.id === payload.treasury_id && !t.deleted,
+    );
+    if (!treasury) throw new Error("يرجى اختيار الخزينة المستلمة لمبلغ الحجز.");
+
+    const currency = String(payload.currency || "USD").toUpperCase();
+    const rate =
+      currency === "USD"
+        ? 1
+        : Number(payload.exchange_rate) > 0
+          ? Number(payload.exchange_rate)
+          : Math.max(1, Number(this.getExchangeRate(currency) || 1));
+
+    const parkAmt = Math.max(0, Number(Number(payload.park_tickets_amount || 0).toFixed(2)));
+    const restAmt = Math.max(0, Number(Number(payload.restaurant_amount || 0).toFixed(2)));
+    const sumAlloc = Number((parkAmt + restAmt).toFixed(2));
+    const totalAmount =
+      payload.total_amount !== undefined && Number(payload.total_amount) > 0
+        ? Number(Number(payload.total_amount).toFixed(2))
+        : sumAlloc;
+
+    if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+      throw new Error("مبلغ الحجز يجب أن يكون أكبر من الصفر.");
+    }
+    if (sumAlloc > totalAmount + 0.01) {
+      throw new Error("مجموع تذاكر الدخول والمطعم لا يمكن أن يتجاوز إجمالي مبلغ الحجز.");
+    }
+
+    const totalAmountUsd =
+      currency === "USD" ? totalAmount : Number((totalAmount / rate).toFixed(2));
+
+    // Auto-save customer into the Customers database
+    const customer = this.ensureCustomerForReservation(cleanName, cleanPhone, currency);
+
+    if (!Array.isArray(this.state.reservations)) {
+      this.state.reservations = [];
+    }
+
+    const nowIso = new Date().toISOString();
+    const seq = this.state.reservations.length + 1;
+    const reservationNumber = `RES-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
+    const statement = String(payload.statement || "حجز مسبق (تذاكر حديقة / مطعم)").trim();
+
+    // Deposit reservation cash into the selected treasury ONCE right now
+    const { delta: treasuryDelta, txCurrency } = this.computeTreasuryPostingAmount(
+      totalAmount,
+      currency,
+      rate,
+      treasury,
+    );
+    this.addTreasuryTransaction(
+      treasury.id,
+      "deposit",
+      treasuryDelta,
+      txCurrency,
+      `استلام مبلغ حجز #${reservationNumber} - العميل: ${cleanName} (${cleanPhone}) - ${statement}`,
+      reservationNumber,
+      "cash",
+      undefined,
+      true,
+    );
+    const createdTx = (this.state.treasuryTransactions || []).find(
+      (tx) => tx.related_entity_id === reservationNumber && tx.treasury_id === treasury.id,
+    );
+
+    // Post balanced accounting Journal Entry: Debit Treasury / Credit Unearned Reservations Liability (21050)
+    const liabilityCode = this.ensureReservationLiabilityAccount();
+    const treasuryAccountCode = treasury.account_code || "101000";
+    const jeRef = `JE-${reservationNumber}`;
+    let postedJeRef: string | undefined = jeRef;
+    try {
+      const je = this.addJournalEntry(
+        `استلام حجز #${reservationNumber} - العميل: ${cleanName} - ${statement}`,
+        [
+          {
+            account_code: treasuryAccountCode,
+            debit: totalAmount,
+            credit: 0,
+            currency,
+            rate,
+            description: `إيداع مبلغ الحجز #${reservationNumber} في ${treasury.name_ar}`,
+          },
+          {
+            account_code: liabilityCode,
+            debit: 0,
+            credit: totalAmount,
+            currency,
+            rate,
+            description: `التزام حجز عميل #${reservationNumber} - ${cleanName} (حديقة: ${parkAmt} | مطعم: ${restAmt})`,
+          },
+        ],
+        jeRef,
+        currency,
+        nowIso.split("T")[0],
+      );
+      postedJeRef = je?.reference || jeRef;
+    } catch (err) {
+      console.warn("Could not post reservation journal entry:", err);
+    }
+
+    const record: FinancialReservation = {
+      id: `res-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      reservation_number: reservationNumber,
+      customer_id: customer.id,
+      customer_name: cleanName,
+      customer_phone: cleanPhone,
+      currency,
+      exchange_rate: rate,
+      treasury_id: treasury.id,
+      treasury_name: treasury.name_ar,
+      park_tickets_amount: parkAmt,
+      restaurant_amount: restAmt,
+      total_amount: totalAmount,
+      total_amount_usd: totalAmountUsd,
+      park_settled_amount: 0,
+      restaurant_settled_amount: 0,
+      settled_amount: 0,
+      remaining_amount: totalAmount,
+      remaining_amount_usd: totalAmountUsd,
+      start_datetime: payload.start_datetime || nowIso.slice(0, 16),
+      end_datetime: payload.end_datetime || nowIso.slice(0, 16),
+      statement,
+      status: "active",
+      treasury_transaction_id: createdTx?.id,
+      treasury_delta_posted: treasuryDelta,
+      treasury_currency_posted: txCurrency,
+      journal_entry_ref: postedJeRef,
+      settlements: [],
+      created_at: nowIso,
+      created_by: this.state.currentUser || "admin",
+      updated_at: nowIso,
+      updated_by: this.state.currentUser || "admin",
+    };
+
+    this.clearEntityDeletion("reservations", record.id);
+    this.state.reservations.unshift(record);
+    this.saveState();
+    this.logAction(
+      this.state.currentUser || "admin",
+      "إنشاء حجز مالي",
+      `تم تسجيل حجز رقم ${reservationNumber} للعميل ${cleanName} بمبلغ ${totalAmount} ${currency} وإيداعه في ${treasury.name_ar}`,
+      "CREATE",
+      null,
+      record,
+    );
+    this.notify();
+    return record;
+  }
+
+  updateReservation(
+    reservationId: string,
+    updates: {
+      customer_name?: string;
+      customer_phone?: string;
+      currency?: "USD" | "SSP" | "EGP" | string;
+      exchange_rate?: number;
+      treasury_id?: string;
+      park_tickets_amount?: number;
+      restaurant_amount?: number;
+      total_amount?: number;
+      start_datetime?: string;
+      end_datetime?: string;
+      statement?: string;
+    },
+  ): FinancialReservation {
+    if (!Array.isArray(this.state.reservations)) {
+      throw new Error("الحجز غير موجود.");
+    }
+    const idx = this.state.reservations.findIndex((r) => r.id === reservationId);
+    if (idx === -1) throw new Error("الحجز غير موجود.");
+    const current = this.state.reservations[idx];
+
+    const cleanName = String(updates.customer_name ?? current.customer_name).trim();
+    const cleanPhone = String(updates.customer_phone ?? current.customer_phone).trim();
+    if (!cleanName) throw new Error("يرجى إدخال اسم العميل.");
+    if (!cleanPhone) throw new Error("يرجى إدخال رقم تليفون العميل.");
+
+    const nextCurrency = String(updates.currency ?? current.currency).toUpperCase();
+    const nextRate =
+      nextCurrency === "USD"
+        ? 1
+        : Number(updates.exchange_rate ?? current.exchange_rate) > 0
+          ? Number(updates.exchange_rate ?? current.exchange_rate)
+          : Math.max(1, Number(this.getExchangeRate(nextCurrency) || 1));
+
+    const nextTreasuryId = updates.treasury_id ?? current.treasury_id;
+    const nextTreasury = (this.state.treasuries || []).find(
+      (t) => t.id === nextTreasuryId && !t.deleted,
+    );
+    if (!nextTreasury) throw new Error("الخزينة المحددة غير موجودة.");
+
+    const nextParkAmt = Math.max(
+      0,
+      Number(Number(updates.park_tickets_amount ?? current.park_tickets_amount).toFixed(2)),
+    );
+    const nextRestAmt = Math.max(
+      0,
+      Number(Number(updates.restaurant_amount ?? current.restaurant_amount).toFixed(2)),
+    );
+    const nextTotalAmt =
+      updates.total_amount !== undefined
+        ? Number(Number(updates.total_amount).toFixed(2))
+        : Math.max(current.total_amount, Number((nextParkAmt + nextRestAmt).toFixed(2)));
+
+    if (!Number.isFinite(nextTotalAmt) || nextTotalAmt <= 0) {
+      throw new Error("مبلغ الحجز يجب أن يكون أكبر من الصفر.");
+    }
+    if (nextParkAmt + nextRestAmt > nextTotalAmt + 0.01) {
+      throw new Error("مجموع تذاكر الدخول والمطعم لا يمكن أن يتجاوز إجمالي مبلغ الحجز.");
+    }
+    if (nextTotalAmt + 0.005 < Number(current.settled_amount || 0)) {
+      throw new Error("لا يمكن تقليل مبلغ الحجز عن المبلغ الذي تمت تصفيته بالفعل.");
+    }
+
+    const customer = this.ensureCustomerForReservation(cleanName, cleanPhone, nextCurrency);
+
+    // Adjust treasury balances if treasury or amount changed
+    const oldTreasury = (this.state.treasuries || []).find((t) => t.id === current.treasury_id);
+    const oldDelta = Number(current.treasury_delta_posted ?? current.total_amount_usd ?? 0);
+    const { delta: newDelta, txCurrency: newTxCurrency } = this.computeTreasuryPostingAmount(
+      nextTotalAmt,
+      nextCurrency,
+      nextRate,
+      nextTreasury,
+    );
+
+    const nowIso = new Date().toISOString();
+    if (oldTreasury && oldTreasury.id !== nextTreasury.id) {
+      if (oldDelta > 0) {
+        this.addTreasuryTransaction(
+          oldTreasury.id,
+          "withdrawal",
+          oldDelta,
+          current.treasury_currency_posted || oldTreasury.currency,
+          `تعديل خزينة الحجز #${current.reservation_number} (تحويل إلى ${nextTreasury.name_ar})`,
+          `${current.reservation_number}-EDIT-OUT-${Date.now()}`,
+          "cash",
+          undefined,
+          true,
+        );
+      }
+      if (newDelta > 0) {
+        this.addTreasuryTransaction(
+          nextTreasury.id,
+          "deposit",
+          newDelta,
+          newTxCurrency,
+          `تعديل خزينة الحجز #${current.reservation_number} (محول من ${oldTreasury.name_ar})`,
+          `${current.reservation_number}-EDIT-IN-${Date.now()}`,
+          "cash",
+          undefined,
+          true,
+        );
+      }
+    } else if (Math.abs(newDelta - oldDelta) > 0.005) {
+      const diff = Number((newDelta - oldDelta).toFixed(2));
+      this.addTreasuryTransaction(
+        nextTreasury.id,
+        diff > 0 ? "deposit" : "withdrawal",
+        Math.abs(diff),
+        newTxCurrency,
+        `تعديل مبلغ الحجز #${current.reservation_number} للعميل ${cleanName}`,
+        `${current.reservation_number}-EDIT-${Date.now()}`,
+        "cash",
+        undefined,
+        true,
+      );
+    }
+
+    const nextTotalUsd =
+      nextCurrency === "USD" ? nextTotalAmt : Number((nextTotalAmt / nextRate).toFixed(2));
+    const settledAmt = Number(current.settled_amount || 0);
+    const remainingAmt = Math.max(0, Number((nextTotalAmt - settledAmt).toFixed(2)));
+    const remainingUsd =
+      nextCurrency === "USD" ? remainingAmt : Number((remainingAmt / nextRate).toFixed(2));
+    const nextStatus: FinancialReservation["status"] =
+      remainingAmt <= 0.01 ? "settled" : settledAmt > 0.005 ? "partially_settled" : "active";
+
+    const updatedRecord: FinancialReservation = {
+      ...current,
+      customer_id: customer.id,
+      customer_name: cleanName,
+      customer_phone: cleanPhone,
+      currency: nextCurrency,
+      exchange_rate: nextRate,
+      treasury_id: nextTreasury.id,
+      treasury_name: nextTreasury.name_ar,
+      park_tickets_amount: nextParkAmt,
+      restaurant_amount: nextRestAmt,
+      total_amount: nextTotalAmt,
+      total_amount_usd: nextTotalUsd,
+      remaining_amount: remainingAmt,
+      remaining_amount_usd: remainingUsd,
+      start_datetime: updates.start_datetime ?? current.start_datetime,
+      end_datetime: updates.end_datetime ?? current.end_datetime,
+      statement: String(updates.statement ?? current.statement).trim(),
+      status: nextStatus,
+      treasury_delta_posted: newDelta,
+      treasury_currency_posted: newTxCurrency,
+      updated_at: nowIso,
+      updated_by: this.state.currentUser || "admin",
+    };
+
+    this.state.reservations[idx] = updatedRecord;
+    this.saveState();
+    this.logAction(
+      this.state.currentUser || "admin",
+      "تعديل حجز مالي",
+      `تم تعديل الحجز رقم ${updatedRecord.reservation_number} للعميل ${cleanName} ليصبح الإجمالي ${nextTotalAmt} ${nextCurrency}`,
+      "UPDATE",
+      current,
+      updatedRecord,
+    );
+    this.notify();
+    return updatedRecord;
+  }
+
+  deleteReservation(reservationId: string): boolean {
+    if (!Array.isArray(this.state.reservations)) return false;
+    const idx = this.state.reservations.findIndex((r) => r.id === reservationId);
+    if (idx === -1) return false;
+    const target = this.state.reservations[idx];
+    if (Number(target.settled_amount || 0) > 0.005) {
+      throw new Error("لا يمكن حذف حجز تمت تصفيته كلياً أو جزئياً في إحدى الورديات.");
+    }
+    const tr = (this.state.treasuries || []).find((t) => t.id === target.treasury_id);
+    const postedDelta = Number(target.treasury_delta_posted ?? target.total_amount_usd ?? 0);
+    if (tr && postedDelta > 0) {
+      this.addTreasuryTransaction(
+        tr.id,
+        "withdrawal",
+        postedDelta,
+        target.treasury_currency_posted || tr.currency,
+        `إلغاء ورد مبلغ الحجز #${target.reservation_number} - العميل: ${target.customer_name}`,
+        `${target.reservation_number}-CANCEL-${Date.now()}`,
+        "cash",
+        undefined,
+        true,
+      );
+    }
+    this.state.reservations.splice(idx, 1);
+    this.recordEntityDeletion("reservations", target.id);
+    this.saveState();
+    this.logAction(
+      this.state.currentUser || "admin",
+      "حذف حجز مالي",
+      `تم إلغاء وحذف الحجز رقم ${target.reservation_number} للعميل ${target.customer_name}`,
+      "DELETE",
+      target,
+      null,
+    );
+    this.notify();
+    return true;
+  }
+
+  settleReservationInShift(params: {
+    reservationId: string;
+    department: "park" | "restaurant";
+    shiftId: string;
+    shiftNumber: string;
+    amountUsd: number;
+    journalRef?: string;
+    skipJournal?: boolean;
+    notes?: string;
+  }): { reservation: FinancialReservation; settledUsd: number } {
+    if (!Array.isArray(this.state.reservations)) {
+      throw new Error("الحجز المحدد غير موجود.");
+    }
+    const idx = this.state.reservations.findIndex((r) => r.id === params.reservationId);
+    if (idx === -1) {
+      throw new Error("الحجز المحدد غير موجود.");
+    }
+    const res = this.state.reservations[idx];
+    if (res.status === "settled" || Number(res.remaining_amount_usd || 0) <= 0.009) {
+      throw new Error("هذا الحجز تمت تصفيته بالكامل بالفعل.");
+    }
+    const requestedUsd = Number(Number(params.amountUsd || 0).toFixed(2));
+    if (!Number.isFinite(requestedUsd) || requestedUsd <= 0) {
+      throw new Error("مبلغ الحجز المخصوم يجب أن يكون أكبر من الصفر.");
+    }
+
+    const availableUsd = Number(res.remaining_amount_usd || 0);
+    if (requestedUsd > availableUsd + 0.02) {
+      throw new Error(
+        `المبلغ المطلوب (${requestedUsd.toFixed(2)} USD) يتجاوز المتبقي من الحجز (${availableUsd.toFixed(2)} USD).`,
+      );
+    }
+    const settledUsd = Number(Math.min(requestedUsd, availableUsd).toFixed(2));
+    const resRate = res.currency === "USD" ? 1 : Math.max(1, Number(res.exchange_rate || 1));
+    const settledInResCurrency =
+      res.currency === "USD"
+        ? settledUsd
+        : Number(Math.min(res.remaining_amount, settledUsd * resRate).toFixed(2));
+
+    const nowIso = new Date().toISOString();
+    const nextSettledAmt = Number(((res.settled_amount || 0) + settledInResCurrency).toFixed(2));
+    const nextRemainingAmt = Math.max(0, Number((res.total_amount - nextSettledAmt).toFixed(2)));
+    const nextRemainingUsd =
+      nextRemainingAmt <= 0.01
+        ? 0
+        : res.currency === "USD"
+          ? nextRemainingAmt
+          : Number((nextRemainingAmt / resRate).toFixed(2));
+    const nextStatus: FinancialReservation["status"] =
+      nextRemainingAmt <= 0.01 || nextRemainingUsd <= 0.01 ? "settled" : "partially_settled";
+
+    const settlementRecord = {
+      id: `resset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      department: params.department,
+      shift_id: params.shiftId,
+      shift_number: params.shiftNumber,
+      amount_in_reservation_currency: settledInResCurrency,
+      amount_usd: settledUsd,
+      settled_at: nowIso,
+      settled_by: this.state.currentUser || "admin",
+      journal_ref: params.journalRef,
+      notes: params.notes,
+    };
+
+    const updatedRes: FinancialReservation = {
+      ...res,
+      park_settled_amount:
+        params.department === "park"
+          ? Number(((res.park_settled_amount || 0) + settledInResCurrency).toFixed(2))
+          : res.park_settled_amount || 0,
+      restaurant_settled_amount:
+        params.department === "restaurant"
+          ? Number(((res.restaurant_settled_amount || 0) + settledInResCurrency).toFixed(2))
+          : res.restaurant_settled_amount || 0,
+      settled_amount: nextSettledAmt,
+      remaining_amount: nextRemainingAmt <= 0.01 ? 0 : nextRemainingAmt,
+      remaining_amount_usd: nextRemainingUsd,
+      status: nextStatus,
+      settlements: [...(res.settlements || []), settlementRecord],
+      updated_at: nowIso,
+      updated_by: this.state.currentUser || "admin",
+    };
+
+    this.state.reservations[idx] = updatedRes;
+
+    if (!params.skipJournal) {
+      const liabilityCode = this.ensureReservationLiabilityAccount();
+      try {
+        this.addJournalEntry(
+          `تصفية مبلغ حجز #${res.reservation_number} (${res.customer_name}) في ${
+            params.department === "park" ? "وردية الحديقة" : "وردية المطعم"
+          } (${params.shiftNumber}) - دون تكرار الإيداع بالخزينة`,
+          [
+            {
+              account_code: liabilityCode,
+              debit: settledUsd,
+              credit: 0,
+              currency: "USD",
+              rate: 1,
+              description: `تخفيض التزام الحجز #${res.reservation_number}`,
+            },
+            {
+              account_code: "401000",
+              debit: 0,
+              credit: settledUsd,
+              currency: "USD",
+              rate: 1,
+              description: `تحقق إيراد من الحجز #${res.reservation_number}`,
+            },
+          ],
+          params.journalRef || `RES-SET-${Date.now()}`,
+          "USD",
+          nowIso.split("T")[0],
+        );
+      } catch (err) {
+        console.warn("Could not post reservation settlement journal entry:", err);
+      }
+    }
+
+    this.saveState();
+    return { reservation: updatedRes, settledUsd };
   }
 }
 export const erpStore = new ERPStore();

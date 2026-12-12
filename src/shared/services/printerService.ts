@@ -2,6 +2,7 @@
 import { toast } from "sonner";
 import { getReceiptDesignSettings } from "./receiptSettings";
 import { printRawHtml } from "@/shared/utils/printAccountingDocument";
+import { translator } from "./translationService";
 
 export interface PrintableReceiptData {
   storeName?: string;
@@ -157,200 +158,319 @@ class ThermalPrinterService {
   }
 
   /**
-   * Dedicated Print Window Popup (Bypasses iframe sandboxing and ensures thermal receipt preview)
+   * Builds a Top-Aligned Half-A4 (210mm x 148mm on top of A4 Portrait) receipt HTML
+   * for Restaurant & Park POS receipts when a thermal printer is not available.
    */
-  public printHtmlWindow(data: PrintableReceiptData) {
-    if (typeof window === "undefined") return;
-
+  public buildHalfA4ReceiptHtml(data: PrintableReceiptData): string {
     const settings = getReceiptDesignSettings();
-    const storeName = data.storeName || settings.storeName;
-    const storeSubtitle = data.storeSubtitle || settings.storeSubtitle;
+    const lang = translator.getLanguage();
+    const isEn = lang === "en";
+    const dir = isEn ? "ltr" : "rtl";
+    const alignStart = isEn ? "left" : "right";
+    const alignEnd = isEn ? "right" : "left";
+
+    const resolveEnglishText = (text: string, fallback: string) => {
+      if (!text) return "";
+      if (!isEn) return text;
+      const translated = translator.t(text, "en");
+      return /[\u0600-\u06FF]/.test(translated) ? fallback : translated;
+    };
+
+    const storeName = resolveEnglishText(
+      data.storeName || settings.storeName,
+      "Restocash & Jupa Mall",
+    );
+    const storeSubtitle = resolveEnglishText(
+      data.storeSubtitle || settings.storeSubtitle,
+      "Main Branch - Direct Sales",
+    );
     const taxNumber = settings.showTaxNumber ? data.taxNumber || settings.taxNumber : "";
     const commercialRegister = settings.showCommercialRegister
       ? data.commercialRegister || settings.commercialRegister
       : "";
     const logoUrl = settings.showLogo ? data.logoUrl || settings.logoUrl : "";
-    const accentColor = settings.accentColor || "#10b981";
+    const accentColor = settings.accentColor || "#0f766e";
     const thankYouMessage = settings.showThankYouMsg
-      ? data.thankYouMessage || settings.thankYouMessage
+      ? resolveEnglishText(
+          data.thankYouMessage || settings.thankYouMessage,
+          "Thank you for your visit! We wish you a wonderful day.",
+        )
       : "";
     const footerNotes = settings.showFooterNotes
-      ? data.footerNotes || settings.footerNotesText
+      ? resolveEnglishText(data.footerNotes || settings.footerNotesText, "Restocash ERP")
       : "";
     const wifiInfo = settings.showWifiPass ? data.wifiInfo || settings.wifiPasswordText : "";
     const showNotes = settings.showItemNotes;
-
-    // Using printRawHtml for robust iframe fallback
+    const currency = data.currency || "USD";
 
     const itemsRows = (data.items || [])
       .map(
-        (it) => `
+        (it, idx) => `
       <tr>
-        <td style="text-align: right; padding: 5px 0; border-bottom: 1px dashed #e2e8f0;">
-          <div style="font-weight: bold; color: #1e293b;">${it.name}</div>
+        <td style="text-align: center; font-weight: bold;">${idx + 1}</td>
+        <td style="text-align: ${alignStart};">
+          <div style="font-weight: bold; color: #0f172a;">${isEn ? translator.t(it.name, "en") : it.name}</div>
           ${
             showNotes && (it.notes || it.note)
-              ? `<div style="font-size: 10px; color: #64748b; margin-top: 2px;">• ${
+              ? `<div style="font-size: 9px; color: #64748b; margin-top: 1px;">• ${
                   it.notes || it.note
                 }</div>`
               : ""
           }
         </td>
-        <td style="text-align: center; padding: 5px 0; border-bottom: 1px dashed #e2e8f0; font-weight: bold;">x${it.quantity}</td>
-        <td style="text-align: left; padding: 5px 0; border-bottom: 1px dashed #e2e8f0; font-weight: 900; color: #0f172a;">
-          ${(it.price * it.quantity).toFixed(2)} ${data.currency || "USD"}
+        <td style="text-align: center; font-family: monospace; font-weight: bold;">x${it.quantity}</td>
+        <td style="text-align: ${alignEnd}; font-family: monospace;">${Number(it.price || 0).toFixed(2)}</td>
+        <td style="text-align: ${alignEnd}; font-family: monospace; font-weight: 900; color: #0f172a;">
+          ${(Number(it.price || 0) * Number(it.quantity || 0)).toFixed(2)} ${currency}
         </td>
       </tr>
     `,
       )
       .join("");
 
-    const html = `
-      <!DOCTYPE html>
-      <html lang="ar">
-      <head>
-        <meta charset="utf-8">
-        <title>إيصال تذاكر / مبيعات - #${data.orderNumber || ""}</title>
-        <style>
-          @page { size: ${settings.receiptPaperWidth === "58mm" ? "58mm" : "80mm"} auto; margin: 0; }
-          body {
-            font-family: '${settings.fontFamily || "Tajawal"}', sans-serif, system-ui;
-            width: ${settings.receiptPaperWidth === "58mm" ? "54mm" : "76mm"};
-            margin: 0 auto;
-            padding: 12px;
-            color: #0f172a;
-            background: #fff;
-            font-size: 11px;
-            line-height: 1.4;
-          }
-          .text-center { text-align: center; }
-          .text-right { text-align: right; }
-          .text-left { text-align: left; }
-          .bold { font-weight: bold; }
-          .divider { border-top: 1px dashed #94a3b8; margin: 8px 0; }
-          table { width: 100%; border-collapse: collapse; font-size: 11px; }
-          .total-box {
-            font-size: 15px;
-            font-weight: 900;
-            border: 2px solid ${accentColor};
-            color: ${accentColor};
-            padding: 8px;
-            margin-top: 8px;
-            text-align: center;
-            border-radius: 8px;
-            background: #f8fafc;
-          }
-          .print-btn {
-            background: ${accentColor};
-            color: white;
-            border: none;
-            padding: 10px 20px;
-            font-weight: bold;
-            border-radius: 10px;
-            cursor: pointer;
-            width: 100%;
-            margin-bottom: 12px;
-            font-size: 14px;
-            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-          }
-          @media print {
-            .no-print { display: none !important; }
-            body { width: 100%; margin: 0; padding: 5px; }
-          }
-        </style>
-      </head>
-      <body>
-        <div class="no-print">
-          <button onclick="window.print()" class="print-btn">🖨️ اضغط هنا للطباعة الفورية</button>
-        </div>
-
-        <div class="text-center">
-          ${logoUrl ? `<img src="${logoUrl}" alt="Logo" style="max-height: 55px; margin-bottom: 6px; object-fit: contain;" />` : ""}
-          <h2 style="margin: 0 0 4px 0; font-size: 17px; font-weight: 900; color: ${accentColor};">${storeName}</h2>
-          ${storeSubtitle ? `<div style="font-size: 11px; color: #475569; font-weight: 600;">${storeSubtitle}</div>` : ""}
-          ${settings.showBranchName && settings.branchName ? `<div style="font-size: 10px; color: #64748b;">${settings.branchName}</div>` : ""}
-          ${taxNumber ? `<div style="font-size: 10px; color: #64748b;">الرقم الضريبي: ${taxNumber}</div>` : ""}
-          ${commercialRegister ? `<div style="font-size: 10px; color: #64748b;">سجل تجاري: ${commercialRegister}</div>` : ""}
-        </div>
-        
-        <div class="divider"></div>
-        
-        ${data.orderNumber ? `<div class="bold text-center" style="font-size: 15px; font-family: monospace; color: #0f172a;">رقم الإيصال: ${data.orderNumber}</div>` : ""}
-        ${data.journalEntryRef ? `<div style="font-size: 10px; color: #475569;" class="text-center">رقم القيد: ${data.journalEntryRef}</div>` : ""}
-        
-        <div style="margin-top: 6px; font-size: 10px; color: #334155;" class="space-y-1">
-          ${data.orderType ? `<div><strong>النوع / الفئة:</strong> ${data.orderType}</div>` : ""}
-          ${settings.showPaymentMethod && data.paymentMethod ? `<div><strong>طريقة الدفع:</strong> ${data.paymentMethod}</div>` : ""}
-          ${data.referenceNumber ? `<div><strong>رقم التأكيد/المرجع:</strong> ${data.referenceNumber}</div>` : ""}
-          ${settings.showCustomerDetails && data.customerName ? `<div><strong>العميل:</strong> ${data.customerName}</div>` : ""}
-          ${settings.showCashierName && data.cashierName ? `<div><strong>أمين الصندوق:</strong> ${data.cashierName}</div>` : ""}
-          
-          <div style="margin-top: 4px; border-top: 1px dotted #cbd5e1; padding-top: 4px;">
-            ${data.date ? `<div><strong>تاريخ وحين المعاملة:</strong> ${data.date} ${data.time || ""}</div>` : ""}
-            ${data.systemTimestamp ? `<div style="color: #64748b;"><strong>تاريخ التسجيل بالنظام:</strong> ${new Date(data.systemTimestamp).toLocaleString("ar-EG")}</div>` : ""}
+    const rawHtml = `<!doctype html>
+<html lang="${lang}" dir="${dir}">
+<head>
+  <meta charset="utf-8" />
+  <title>${isEn ? "Receipt" : "إيصال مبيعات / تذاكر"} #${data.orderNumber || ""}</title>
+  <style>
+    @page {
+      size: A4 portrait;
+      margin: 0;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 210mm;
+      min-height: 148mm;
+      background: #ffffff;
+      color: #0f172a;
+      font-family: '${settings.fontFamily || "Tajawal"}', Tahoma, 'Segoe UI', Arial, sans-serif;
+      direction: ${dir};
+      text-align: ${alignStart};
+      font-size: 10px;
+      line-height: 1.35;
+    }
+    .half-a4-top-slot {
+      position: relative;
+      top: 0;
+      left: 0;
+      width: 210mm;
+      height: 148mm;
+      max-height: 148mm;
+      padding: 4mm 5mm;
+      margin: 0;
+      overflow: hidden;
+      page-break-inside: avoid;
+      page-break-after: avoid;
+    }
+    .receipt-sheet {
+      width: 100%;
+      height: 140mm;
+      max-height: 140mm;
+      border: 1.6px solid #0f172a;
+      border-radius: 6px;
+      padding: 7px 11px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 2px solid ${accentColor};
+      padding-bottom: 5px;
+      margin-bottom: 5px;
+      gap: 8px;
+    }
+    .store-title { font-size: 14px; font-weight: 900; color: ${accentColor}; margin: 0; }
+    .store-sub { font-size: 9px; color: #475569; font-weight: 600; }
+    .receipt-badge {
+      display: inline-block;
+      background: #f0fdfa;
+      color: ${accentColor};
+      border: 1.5px solid ${accentColor};
+      border-radius: 6px;
+      padding: 2px 12px;
+      font-size: 12px;
+      font-weight: 900;
+      font-family: monospace;
+    }
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      background: #f8fafc;
+      border: 1px solid #cbd5e1;
+      border-radius: 5px;
+      padding: 5px 8px;
+      margin-bottom: 5px;
+      font-size: 9px;
+    }
+    .meta-cell .lbl { display: block; color: #64748b; font-size: 8px; }
+    .meta-cell .val { font-weight: bold; color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-bottom: 5px; }
+    th {
+      background: #f1f5f9;
+      color: #0f172a;
+      font-weight: bold;
+      padding: 4px 5px;
+      border: 1px solid #cbd5e1;
+      text-align: ${alignStart};
+      font-size: 9px;
+    }
+    td { border: 1px solid #cbd5e1; padding: 3.5px 5px; }
+    .totals-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 10px;
+      border-top: 1.5px solid #cbd5e1;
+      padding-top: 5px;
+    }
+    .totals-breakdown { font-size: 9.5px; color: #334155; display: flex; flex-wrap: wrap; gap: 10px; }
+    .total-box {
+      font-size: 14px;
+      font-weight: 900;
+      border: 1.8px solid ${accentColor};
+      color: ${accentColor};
+      padding: 4px 12px;
+      border-radius: 6px;
+      background: #f8fafc;
+      font-family: monospace;
+      white-space: nowrap;
+    }
+    .footer {
+      margin-top: 4px;
+      padding-top: 4px;
+      border-top: 1px solid #e2e8f0;
+      display: flex;
+      justify-content: space-between;
+      font-size: 8.5px;
+      color: #64748b;
+    }
+    @media print {
+      .no-print { display: none !important; }
+      body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    }
+  </style>
+</head>
+<body>
+  <div class="half-a4-top-slot">
+    <div class="receipt-sheet">
+      <div>
+        <div class="header">
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${logoUrl ? `<img src="${logoUrl}" alt="Logo" style="max-height: 36px; object-fit: contain;" />` : ""}
+            <div>
+              <h2 class="store-title">${isEn ? translator.t(storeName, "en") : storeName}</h2>
+              ${storeSubtitle ? `<div class="store-sub">${isEn ? translator.t(storeSubtitle, "en") : storeSubtitle}</div>` : ""}
+              ${taxNumber || commercialRegister ? `<div style="font-size:8px;color:#64748b;">${taxNumber ? `${isEn ? "Tax ID" : "الرقم الضريبي"}: ${taxNumber}` : ""} ${commercialRegister ? `| ${isEn ? "CR" : "س.ت"}: ${commercialRegister}` : ""}</div>` : ""}
+            </div>
+          </div>
+          <div style="text-align:center;">
+            ${data.orderNumber ? `<div class="receipt-badge">${isEn ? "Receipt" : "إيصال"} #${data.orderNumber}</div>` : ""}
+            ${data.journalEntryRef ? `<div style="font-size:8.5px;color:#475569;margin-top:2px;">${isEn ? "Journal" : "القيد"}: ${data.journalEntryRef}</div>` : ""}
+          </div>
+          <div style="text-align:${alignEnd};font-size:9px;color:#334155;">
+            ${data.date ? `<div><strong>${isEn ? "Date:" : "التاريخ:"}</strong> ${data.date} ${data.time || ""}</div>` : ""}
+            ${settings.showBranchName && settings.branchName ? `<div>${isEn ? translator.t(settings.branchName, "en") : settings.branchName}</div>` : ""}
           </div>
         </div>
-        
-        <div class="divider"></div>
-        
+
+        <div class="meta-grid">
+          <div class="meta-cell">
+            <span class="lbl">${isEn ? "Type / Category" : "النوع / الفئة"}</span>
+            <span class="val">${data.orderType ? (isEn ? translator.t(data.orderType, "en") : data.orderType) : "—"}</span>
+          </div>
+          <div class="meta-cell">
+            <span class="lbl">${isEn ? "Payment Method" : "طريقة الدفع"}</span>
+            <span class="val">${data.paymentMethod ? (isEn ? translator.t(data.paymentMethod, "en") : data.paymentMethod) : "—"}</span>
+          </div>
+          <div class="meta-cell">
+            <span class="lbl">${isEn ? "Customer" : "العميل"}</span>
+            <span class="val">${data.customerName || (isEn ? "Walk-in Customer" : "عميل نقدي")}</span>
+          </div>
+          <div class="meta-cell">
+            <span class="lbl">${isEn ? "Cashier" : "أمين الصندوق"}</span>
+            <span class="val">${data.cashierName || "—"}</span>
+          </div>
+        </div>
+
         <table>
           <thead>
-            <tr style="border-bottom: 1.5px solid #0f172a; font-weight: 900;">
-              <th class="text-right">التذكرة / الصنف</th>
-              <th class="text-center">العدد</th>
-              <th class="text-left">السعر</th>
+            <tr>
+              <th style="width:26px;text-align:center">#</th>
+              <th>${isEn ? "Item / Ticket" : "الصنف / التذكرة"}</th>
+              <th style="width:48px;text-align:center">${isEn ? "Qty" : "العدد"}</th>
+              <th style="width:74px;text-align:${alignEnd}">${isEn ? "Unit Price" : "سعر الوحدة"}</th>
+              <th style="width:92px;text-align:${alignEnd}">${isEn ? "Total" : "الإجمالي"}</th>
             </tr>
           </thead>
           <tbody>
             ${itemsRows}
           </tbody>
         </table>
-        
-        <div class="divider"></div>
-        
-        <div style="display: flex; justify-content: space-between; font-weight: 600;">
-          <span>المجموع الفرعي:</span>
-          <span>${data.subtotal.toFixed(2)} ${data.currency || "USD"}</span>
-        </div>
-        ${
-          data.discount && data.discount > 0
-            ? `
-          <div style="display: flex; justify-content: space-between; font-weight: bold; color: #e11d48;">
-            <span>الخصم:</span>
-            <span>-${data.discount.toFixed(2)} ${data.currency || "USD"}</span>
-          </div>
-        `
-            : ""
-        }
-        ${
-          data.tax && data.tax > 0
-            ? `
-          <div style="display: flex; justify-content: space-between;">
-            <span>الضريبة${data.taxRate ? ` (${data.taxRate}%)` : ""}:</span>
-            <span>${data.tax.toFixed(2)} ${data.currency || "USD"}</span>
-          </div>
-        `
-            : ""
-        }
-        
-        <div class="total-box">
-          الإجمالي: ${data.total.toFixed(2)} ${data.currency || "USD"}
-          ${data.totalPaidInCurrency && data.currency === "SSP" ? `<div style="font-size: 11px; margin-top: 2px; font-weight: normal; color: #334155;">(${data.totalPaidInCurrency.toLocaleString()} SSP - بسعر ${data.exchangeRate || 1})</div>` : ""}
-        </div>
-        
-        <div class="divider"></div>
-        
-        <div class="text-center" style="margin-top: 10px;">
-          ${thankYouMessage ? `<div class="bold" style="color: ${accentColor};">${thankYouMessage}</div>` : ""}
-          ${footerNotes ? `<div style="font-size: 10px; margin-top: 4px; color: #475569;">${footerNotes}</div>` : ""}
-          ${wifiInfo ? `<div style="font-size: 10px; margin-top: 2px; color: #64748b; font-weight: 600;">WiFi: ${wifiInfo}</div>` : ""}
-        </div>
-        
-      </body>
-      </html>
-    `;
+      </div>
 
-    // Print via hidden thermal iframe with a single immediate print trigger (no duplicate timers)
+      <div>
+        <div class="totals-row">
+          <div class="totals-breakdown">
+            <span><strong>${isEn ? "Subtotal:" : "المجموع الفرعي:"}</strong> ${Number(data.subtotal || 0).toFixed(2)} ${currency}</span>
+            ${
+              data.discount && data.discount > 0
+                ? `<span style="color:#be123c;"><strong>${isEn ? "Discount:" : "الخصم:"}</strong> -${data.discount.toFixed(2)} ${currency}</span>`
+                : ""
+            }
+            ${
+              data.serviceFee && data.serviceFee > 0
+                ? `<span><strong>${isEn ? "Service:" : "الخدمة:"}</strong> +${data.serviceFee.toFixed(2)} ${currency}</span>`
+                : ""
+            }
+            ${
+              data.deliveryFee && data.deliveryFee > 0
+                ? `<span><strong>${isEn ? "Delivery:" : "التوصيل:"}</strong> +${data.deliveryFee.toFixed(2)} ${currency}</span>`
+                : ""
+            }
+            ${
+              data.tax && data.tax > 0
+                ? `<span><strong>${isEn ? "Tax" : "الضريبة"}${data.taxRate ? ` (${data.taxRate}%)` : ""}:</strong> ${data.tax.toFixed(2)} ${currency}</span>`
+                : ""
+            }
+          </div>
+          <div class="total-box">
+            ${isEn ? "Grand Total:" : "الإجمالي:"} ${Number(data.total || 0).toFixed(2)} ${currency}
+            ${
+              data.totalPaidInCurrency && currency === "SSP"
+                ? `<div style="font-size:9px;font-weight:normal;color:#334155;">(${data.totalPaidInCurrency.toLocaleString("en-US")} SSP @ ${data.exchangeRate || 1})</div>`
+                : ""
+            }
+          </div>
+        </div>
+
+        <div class="footer">
+          <span>${thankYouMessage || (isEn ? "Thank you for your visit — Top Half-A4 Receipt (210×148mm)" : "شكراً لزيارتكم — نموذج نصف ورقة A4 علوي (210×148mm)")}</span>
+          <span>${wifiInfo ? `WiFi: ${wifiInfo}` : footerNotes || "Restocash ERP"}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    return isEn ? translator.translateHtmlDocument(rawHtml, "en") : rawHtml;
+  }
+
+  /**
+   * Dedicated Print Window / Hidden Iframe (Top-Aligned Half-A4 layout for standard A4 printers)
+   */
+  public printHtmlWindow(data: PrintableReceiptData) {
+    if (typeof window === "undefined") return;
+    const html = this.buildHalfA4ReceiptHtml(data);
+
+    // Print via hidden Half-A4 iframe with a single immediate print trigger
     let iframe = document.getElementById("thermal-print-iframe") as HTMLIFrameElement;
     if (!iframe) {
       iframe = document.createElement("iframe");
@@ -358,8 +478,8 @@ class ThermalPrinterService {
       iframe.style.position = "fixed";
       iframe.style.right = "0";
       iframe.style.bottom = "0";
-      iframe.style.width = "80mm";
-      iframe.style.height = "100vh";
+      iframe.style.width = "210mm";
+      iframe.style.height = "148mm";
       iframe.style.zIndex = "-9999";
       iframe.style.opacity = "0";
       iframe.style.pointerEvents = "none";
