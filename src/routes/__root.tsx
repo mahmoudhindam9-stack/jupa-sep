@@ -226,7 +226,9 @@ function RootComponent() {
     currentPathname.startsWith("/login") ||
     currentPathname.startsWith("/reset-password") ||
     currentPathname.startsWith("/menu") ||
-    currentPathname.startsWith("/setup");
+    currentPathname.startsWith("/setup") ||
+    currentPathname.startsWith("/invite") ||
+    currentPathname.startsWith("/gate-scanner");
 
   useEffect(() => {
     setIsClient(true);
@@ -236,18 +238,18 @@ function RootComponent() {
     } catch {
       // ignore
     }
-    // Register offline-first Service Worker and purge any legacy cache-first buckets (< v7)
+    // Register offline-first Service Worker and purge any legacy cache-first buckets (< v8)
     if (typeof window !== "undefined") {
       if ("caches" in window) {
         window.caches
           .keys()
           .then(async (keys) => {
             const stale = keys.filter(
-              (k) => k.startsWith("restocash-erp-offline-") && k !== "restocash-erp-offline-v7",
+              (k) => k.startsWith("restocash-erp-offline-") && k !== "restocash-erp-offline-v8",
             );
             if (stale.length > 0) {
               await Promise.all(stale.map((k) => window.caches.delete(k)));
-              const reloadGuardKey = "restocash_sw_v7_purged";
+              const reloadGuardKey = "restocash_sw_v8_purged";
               if (!window.sessionStorage.getItem(reloadGuardKey)) {
                 window.sessionStorage.setItem(reloadGuardKey, "1");
                 window.location.reload();
@@ -259,7 +261,7 @@ function RootComponent() {
       if ("serviceWorker" in navigator && window.isSecureContext) {
         navigator.serviceWorker.addEventListener("message", (event) => {
           if (event.data?.type === "RESTOCASH_SW_PURGED_RELOAD") {
-            const reloadGuardKey = "restocash_sw_v7_purged";
+            const reloadGuardKey = "restocash_sw_v8_purged";
             if (!window.sessionStorage.getItem(reloadGuardKey)) {
               window.sessionStorage.setItem(reloadGuardKey, "1");
               window.location.reload();
@@ -267,7 +269,7 @@ function RootComponent() {
           }
         });
         navigator.serviceWorker
-          .register("/sw.js?v=7", { scope: "/", updateViaCache: "none" })
+          .register("/sw.js?v=8", { scope: "/", updateViaCache: "none" })
           .then((reg) => {
             reg.update().catch(() => {});
           })
@@ -418,7 +420,9 @@ function RootComponent() {
       if (
         currentPath.startsWith("/admin/studio") ||
         currentPath.startsWith("/login") ||
-        currentPath.startsWith("/reset-password")
+        currentPath.startsWith("/reset-password") ||
+        currentPath.startsWith("/invite") ||
+        currentPath.startsWith("/gate-scanner")
       ) {
         resetPublishedStudioEdits();
         return;
@@ -613,7 +617,9 @@ function RootComponent() {
       if (
         currentPath.startsWith("/admin/studio") ||
         currentPath.startsWith("/login") ||
-        currentPath.startsWith("/reset-password")
+        currentPath.startsWith("/reset-password") ||
+        currentPath.startsWith("/invite") ||
+        currentPath.startsWith("/gate-scanner")
       ) {
         styleEl.textContent = "";
         return;

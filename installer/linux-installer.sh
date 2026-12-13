@@ -56,12 +56,12 @@ fail_with_error() {
 
 cd "$ROOT_DIR"
 
-# Step 1: Ensure Node.js LTS is installed
-progress 12 "Step 1/5: Checking Node.js runtime requirements..."
+# Step 1: Ensure Node.js LTS & standalone Desktop Engine libraries (Linux & FydeOS Crostini) are installed
+progress 10 "Step 1/6: Checking Node.js & Linux/FydeOS runtime requirements..."
 if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
-  progress 20 "Step 1/5: Installing Node.js LTS automatically..."
+  progress 18 "Step 1/6: Installing Node.js LTS automatically..."
   if command -v apt-get >/dev/null 2>&1; then
-    if command -v pkexec >/dev/null 2>&1; then
+    if command -v pkexec >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
       pkexec bash -c "curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs" >> "$LOG_FILE" 2>&1 || fail_with_error "Unable to install Node.js automatically via apt."
     else
       sudo bash -c "curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs" >> "$LOG_FILE" 2>&1 || fail_with_error "Unable to install Node.js automatically via apt."
@@ -75,16 +75,34 @@ if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
   fi
 fi
 
+# Install lightweight native GUI libraries needed by Electron on FydeOS Crostini / minimal Debian (best effort)
+if command -v apt-get >/dev/null 2>&1; then
+  progress 24 "Step 1/6: Verifying FydeOS / Linux standalone window libraries..."
+  LIB_CMD="apt-get update -qq && apt-get install -y --no-install-recommends libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libgtk-3-0 || true"
+  if [ "$(id -u)" -eq 0 ]; then
+    bash -c "$LIB_CMD" >> "$LOG_FILE" 2>&1 || true
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo -n bash -c "$LIB_CMD" >> "$LOG_FILE" 2>&1 || true
+  fi
+fi
+
 # Step 2: Install npm packages
-progress 42 "Step 2/5: Installing Restocash ERP modules & dependencies..."
+progress 36 "Step 2/6: Installing Restocash ERP modules & dependencies..."
 npm install --no-audit --no-fund >> "$LOG_FILE" 2>&1 || fail_with_error "npm install failed."
 
 # Step 3: Build offline production bundle
-progress 72 "Step 3/5: Building offline-ready desktop production bundle..."
+progress 58 "Step 3/6: Building offline-ready production application..."
 npm run build >> "$LOG_FILE" 2>&1 || fail_with_error "npm run build failed."
 
-# Step 4: Install luxury icon & Desktop/Menu shortcuts
-progress 90 "Step 4/5: Installing luxury Desktop & Application Menu icon..."
+# Step 4: Install standalone browserless Desktop App Engine (Electron) for Linux & FydeOS
+DESKTOP_SHELL_DIR="$INSTALLER_DIR/desktop-shell"
+if [ -f "$DESKTOP_SHELL_DIR/package.json" ]; then
+  progress 78 "Step 4/6: Installing standalone Desktop Engine (no browser required)..."
+  (cd "$DESKTOP_SHELL_DIR" && npm install --no-audit --no-fund) >> "$LOG_FILE" 2>&1 || echo "Warning: Electron install skipped; falling back to local app window." >> "$LOG_FILE"
+fi
+
+# Step 5: Install luxury icon & Desktop / FydeOS App Launcher shortcuts
+progress 92 "Step 5/6: Installing Desktop & FydeOS Application Launcher shortcut..."
 chmod +x "$INSTALLER_DIR/launch-linux.sh" "$INSTALLER_DIR/linux-installer.sh" "$INSTALLER_DIR/run-local-server.mjs"
 
 ICON_TARGET_DIR="$HOME/.local/share/icons/hicolor/256x256/apps"
@@ -101,7 +119,7 @@ Version=1.0
 Type=Application
 Name=Restocash ERP
 GenericName=Hospitality & Financial ERP Suite
-Comment=Restocash ERP — Offline-First POS, Accounting, HR, Mall & Park Management
+Comment=Restocash ERP — Standalone Offline + Cloud Sync App (Linux & FydeOS)
 Exec=\"$INSTALLER_DIR/launch-linux.sh\"
 Path=$ROOT_DIR
 Icon=$ICON_PATH
@@ -112,6 +130,9 @@ StartupNotify=true
 
 printf "%s" "$DESKTOP_ENTRY" > "$APP_MENU_DIR/restocash-erp.desktop"
 chmod +x "$APP_MENU_DIR/restocash-erp.desktop"
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$APP_MENU_DIR" >/dev/null 2>&1 || true
+fi
 
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
 if [ -d "$DESKTOP_DIR" ]; then
@@ -122,7 +143,7 @@ if [ -d "$DESKTOP_DIR" ]; then
   fi
 fi
 
-# Step 5: Launch app
-progress 100 "Step 5/5: Installation complete! Launching Restocash ERP..."
-sleep 1.1
+# Step 6: Launch standalone desktop app
+progress 100 "Step 6/6: Installation complete! Launching standalone Restocash ERP..."
+sleep 1.0
 "$INSTALLER_DIR/launch-linux.sh"

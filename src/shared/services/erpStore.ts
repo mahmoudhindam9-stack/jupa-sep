@@ -17,6 +17,7 @@ import {
   type ERPStoreState,
   type ExtendedInventoryItem,
   type FinancialReservation,
+  type GateScanLogEntry,
   type InventoryDocument,
   type InventoryDocumentItem,
   type InventorySettings,
@@ -7174,7 +7175,7 @@ export class ERPStore {
         id: itemId,
         item_code: generatedCode,
         barcode: generatedBarcode,
-        name_en: "Raw Material Item",
+        name_en: "",
         category: "خامات ومواد أولية",
         preferred_supplier_id: "sup-1",
         average_cost: 0,
@@ -7192,13 +7193,20 @@ export class ERPStore {
     this.state.extendedInventoryItems[itemId] = {
       ...this.getExtendedItem(itemId),
       ...details,
+      updated_at: new Date().toISOString(),
     };
     this.saveState();
     const changes = [];
     Object.keys(details).forEach((key) => {
       const valOld = old[key];
       const valNew = details[key];
-      if (valOld !== valNew) changes.push(`[${key}]: ${valOld} -> ${valNew}`);
+      if (valOld !== valNew) {
+        if (key === "image_url") {
+          changes.push(valNew ? "[image_url]: تم تحديث صورة الصنف" : "[image_url]: تمت إزالة الصورة");
+        } else {
+          changes.push(`[${key}]: ${valOld} -> ${valNew}`);
+        }
+      }
     });
     if (changes.length > 0)
       this.logAction(
@@ -7207,6 +7215,7 @@ export class ERPStore {
         `تم تعديل الصنف #${itemId.substring(0, 5)}: ${changes.join(", ")}`,
         "UPDATE",
       );
+    this.notify();
   }
   getExtendedItems() {
     return this.state.extendedInventoryItems || {};
@@ -12611,6 +12620,9 @@ export class ERPStore {
     start_datetime: string;
     end_datetime: string;
     statement?: string;
+    issued_lang?: "ar" | "en";
+    qr_pass_code?: string;
+    welcome_lines?: string[];
   }): FinancialReservation {
     const cleanName = String(payload.customer_name || "").trim();
     const cleanPhone = String(payload.customer_phone || "").trim();
@@ -12740,6 +12752,12 @@ export class ERPStore {
       end_datetime: payload.end_datetime || nowIso.slice(0, 16),
       statement,
       status: "active",
+      issued_lang: payload.issued_lang === "en" ? "en" : "ar",
+      qr_pass_code: payload.qr_pass_code?.trim() || undefined,
+      welcome_lines: Array.isArray(payload.welcome_lines)
+        ? payload.welcome_lines.map((l) => String(l || "").trim()).filter(Boolean).slice(0, 4)
+        : undefined,
+      gate_scan_count: 0,
       treasury_transaction_id: createdTx?.id,
       treasury_delta_posted: treasuryDelta,
       treasury_currency_posted: txCurrency,
@@ -12780,6 +12798,9 @@ export class ERPStore {
       start_datetime?: string;
       end_datetime?: string;
       statement?: string;
+      issued_lang?: "ar" | "en";
+      qr_pass_code?: string;
+      welcome_lines?: string[];
     },
   ): FinancialReservation {
     if (!Array.isArray(this.state.reservations)) {
@@ -12914,6 +12935,12 @@ export class ERPStore {
       end_datetime: updates.end_datetime ?? current.end_datetime,
       statement: String(updates.statement ?? current.statement).trim(),
       status: nextStatus,
+      issued_lang: updates.issued_lang ?? current.issued_lang ?? "ar",
+      qr_pass_code: updates.qr_pass_code !== undefined ? updates.qr_pass_code.trim() || undefined : current.qr_pass_code,
+      welcome_lines:
+        updates.welcome_lines !== undefined
+          ? updates.welcome_lines.map((l) => String(l || "").trim()).filter(Boolean).slice(0, 4)
+          : current.welcome_lines,
       treasury_delta_posted: newDelta,
       treasury_currency_posted: newTxCurrency,
       updated_at: nowIso,
@@ -12932,6 +12959,91 @@ export class ERPStore {
     );
     this.notify();
     return updatedRecord;
+  }
+
+  ensureReservationQrPass(
+    reservationId: string,
+    options?: { welcome_lines?: string[]; issued_lang?: "ar" | "en"; regenerate?: boolean },
+  ): FinancialReservation {
+    if (!Array.isArray(this.state.reservations)) {
+      throw new Error("الحجز غير موجود.");
+    }
+    const idx = this.state.reservations.findIndex((r) => r.id === reservationId);
+    if (idx === -1) throw new Error("الحجز غير موجود.");
+    const current = this.state.reservations[idx];
+    const nowIso = new Date().toISOString();
+    const nextCode =
+      options?.regenerate || !current.qr_pass_code
+        ? `DPJ-${String(current.reservation_number || "RES").replace(/[^A-Za-z0-9-]/g, "").toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+        : current.qr_pass_code;
+    const nextRecord: FinancialReservation = {
+      ...current,
+      issued_lang: options?.issued_lang ?? current.issued_lang ?? "ar",
+      qr_pass_code: nextCode,
+      welcome_lines:
+        options?.welcome_lines !== undefined
+          ? options.welcome_lines.map((l) => String(l || "").trim()).filter(Boolean).slice(0, 4)
+          : current.welcome_lines,
+      updated_at: nowIso,
+      updated_by: this.state.currentUser || "admin",
+    };
+    this.state.reservations[idx] = nextRecord;
+    this.saveState();
+    this.notify();
+    return nextRecord;
+  }
+
+  getGateScanLogs(): GateScanLogEntry[] {
+    if (!Array.isArray(this.state.gateScanLogs)) {
+      this.state.gateScanLogs = [];
+    }
+    return [...this.state.gateScanLogs].sort((a, b) =>
+      String(b.scanned_at || "").localeCompare(String(a.scanned_at || "")),
+    );
+  }
+
+  recordGateScan(entry: Omit<GateScanLogEntry, "id" | "scanned_at"> & { id?: string; scanned_at?: string }): GateScanLogEntry {
+    if (!Array.isArray(this.state.gateScanLogs)) {
+      this.state.gateScanLogs = [];
+    }
+    const record: GateScanLogEntry = {
+      id: entry.id || `scan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      scanned_at: entry.scanned_at || new Date().toISOString(),
+      raw_code: String(entry.raw_code || ""),
+      reservation_id: entry.reservation_id,
+      reservation_number: entry.reservation_number,
+      customer_name: entry.customer_name,
+      issued_lang: entry.issued_lang === "en" ? "en" : "ar",
+      accepted: Boolean(entry.accepted),
+      reason_code: entry.reason_code,
+      reason_message: String(entry.reason_message || ""),
+      scanner_operator: entry.scanner_operator || this.state.currentUser || "security_gate",
+    };
+    this.state.gateScanLogs.unshift(record);
+    if (this.state.gateScanLogs.length > 500) {
+      this.state.gateScanLogs = this.state.gateScanLogs.slice(0, 500);
+    }
+
+    if (record.accepted && record.reservation_id && Array.isArray(this.state.reservations)) {
+      const idx = this.state.reservations.findIndex((r) => r.id === record.reservation_id);
+      if (idx !== -1) {
+        this.state.reservations[idx] = {
+          ...this.state.reservations[idx],
+          gate_scan_count: Number(this.state.reservations[idx].gate_scan_count || 0) + 1,
+          updated_at: new Date().toISOString(),
+        };
+      }
+    }
+
+    this.saveState();
+    this.notify();
+    return record;
+  }
+
+  clearGateScanLogs(): void {
+    this.state.gateScanLogs = [];
+    this.saveState();
+    this.notify();
   }
 
   deleteReservation(reservationId: string): boolean {

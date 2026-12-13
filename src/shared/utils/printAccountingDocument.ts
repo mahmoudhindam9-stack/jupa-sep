@@ -1,4 +1,5 @@
 import { translator, type AppLanguage } from "@/shared/services/translationService";
+import { isSafeImageSrc } from "@/shared/utils/imageUpload";
 
 export type PrintColumn = { key: string; label: string; align?: "left" | "center" | "right" };
 
@@ -1610,6 +1611,8 @@ export interface SmartStocktakingItemRow {
   code?: string;
   barcode?: string;
   name_ar: string;
+  name_en?: string;
+  image_url?: string;
   category?: string;
   unit: string;
   bookQuantity: number;
@@ -1632,6 +1635,7 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
   const dir = isEn ? "ltr" : "rtl";
   const alignStart = isEn ? "left" : "right";
   const alignEnd = isEn ? "right" : "left";
+  const resizeEdge = isEn ? "right" : "left";
   const tr = (val?: string | null, fallback = "") => {
     const raw = String(val || fallback);
     return isEn ? translator.t(raw, "en") : raw;
@@ -1656,43 +1660,52 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
   const rowsHtml = items
     .map((item, idx) => {
       const isLow = item.bookQuantity <= (item.minLevel ?? 0);
+      const displayItemName = isEn
+        ? (item.name_en && item.name_en.trim()) || tr(item.name_ar)
+        : item.name_ar;
+      const thumbHtml = isSafeImageSrc(item.image_url)
+        ? `<img class="item-thumb" src="${escapeHtml(item.image_url)}" alt="" />`
+        : "";
       return `
       <tr>
-        <td style="text-align:center;width:44px">
+        <td style="text-align:center;width:36px">
           <div class="check-box-main" title="${isEn ? "Check box" : "مربع علامة الفحص"}"></div>
         </td>
-        <td style="text-align:center;font-family:monospace;font-weight:bold;width:30px">${idx + 1}</td>
-        <td style="font-family:monospace;font-size:10.5px;width:85px;font-weight:bold;color:#334155">
+        <td style="text-align:center;font-family:monospace;font-weight:bold;width:26px">${idx + 1}</td>
+        <td style="font-family:monospace;font-size:10px;width:72px;font-weight:bold;color:#334155;white-space:nowrap">
           ${escapeHtml(item.code || item.barcode || `ITM-${idx + 1}`)}
         </td>
-        <td style="font-weight:bold;font-size:12px;color:#0f172a">
-          ${escapeHtml(tr(item.name_ar))}
-          ${
-            isLow && !blind
-              ? `<span class="low-badge">${isEn ? "Below Minimum" : "نقص حد أدنى"}</span>`
-              : ""
-          }
+        <td class="col-item-name">
+          <div class="item-name-cell">
+            ${thumbHtml}
+            <span class="item-name-text">${escapeHtml(displayItemName)}</span>
+            ${
+              isLow && !blind
+                ? `<span class="low-badge">${isEn ? "Low" : "نقص"}</span>`
+                : ""
+            }
+          </div>
         </td>
-        <td style="font-size:10.5px;color:#475569;width:105px">
+        <td style="font-size:10px;color:#475569;width:88px">
           ${escapeHtml(tr(item.category, isEn ? "Raw Materials" : "خامات ومواد أولية"))}
         </td>
-        <td style="text-align:center;font-weight:bold;width:55px;background:#f8fafc">
+        <td style="text-align:center;font-weight:bold;width:48px;background:#f8fafc;white-space:nowrap">
           ${escapeHtml(tr(item.unit, isEn ? "Unit" : "وحدة"))}
         </td>
         ${
           blind
             ? ""
-            : `<td style="text-align:center;font-family:monospace;font-weight:bold;font-size:12px;width:78px;background:#f1f5f9;color:${isLow ? "#dc2626" : "#0f172a"}">
+            : `<td style="text-align:center;font-family:monospace;font-weight:bold;font-size:11.5px;width:68px;background:#f1f5f9;color:${isLow ? "#dc2626" : "#0f172a"};white-space:nowrap">
                 ${Number(item.bookQuantity || 0).toFixed(2)}
               </td>`
         }
-        <td style="width:110px;padding:4px 6px">
+        <td style="width:88px;padding:4px 5px">
           <div class="write-field"></div>
         </td>
-        <td style="width:95px;padding:4px 6px">
+        <td style="width:76px;padding:4px 5px">
           <div class="write-field"></div>
         </td>
-        <td style="width:165px;font-size:10px;color:#334155">
+        <td style="width:138px;font-size:9.5px;color:#334155;white-space:nowrap">
           <div class="cond-row">
             <span class="cond-item"><span class="mini-box"></span> ${isEn ? "Good" : "سليم"}</span>
             <span class="cond-item"><span class="mini-box"></span> ${isEn ? "Damaged" : "تالف"}</span>
@@ -1714,8 +1727,11 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
 <head>
   <meta charset="utf-8" />
   <title>${escapeHtml(isEn ? "Smart Inventory Stocktaking Sheet" : "قائمة الجرد الذكي للمخزون")} - ${escapeHtml(docNo)}</title>
+  <style id="dynamic-page-style">@page { size: A4 portrait; margin: 10mm; }</style>
   <style>
-    @page { size: A4 portrait; margin: 10mm; }
+    :root {
+      --item-name-width: 240px;
+    }
     * { box-sizing: border-box; }
     body {
       font-family: ${isEn ? "'Inter', 'Segoe UI', Arial, sans-serif" : "Tahoma, 'Segoe UI', Arial, sans-serif"};
@@ -1773,34 +1789,157 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
     }
-    table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    .resize-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #eff6ff;
+      border: 1.5px solid #93c5fd;
+      border-radius: 8px;
+      padding: 7px 12px;
+      margin-bottom: 10px;
+      font-size: 11px;
+      color: #1e3a8a;
+    }
+    .resize-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .resize-btn {
+      background: #ffffff;
+      color: #1e40af;
+      border: 1px solid #93c5fd;
+      border-radius: 6px;
+      padding: 4px 9px;
+      font-size: 11px;
+      font-weight: bold;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .resize-btn:hover { background: #dbeafe; }
+    .resize-btn.primary {
+      background: #0284c7;
+      color: #ffffff;
+      border-color: #0284c7;
+    }
+    .resize-btn.primary:hover { background: #0369a1; }
+    .resize-range {
+      width: 150px;
+      accent-color: #0284c7;
+      cursor: ew-resize;
+    }
+    .resize-readout {
+      font-family: monospace;
+      font-weight: bold;
+      background: #ffffff;
+      border: 1px solid #bfdbfe;
+      border-radius: 5px;
+      padding: 2px 7px;
+      min-width: 52px;
+      text-align: center;
+      color: #0f172a;
+    }
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+    table.stocktake-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11px;
+      table-layout: auto;
+    }
     th {
       background: #0f172a;
       color: #ffffff;
       font-weight: bold;
       padding: 7px 5px;
       border: 1px solid #0f172a;
-      font-size: 10.5px;
+      font-size: 10px;
       text-align: ${alignStart};
     }
     td {
       border: 1px solid #94a3b8;
-      padding: 6px 5px;
+      padding: 5px 5px;
       vertical-align: middle;
+    }
+    th.col-item-name {
+      position: relative;
+      width: var(--item-name-width);
+      min-width: var(--item-name-width);
+      white-space: nowrap;
+      padding-${resizeEdge}: 14px;
+    }
+    td.col-item-name {
+      width: var(--item-name-width);
+      min-width: var(--item-name-width);
+      white-space: nowrap;
+    }
+    .item-name-cell {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .item-name-text {
+      font-weight: bold;
+      font-size: 11.5px;
+      color: #0f172a;
+      white-space: nowrap;
+    }
+    .item-thumb {
+      width: 20px;
+      height: 20px;
+      border-radius: 4px;
+      object-fit: cover;
+      border: 1px solid #cbd5e1;
+      flex-shrink: 0;
+      background: #f8fafc;
+    }
+    .col-resize-handle {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      ${resizeEdge}: 0;
+      width: 10px;
+      cursor: col-resize;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(56, 189, 248, 0.25);
+      border-${alignStart}: 2px solid #38bdf8;
+      user-select: none;
+      touch-action: none;
+    }
+    .col-resize-handle:hover,
+    .col-resize-handle.active {
+      background: rgba(56, 189, 248, 0.55);
+    }
+    .col-resize-handle::after {
+      content: "";
+      width: 2px;
+      height: 14px;
+      background: #e0f2fe;
+      border-radius: 2px;
     }
     tr:nth-child(even) { background: #f8fafc; }
     tr { page-break-inside: avoid; }
     .check-box-main {
-      width: 20px;
-      height: 20px;
-      border: 2.2px solid #0f172a;
+      width: 18px;
+      height: 18px;
+      border: 2px solid #0f172a;
       border-radius: 4px;
       margin: 0 auto;
       background: #ffffff;
     }
     .write-field {
-      height: 24px;
+      height: 22px;
       border: 1.5px dashed #64748b;
       border-radius: 4px;
       background: #ffffff;
@@ -1814,27 +1953,27 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
     .cond-item {
       display: inline-flex;
       align-items: center;
-      gap: 3px;
+      gap: 2px;
       font-weight: bold;
-      font-size: 9.5px;
+      font-size: 9px;
     }
     .mini-box {
       display: inline-block;
-      width: 12px;
-      height: 12px;
+      width: 11px;
+      height: 11px;
       border: 1.5px solid #334155;
       border-radius: 2px;
       background: #ffffff;
     }
     .low-badge {
       display: inline-block;
-      margin-${isEn ? "left" : "right"}: 6px;
       padding: 1px 5px;
-      font-size: 9px;
+      font-size: 8.5px;
       background: #fee2e2;
       color: #b91c1c;
       border: 1px solid #fca5a5;
       border-radius: 4px;
+      white-space: nowrap;
     }
     .summary-notes {
       margin-top: 12px;
@@ -1871,8 +2010,16 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       padding-top: 6px;
     }
     @media print {
-      body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+      body { print-color-adjust: exact; -webkit-print-color-adjust: exact; padding: 0; }
       th { background: #0f172a !important; color: #ffffff !important; }
+      .no-print { display: none !important; }
+      .table-wrap { overflow: visible !important; }
+      th.col-item-name, td.col-item-name {
+        width: var(--item-name-width) !important;
+        min-width: var(--item-name-width) !important;
+        white-space: nowrap !important;
+      }
+      th.col-item-name { padding-${resizeEdge}: 5px !important; }
     }
   </style>
 </head>
@@ -1941,36 +2088,66 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
     <span><strong>${isEn ? "Actual Count Date:" : "تاريخ الجرد الفعلي:"}</strong> ____ / ____ / 2026</span>
   </div>
 
-  <table>
-    <thead>
-      <tr>
-        <th style="text-align:center;width:44px">${isEn ? "☐ Check" : "☐ فحص"}</th>
-        <th style="text-align:center;width:30px">${isEn ? "#" : "م"}</th>
-        <th style="width:85px">${isEn ? "Item Code" : "كود الصنف"}</th>
-        <th>${isEn ? "Inventory Item Name" : "اسم الصنف المخزني"}</th>
-        <th style="width:105px">${isEn ? "Category" : "التصنيف"}</th>
-        <th style="text-align:center;width:55px">${isEn ? "Unit" : "الوحدة"}</th>
+  <div class="resize-toolbar no-print">
+    <div>
+      <strong>${isEn ? "Resize Item Name Column (Single Line):" : "تعديل عرض خانة اسم الصنف (سطر واحد):"}</strong>
+      <span style="margin-inline-start:6px;color:#3b82f6">${isEn ? "Drag the column edge or use the slider before printing" : "اسحب حافة العمود أو استخدم شريط التحكم قبل الطباعة"}</span>
+    </div>
+    <div class="resize-controls">
+      <button type="button" class="resize-btn" id="btn-dec-width" title="-20px">-</button>
+      <input type="range" class="resize-range" id="name-col-range" min="140" max="500" step="5" value="240" />
+      <button type="button" class="resize-btn" id="btn-inc-width" title="+20px">+</button>
+      <span class="resize-readout" id="width-readout">240px</span>
+      <button type="button" class="resize-btn primary" id="btn-autofit-name">
+        ${isEn ? "Auto-Fit Single Line" : "توسيع تلقائي لسطر واحد"}
+      </button>
+      <button
+        type="button"
+        class="resize-btn"
+        id="btn-toggle-orientation"
+        data-portrait-label="${isEn ? "Switch to Landscape (A4)" : "تحويل لطباعة عرضية (A4)"}"
+        data-landscape-label="${isEn ? "Switch to Portrait (A4)" : "تحويل لطباعة طولية (A4)"}"
+      >
+        ${isEn ? "Switch to Landscape (A4)" : "تحويل لطباعة عرضية (A4)"}
+      </button>
+    </div>
+  </div>
+
+  <div class="table-wrap">
+    <table class="stocktake-table">
+      <thead>
+        <tr>
+          <th style="text-align:center;width:36px">${isEn ? "☐" : "☐"}</th>
+          <th style="text-align:center;width:26px">${isEn ? "#" : "م"}</th>
+          <th style="width:72px">${isEn ? "Code" : "كود الصنف"}</th>
+          <th class="col-item-name" id="item-name-th">
+            <span>${isEn ? "Inventory Item Name" : "اسم الصنف المخزني"}</span>
+            <span class="col-resize-handle no-print" id="item-name-resizer" title="${isEn ? "Drag to resize item name column" : "اسحب لتغيير عرض خانة اسم الصنف"}"></span>
+          </th>
+          <th style="width:88px">${isEn ? "Category" : "التصنيف"}</th>
+          <th style="text-align:center;width:48px">${isEn ? "Unit" : "الوحدة"}</th>
+          ${
+            blind
+              ? ""
+              : `<th style="text-align:center;width:72px">${isEn ? "Book Balance" : "الرصيد الدفتري"}</th>`
+          }
+          <th style="text-align:center;width:92px">${isEn ? "Actual Counted Qty" : "الكمية الفعلية المعدودة"}</th>
+          <th style="text-align:center;width:80px">${isEn ? "Variance (-/+)" : "الفرق (عجز / +زيادة)"}</th>
+          <th style="text-align:center;width:138px">${isEn ? "Condition & Expiry" : "الحالة والصلاحية"}</th>
+        </tr>
+      </thead>
+      <tbody>
         ${
-          blind
-            ? ""
-            : `<th style="text-align:center;width:78px">${isEn ? "Book Balance" : "الرصيد الدفتري"}</th>`
+          rowsHtml ||
+          `<tr><td colspan="${blind ? 9 : 10}" style="text-align:center;padding:24px;font-weight:bold;color:#64748b">${
+            isEn
+              ? "No inventory items registered within this scope"
+              : "لا توجد أصناف مخزنية مسجلة في هذا النطاق"
+          }</td></tr>`
         }
-        <th style="text-align:center;width:110px">${isEn ? "Actual Counted Qty" : "الكمية الفعلية المعدودة"}</th>
-        <th style="text-align:center;width:95px">${isEn ? "Variance (-/+)" : "الفرق (عجز / +زيادة)"}</th>
-        <th style="text-align:center;width:165px">${isEn ? "Condition & Expiry" : "حالة الصنف والصلاحية"}</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${
-        rowsHtml ||
-        `<tr><td colspan="${blind ? 9 : 10}" style="text-align:center;padding:24px;font-weight:bold;color:#64748b">${
-          isEn
-            ? "No inventory items registered within this scope"
-            : "لا توجد أصناف مخزنية مسجلة في هذا النطاق"
-        }</td></tr>`
-      }
-    </tbody>
-  </table>
+      </tbody>
+    </table>
+  </div>
 
   <div class="summary-notes">
     <strong>${
@@ -2000,6 +2177,119 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
     <span>${isEn ? "Ref:" : "رقم المرجع:"} ${escapeHtml(docNo)}</span>
     <span>${isEn ? "Please archive the signed original in Inventory Control records" : "يرجى حفظ الأصل الموقّع في أرشيف الرقابة المخزنية"}</span>
   </div>
+
+  <script>
+    (function () {
+      var STORAGE_KEY = "restocash_stocktake_name_col_width";
+      var MIN_W = 140;
+      var MAX_W = 500;
+      var isRtl = document.documentElement.dir === "rtl";
+      var root = document.documentElement;
+      var range = document.getElementById("name-col-range");
+      var readout = document.getElementById("width-readout");
+      var decBtn = document.getElementById("btn-dec-width");
+      var incBtn = document.getElementById("btn-inc-width");
+      var autofitBtn = document.getElementById("btn-autofit-name");
+      var orientBtn = document.getElementById("btn-toggle-orientation");
+      var resizer = document.getElementById("item-name-resizer");
+      var pageStyle = document.getElementById("dynamic-page-style");
+      var currentWidth = 240;
+      var isLandscape = false;
+
+      function applyWidth(w, persist) {
+        var clamped = Math.max(MIN_W, Math.min(MAX_W, Math.round(w)));
+        currentWidth = clamped;
+        root.style.setProperty("--item-name-width", clamped + "px");
+        if (range) range.value = String(clamped);
+        if (readout) readout.textContent = clamped + "px";
+        if (persist) {
+          try {
+            window.localStorage.setItem(STORAGE_KEY, String(clamped));
+          } catch (e) {}
+        }
+      }
+
+      function computeAutoFitWidth() {
+        var cells = document.querySelectorAll(".item-name-cell");
+        var maxContent = 170;
+        for (var i = 0; i < cells.length; i++) {
+          var el = cells[i];
+          var measured = el.scrollWidth + 18;
+          if (measured > maxContent) maxContent = measured;
+        }
+        return Math.max(MIN_W, Math.min(MAX_W, Math.ceil(maxContent)));
+      }
+
+      var saved = null;
+      try {
+        saved = window.localStorage.getItem(STORAGE_KEY);
+      } catch (e) {}
+      if (saved && Number(saved) >= MIN_W) {
+        applyWidth(Number(saved), false);
+      } else {
+        applyWidth(computeAutoFitWidth(), false);
+      }
+
+      if (range) {
+        range.addEventListener("input", function () {
+          applyWidth(Number(range.value), true);
+        });
+      }
+      if (decBtn) {
+        decBtn.addEventListener("click", function () {
+          applyWidth(currentWidth - 20, true);
+        });
+      }
+      if (incBtn) {
+        incBtn.addEventListener("click", function () {
+          applyWidth(currentWidth + 20, true);
+        });
+      }
+      if (autofitBtn) {
+        autofitBtn.addEventListener("click", function () {
+          applyWidth(computeAutoFitWidth(), true);
+        });
+      }
+      if (orientBtn && pageStyle) {
+        orientBtn.addEventListener("click", function () {
+          isLandscape = !isLandscape;
+          pageStyle.textContent = isLandscape
+            ? "@page { size: A4 landscape; margin: 8mm; }"
+            : "@page { size: A4 portrait; margin: 10mm; }";
+          orientBtn.textContent = isLandscape
+            ? orientBtn.getAttribute("data-landscape-label") || "Portrait (A4)"
+            : orientBtn.getAttribute("data-portrait-label") || "Landscape (A4)";
+        });
+      }
+      if (resizer) {
+        var dragging = false;
+        var startX = 0;
+        var startW = currentWidth;
+        resizer.addEventListener("pointerdown", function (ev) {
+          dragging = true;
+          startX = ev.clientX;
+          startW = currentWidth;
+          resizer.classList.add("active");
+          if (resizer.setPointerCapture) {
+            try { resizer.setPointerCapture(ev.pointerId); } catch (e) {}
+          }
+          ev.preventDefault();
+        });
+        window.addEventListener("pointermove", function (ev) {
+          if (!dragging) return;
+          var delta = ev.clientX - startX;
+          var nextW = isRtl ? startW - delta : startW + delta;
+          applyWidth(nextW, false);
+        });
+        window.addEventListener("pointerup", function () {
+          if (!dragging) return;
+          dragging = false;
+          resizer.classList.remove("active");
+          applyWidth(currentWidth, true);
+        });
+      }
+    })();
+  </script>
 </body>
 </html>`;
 }

@@ -1,7 +1,0 @@
-package.json
-package-lock.json
-tsconfig.json
-vercel.json
-metadata.json
-node_modules
-dist

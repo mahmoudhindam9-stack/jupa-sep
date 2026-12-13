@@ -67,6 +67,8 @@ export interface ExtendedInventoryItem {
   max_level?: number;
   storage_location?: string;
   notes?: string;
+  image_url?: string;
+  updated_at?: string;
 }
 
 export interface MenuItemQualitySpecs {
@@ -549,6 +551,7 @@ export interface Employee {
   salary: number;
   currency: string;
   status: "active" | "inactive" | "suspended";
+  photo_url?: string;
 }
 
 export interface AttendanceRecord {
@@ -993,6 +996,20 @@ export interface ReservationSettlementRecord {
   notes?: string;
 }
 
+export interface GateScanLogEntry {
+  id: string;
+  scanned_at: string;
+  raw_code: string;
+  reservation_id?: string;
+  reservation_number?: string;
+  customer_name?: string;
+  issued_lang: "ar" | "en";
+  accepted: boolean;
+  reason_code: "VALID" | "NOT_STARTED" | "EXPIRED" | "INVALID_CODE" | "CANCELLED";
+  reason_message: string;
+  scanner_operator?: string;
+}
+
 export interface FinancialReservation {
   id: string;
   reservation_number: string;
@@ -1016,6 +1033,10 @@ export interface FinancialReservation {
   end_datetime: string;
   statement: string;
   status: "active" | "partially_settled" | "settled";
+  issued_lang?: "ar" | "en";
+  qr_pass_code?: string;
+  welcome_lines?: string[];
+  gate_scan_count?: number;
   treasury_transaction_id?: string;
   treasury_delta_posted?: number;
   treasury_currency_posted?: string;
@@ -1034,6 +1055,7 @@ export interface ERPStoreState {
   suppliers: Supplier[];
   purchaseOrders: PurchaseOrder[];
   treasuryTransactions: TreasuryTransaction[];
+  gateScanLogs?: GateScanLogEntry[];
   vouchers: Voucher[];
   employeeCustodies?: EmployeeCustody[];
   reservations?: FinancialReservation[];

@@ -25,9 +25,25 @@ if (-not (Test-RestocashServer)) {
     Start-Sleep -Milliseconds 250
     if (Test-RestocashServer) { break }
   }
+} else {
+  # Server already running: fire a non-blocking update check so latest GitHub updates arrive immediately
+  try {
+    Start-Job -ScriptBlock {
+      param($u)
+      try { Invoke-WebRequest -Uri "$u/api/check-update" -UseBasicParsing -TimeoutSec 5 | Out-Null } catch {}
+    } -ArgumentList $AppUrl | Out-Null
+  } catch {}
 }
 
-# Launch Restocash ERP in standalone desktop app mode (Edge or Chrome preferred, fallback to default browser)
+# 1. Preferred: Launch built-in standalone Electron desktop window (NO external browser required)
+$DesktopShellDir = Join-Path $InstallerDir "desktop-shell"
+$ElectronExe = Join-Path $DesktopShellDir "node_modules\electron\dist\electron.exe"
+if (Test-Path $ElectronExe) {
+  Start-Process -FilePath $ElectronExe -ArgumentList "`"$DesktopShellDir`"" -WorkingDirectory $RootDir
+  exit 0
+}
+
+# 2. Fallback: Launch in standalone app window mode via Edge or Chrome if Electron is unavailable
 $EdgePaths = @(
   "$env:ProgramFiles(x86)\Microsoft\Edge\Application\msedge.exe",
   "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe"

@@ -127,6 +127,8 @@ export default defineConfig(({ command }) => ({
       "xlsx",
       "recharts",
       "qrcode.react",
+      "qrcode",
+      "jsqr",
       "date-fns",
       "jszip",
       "class-variance-authority",

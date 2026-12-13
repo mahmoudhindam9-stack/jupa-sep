@@ -112,6 +112,21 @@ fs.writeFileSync(path.join(distDir, "index.html"), rootIndexHtmlContent, "utf8")
 fs.writeFileSync(path.join(distDir, "404.html"), rootIndexHtmlContent, "utf8");
 fs.writeFileSync(path.join(distDir, "_redirects"), "/*    /index.html   200\n", "utf8");
 
+// 6b. Write build-meta.json so desktop & web clients can accurately detect fresh builds
+let pkgVersion = "1.3.2";
+try {
+  const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
+  if (pkg?.version) pkgVersion = String(pkg.version);
+} catch {
+  // ignore
+}
+const buildMeta = {
+  version: pkgVersion,
+  buildId: `${pkgVersion}-${Date.now()}`,
+  builtAt: new Date().toISOString(),
+};
+fs.writeFileSync(path.join(distDir, "build-meta.json"), JSON.stringify(buildMeta, null, 2), "utf8");
+
 // 7. Remove dist/client, dist/server, dist/prerendered, build/, and .output/ so Vercel serves dist/ as a pure static SPA
 for (const dirToClean of [distClientDir, distServerDir, distPrerenderDir, outputDir, buildDir]) {
   if (fs.existsSync(dirToClean)) {
@@ -120,5 +135,5 @@ for (const dirToClean of [distClientDir, distServerDir, distPrerenderDir, output
 }
 
 console.log(
-  `[build-complete] Clean SPA build ready in dist/ (${rootIndexHtmlContent.length} bytes index.html).`,
+  `[build-complete] Clean SPA build ready in dist/ (${rootIndexHtmlContent.length} bytes index.html, buildId=${buildMeta.buildId}).`,
 );

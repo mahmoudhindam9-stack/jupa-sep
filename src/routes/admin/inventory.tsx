@@ -23,6 +23,7 @@ import { convertToInventoryUnit } from "@/shared/utils/inventoryUtils";
 import { inventoryService } from "@/features/inventory/services/inventoryService";
 import { printSmartStocktakingSheet } from "@/shared/utils/printAccountingDocument";
 import { exportSheetsToXlsx } from "@/shared/utils/financialReportDates";
+import { compressImageFileToDataUrl, isSafeImageSrc } from "@/shared/utils/imageUpload";
 import {
   Pencil,
   Trash2,
@@ -51,6 +52,8 @@ import {
   ArrowRight,
   ArrowUpLeft,
   Sparkles,
+  Camera,
+  Upload,
 } from "lucide-react";
 import { BulkInventoryAiModal } from "@/components/ai/BulkInventoryAiModal";
 import { Badge } from "@/components/ui/badge";
@@ -267,6 +270,7 @@ function InventoryPage() {
     barcode: "",
     item_code: "",
     name_en: "",
+    image_url: "",
     category: "خامات ومواد أولية",
     preferred_supplier_id: "",
     average_cost: "0",
@@ -278,6 +282,22 @@ function InventoryPage() {
     transaction_date: new Date().toISOString().split("T")[0],
     transaction_time: new Date().toTimeString().slice(0, 5),
   });
+
+  const handleInventoryPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, { maxDimension: 320, quality: 0.8 });
+      setForm((prev) => ({ ...prev, image_url: dataUrl }));
+    } catch (err: any) {
+      toast({
+        title: "تعذر رفع صورة الصنف",
+        description: err?.message || "يرجى اختيار ملف صورة صالح.",
+        variant: "destructive",
+      });
+    }
+  };
 
   const [saveSuccessNotification, setSaveSuccessNotification] = useState<{
     open: boolean;
@@ -496,7 +516,8 @@ function InventoryPage() {
       erpStore.saveExtendedItem(data.id, {
         item_code: form.item_code || "INV-" + data.id.substring(0, 5).toUpperCase(),
         barcode: form.barcode || "622" + Math.floor(Math.random() * 1000000000),
-        name_en: form.name_en || "",
+        name_en: (form.name_en || "").trim(),
+        image_url: form.image_url || "",
         category: form.category || "خامات ومواد أولية",
         preferred_supplier_id: form.preferred_supplier_id || selectedSupplier?.id || "sup-1",
         supplier_name: selectedSupplier?.name_ar || "",
@@ -656,6 +677,7 @@ function InventoryPage() {
       barcode: "",
       item_code: "",
       name_en: "",
+      image_url: "",
       category: "خامات ومواد أولية",
       preferred_supplier_id: firstSupplierId,
       average_cost: "0",
@@ -683,6 +705,7 @@ function InventoryPage() {
       barcode: "",
       item_code: "",
       name_en: "",
+      image_url: "",
       category: "خامات ومواد أولية",
       preferred_supplier_id: firstSupplierId,
       average_cost: "0",
@@ -712,6 +735,7 @@ function InventoryPage() {
       barcode: ext.barcode || "",
       item_code: ext.item_code || "",
       name_en: ext.name_en || "",
+      image_url: ext.image_url || "",
       category: ext.category || "خامات ومواد أولية",
       preferred_supplier_id: ext.preferred_supplier_id || firstSupplierId,
       average_cost: String(ext.average_cost || i.cost),
@@ -1274,6 +1298,8 @@ function InventoryPage() {
         code: ext.item_code || item.id.slice(0, 6).toUpperCase(),
         barcode: ext.barcode || "",
         name_ar: item.name_ar,
+        name_en: ext.name_en || "",
+        image_url: ext.image_url || "",
         category: ext.category || "خامات ومواد أولية",
         unit: item.unit,
         bookQuantity: qty,
@@ -1307,12 +1333,16 @@ function InventoryPage() {
     let items = inventoryQuery.data ?? [];
     if (search.trim()) {
       const q = search.trim().toLowerCase();
-      items = items.filter(
-        (i) =>
+      items = items.filter((i) => {
+        const ext = erpStore.getExtendedItem(i.id);
+        return (
           i.name_ar.toLowerCase().includes(q) ||
+          (ext.name_en || "").toLowerCase().includes(q) ||
           i.id.toLowerCase().includes(q) ||
-          (erpStore.getExtendedItem(i.id).barcode || "").includes(q),
-      );
+          (ext.barcode || "").toLowerCase().includes(q) ||
+          (ext.item_code || "").toLowerCase().includes(q)
+        );
+      });
     }
     if (filterLowStock) {
       items = items.filter((i) => {
@@ -1887,11 +1917,25 @@ function InventoryPage() {
                               </div>
                             </td>
                             <td className="p-3.5 font-bold">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2.5">
+                                {isSafeImageSrc(ext.image_url) ? (
+                                  <img
+                                    src={ext.image_url}
+                                    alt={i.name_ar}
+                                    className="h-10 w-10 rounded-xl object-cover border border-border shrink-0"
+                                  />
+                                ) : (
+                                  <div className="h-10 w-10 rounded-xl bg-muted/60 border border-border/60 flex items-center justify-center text-muted-foreground shrink-0">
+                                    <Layers size={16} />
+                                  </div>
+                                )}
                                 <div className="text-right">
                                   <span className="block">{i.name_ar}</span>
                                   {ext.name_en && (
-                                    <span className="block text-xs font-normal text-muted-foreground font-mono">
+                                    <span
+                                      dir="ltr"
+                                      className="block text-xs font-normal text-muted-foreground font-mono text-right"
+                                    >
                                       {ext.name_en}
                                     </span>
                                   )}
@@ -1996,6 +2040,47 @@ function InventoryPage() {
                 </DialogHeader>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
+                  {/* Inventory Item Photo Uploader */}
+                  <div className="md:col-span-3 flex items-center gap-3 p-3 rounded-2xl border border-border bg-muted/30">
+                    {isSafeImageSrc(form.image_url) ? (
+                      <img
+                        src={form.image_url}
+                        alt={form.name_ar || "صورة الصنف"}
+                        className="h-16 w-16 rounded-2xl object-cover border border-border shadow-xs shrink-0"
+                      />
+                    ) : (
+                      <div className="h-16 w-16 rounded-2xl bg-primary/10 border border-dashed border-primary/40 flex items-center justify-center text-primary shrink-0">
+                        <Camera size={22} />
+                      </div>
+                    )}
+                    <div className="flex-1 text-right space-y-1.5">
+                      <Label className="text-xs font-bold block">صورة الصنف المخزني (اختياري)</Label>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary/10 text-primary hover:bg-primary/20 text-xs font-bold cursor-pointer transition">
+                          <Upload size={13} />
+                          <span>{form.image_url ? "تغيير الصورة" : "رفع صورة للصنف"}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleInventoryPhotoUpload}
+                            className="hidden"
+                          />
+                        </label>
+                        {form.image_url && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setForm((s) => ({ ...s, image_url: "" }))}
+                            className="h-8 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-500/10 rounded-xl gap-1"
+                          >
+                            <X size={13} /> إزالة الصورة
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="md:col-span-2">
                     <Label className="text-xs font-bold">الاسم بالعربية *</Label>
                     <Input
@@ -2007,12 +2092,15 @@ function InventoryPage() {
                   </div>
 
                   <div>
-                    <Label className="text-xs font-bold">الاسم بالإنجليزية</Label>
+                    <Label className="text-xs font-bold text-primary">
+                      الاسم بالإنجليزية (English Name)
+                    </Label>
                     <Input
-                      className="mt-1.5 font-bold"
+                      dir="ltr"
+                      className="mt-1.5 font-bold text-left"
                       value={form.name_en}
                       onChange={(e) => setForm((s) => ({ ...s, name_en: e.target.value }))}
-                      placeholder="مثال: Minced Beef"
+                      placeholder="e.g. Minced Beef"
                     />
                   </div>
 

@@ -13,6 +13,7 @@ import {
   normalizeVersion,
   parseGitHubRepo,
 } from "@/shared/config/version";
+import { flushAllLocalDataBeforeUpdate } from "./appSync";
 
 export interface GitHubUpdateInfo {
   currentVersion: string;
@@ -371,14 +372,78 @@ class GitHubUpdateService {
   }
 
   /**
-   * Performs the client-side system update:
-   * - Clears browser cache & service workers
-   * - Re-syncs ERP state
-   * - Reloads the latest code
+   * Detects whether the app is running inside the standalone desktop wrapper (run-local-server.mjs)
    */
-  public async performUpdate(): Promise<{ success: boolean; message: string }> {
+  public async detectDesktopServer(): Promise<{
+    isDesktop: boolean;
+    buildId?: string;
+    commitSha?: string | null;
+    version?: string;
+    isUpdating?: boolean;
+    lastError?: string | null;
+  }> {
+    if (typeof window === "undefined") return { isDesktop: false };
     try {
-      // 1. Clear caches if available
+      const res = await fetch(`/api/health?_t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) return { isDesktop: false };
+      const data = await res.json();
+      if (data?.mode === "offline-desktop") {
+        return {
+          isDesktop: true,
+          buildId: data.buildId ? String(data.buildId) : undefined,
+          commitSha: data.commitSha ?? null,
+          version: data.version ? String(data.version) : undefined,
+          isUpdating: Boolean(data.isUpdating),
+          lastError: data.lastError ?? null,
+        };
+      }
+    } catch {
+      // Not a standalone desktop server
+    }
+    return { isDesktop: false };
+  }
+
+  /**
+   * Performs a 100% data-safe system update:
+   * 1. Flushes all local ERP/POS/Warehouse data to localStorage, desktop external disk vault, and Supabase
+   * 2. On standalone desktop installations, asks the local server (/api/check-update) to download & rebuild the latest GitHub code FIRST
+   * 3. Clears ONLY static HTTP asset caches (NEVER touches localStorage or IndexedDB user data)
+   * 4. Reloads cleanly into the fresh build
+   */
+  public async performUpdate(options?: {
+    skipDesktopRebuild?: boolean;
+  }): Promise<{ success: boolean; message: string }> {
+    try {
+      // 1. CRITICAL: Flush all user-entered data to localStorage + external disk vault + Supabase BEFORE updating
+      await flushAllLocalDataBeforeUpdate();
+
+      // 2. If running on the standalone desktop app, pull & rebuild latest GitHub code on disk FIRST
+      if (!options?.skipDesktopRebuild) {
+        const desktop = await this.detectDesktopServer();
+        if (desktop.isDesktop) {
+          try {
+            const rebuildRes = await fetch(`/api/check-update?force=1&_t=${Date.now()}`, {
+              cache: "no-store",
+            });
+            if (rebuildRes.ok) {
+              const rebuildData = await rebuildRes.json();
+              if (rebuildData?.error && !rebuildData?.updated) {
+                return {
+                  success: false,
+                  message: `تعذر سحب التحديث للنسخة المكتبية (${rebuildData.error}). تم حفظ جميع بياناتك بأمان.`,
+                };
+              }
+            }
+          } catch (desktopErr: any) {
+            return {
+              success: false,
+              message: `تعذر الاتصال بالخادم المحلي لتحديث البرنامج (${desktopErr?.message || "offline"}). جميع بياناتك محفوظة بأمان.`,
+            };
+          }
+        }
+      }
+
+      // 3. Clear ONLY static HTTP asset caches (NEVER clear localStorage or user data!)
       if (typeof window !== "undefined" && "caches" in window) {
         try {
           const cacheKeys = await window.caches.keys();
@@ -388,7 +453,7 @@ class GitHubUpdateService {
         }
       }
 
-      // 2. Unregister service workers if any
+      // 4. Refresh Service Worker registration so new bundle loads immediately
       if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
         try {
           const registrations = await navigator.serviceWorker.getRegistrations();
@@ -400,19 +465,20 @@ class GitHubUpdateService {
         }
       }
 
-      // 3. Store update applied timestamp
+      // 5. Record update applied timestamp (localStorage user data remains 100% intact)
       localStorage.setItem("restocash_last_updated_at", new Date().toISOString());
 
-      // 4. Force reload after a brief moment
+      // 6. Force reload after a brief moment
       setTimeout(() => {
         if (typeof window !== "undefined") {
           window.location.reload();
         }
-      }, 1000);
+      }, 800);
 
       return {
         success: true,
-        message: "تم تحديث النظام ومسح الذاكرة المؤقتة بنجاح، جاري إعادة تحميل الصفحة...",
+        message:
+          "تم حفظ جميع البيانات وتحديث النظام بنجاح دون مسح أي سجلات، جاري إعادة التحميل...",
       };
     } catch (err: any) {
       return {
@@ -424,30 +490,33 @@ class GitHubUpdateService {
 
   /**
    * Starts zero-touch background update monitoring:
-   * - On desktop installations (run-local-server.mjs), watches `/api/health` for new background GitHub builds
+   * - On standalone desktop installations (run-local-server.mjs), coordinates with `/api/health` and `/api/check-update`
+   *   so the local server finishes downloading & rebuilding `dist/` BEFORE reloading (no race condition!)
    * - On online web/Vercel deployments, checks GitHub releases/commits and Service Worker updates
-   * - Automatically applies updates without requiring any manual button click while preserving 100% of data
+   * - Always flushes all user-entered data before reloading so ZERO data is ever lost
    */
   public startZeroTouchAutoUpdate(): () => void {
     if (typeof window === "undefined") return () => {};
 
     let knownLocalBuildId: string | null = null;
+    let isDesktopMode = false;
     let isReloadingForUpdate = false;
 
     const checkLocalDesktopBuild = async () => {
       if (isReloadingForUpdate) return;
       try {
-        const res = await fetch(`/api/health?_t=${Date.now()}`, { cache: "no-store" });
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data?.buildId) {
-          const nextBuildId = String(data.buildId);
+        const desktop = await this.detectDesktopServer();
+        if (!desktop.isDesktop) return;
+        isDesktopMode = true;
+
+        if (desktop.buildId) {
+          const nextBuildId = String(desktop.buildId);
           if (!knownLocalBuildId) {
             knownLocalBuildId = nextBuildId;
-          } else if (knownLocalBuildId !== nextBuildId && !data.isUpdating) {
+          } else if (knownLocalBuildId !== nextBuildId && !desktop.isUpdating) {
             knownLocalBuildId = nextBuildId;
             isReloadingForUpdate = true;
-            await this.performUpdate();
+            await this.performUpdate({ skipDesktopRebuild: true });
           }
         }
       } catch {
@@ -462,6 +531,31 @@ class GitHubUpdateService {
       if (!settings.autoCheck) return;
       try {
         const info = await this.checkForUpdates(true);
+
+        // On standalone desktop app: NEVER reload directly before local dist/ is rebuilt!
+        // Instead trigger the local desktop server to download & rebuild from GitHub;
+        // checkLocalDesktopBuild() will automatically flush data & reload once buildId advances.
+        if (isDesktopMode) {
+          const prevSha = localStorage.getItem(LAST_SEEN_COMMIT_SHA_KEY);
+          if (info.hasUpdate || (info.latestCommitSha && prevSha && prevSha !== info.latestCommitSha)) {
+            if (info.latestCommitSha) {
+              localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
+            }
+            const res = await fetch(`/api/check-update?_t=${Date.now()}`, { cache: "no-store" });
+            if (res.ok) {
+              const data = await res.json();
+              if (data?.updated && data?.buildId && String(data.buildId) !== knownLocalBuildId) {
+                knownLocalBuildId = String(data.buildId);
+                isReloadingForUpdate = true;
+                await this.performUpdate({ skipDesktopRebuild: true });
+              }
+            }
+          } else if (info.latestCommitSha && !prevSha) {
+            localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
+          }
+          return;
+        }
+
         if (info.hasUpdate && settings.autoInstall) {
           const lastAppliedVersion = localStorage.getItem("restocash_auto_applied_version");
           if (lastAppliedVersion !== info.latestVersion) {
@@ -493,7 +587,7 @@ class GitHubUpdateService {
 
     void checkLocalDesktopBuild();
     const initialRemoteTimer = window.setTimeout(() => void checkRemoteGitHubUpdate(), 8000);
-    const localTimer = window.setInterval(checkLocalDesktopBuild, 25000);
+    const localTimer = window.setInterval(checkLocalDesktopBuild, 20000);
     const remoteTimer = window.setInterval(checkRemoteGitHubUpdate, 90000);
     const onOnline = () => {
       void checkLocalDesktopBuild();

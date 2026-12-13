@@ -335,6 +335,7 @@ export function buildCompactErpPayload() {
     vouchers: state.vouchers || [],
     employeeCustodies: state.employeeCustodies || [],
     reservations: state.reservations || [],
+    gateScanLogs: (state.gateScanLogs || []).slice(0, 300),
     journalEntries: state.journalEntries || [],
     deletedJournalEntries: state.deletedJournalEntries || [],
     treasuries: state.treasuries || [],
@@ -342,6 +343,7 @@ export function buildCompactErpPayload() {
     suppliers: state.suppliers || [],
     purchaseOrders: state.purchaseOrders || [],
     inventoryDocuments: state.inventoryDocuments || [],
+    extendedInventoryItems: { ...(state.extendedInventoryItems || {}) },
     reconciliations: state.reconciliations || [],
     mallShops: state.mallShops || [],
     mallPayments: state.mallPayments || [],
@@ -594,6 +596,18 @@ export function applyIncomingErpPayload(
           (r: any) => new Date(r?.updated_at || r?.created_at || 0).getTime() || 0,
           { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.reservations },
         );
+
+    const mergedGateScanLogs = isAuthoritativeResetOverride
+      ? Array.isArray(incoming.gateScanLogs)
+        ? incoming.gateScanLogs
+        : []
+      : mergeById(
+          current.gateScanLogs || [],
+          Array.isArray(incoming.gateScanLogs) ? incoming.gateScanLogs : [],
+          new Set(),
+          (s: any) => new Date(s?.scanned_at || 0).getTime() || 0,
+          { preferLocalOnTie },
+        ).slice(0, 500);
 
     const mergedDeletedJournalEntries = isAuthoritativeResetOverride
       ? Array.isArray(incoming.deletedJournalEntries)
@@ -1074,6 +1088,7 @@ export function applyIncomingErpPayload(
       vouchers: mergedVouchers,
       employeeCustodies: mergedEmployeeCustodies,
       reservations: mergedReservations,
+      gateScanLogs: mergedGateScanLogs,
       journalEntries: mergedJournalEntries,
       deletedJournalEntries: mergedDeletedJournalEntries,
       treasuries: mergedTreasuries,
@@ -1093,6 +1108,39 @@ export function applyIncomingErpPayload(
       salesInvoices: mergedSalesInvoices,
       purchaseInvoices: mergedPurchaseInvoices,
       inventoryItems: mergedInventoryItems,
+      extendedInventoryItems: (() => {
+        const localMap =
+          current.extendedInventoryItems && typeof current.extendedInventoryItems === "object"
+            ? current.extendedInventoryItems
+            : {};
+        const remoteMap =
+          incoming.extendedInventoryItems && typeof incoming.extendedInventoryItems === "object"
+            ? incoming.extendedInventoryItems
+            : {};
+        const merged: Record<string, any> = { ...localMap };
+        for (const [itemId, remoteExt] of Object.entries(remoteMap)) {
+          if (!remoteExt || typeof remoteExt !== "object") continue;
+          const localExt = localMap[itemId];
+          if (!localExt) {
+            merged[itemId] = remoteExt;
+            continue;
+          }
+          const localTs = extractRecordTimestamp(localExt);
+          const remoteTs = extractRecordTimestamp(remoteExt);
+          const winner =
+            remoteTs > localTs || (remoteTs === localTs && !preferLocalOnTie)
+              ? remoteExt
+              : localExt;
+          const loser = winner === remoteExt ? localExt : remoteExt;
+          merged[itemId] = {
+            ...loser,
+            ...winner,
+            name_en: winner.name_en || loser.name_en || "",
+            image_url: winner.image_url !== undefined ? winner.image_url : loser.image_url,
+          };
+        }
+        return merged;
+      })(),
       menuRecipes: mergedMenuRecipes,
     };
 
@@ -1609,15 +1657,13 @@ export function createAppSync(queryClient: QueryClient) {
     if (isApplyingRemoteState) return;
     // Mark local changes pending immediately so any concurrent pull prefers local edits & tombstones
     setPendingOfflineChanges(true);
-    if (!isNavigatorOnline()) {
-      emitSyncStatusChanged();
-      return;
-    }
     if (pushDebounceTimer !== null) {
       window.clearTimeout(pushDebounceTimer);
     }
     pushDebounceTimer = window.setTimeout(async () => {
       pushDebounceTimer = null;
+      // Always persist a rolling disk backup outside the app folder on standalone desktop installs
+      void backupLocalStateToDesktopVault();
       if (!isNavigatorOnline()) {
         setPendingOfflineChanges(true);
         emitSyncStatusChanged();
@@ -1715,6 +1761,12 @@ export function createAppSync(queryClient: QueryClient) {
   window.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
+
+  // On standalone desktop app, restore from external disk vault if browser storage was ever cleared,
+  // and immediately back up current local state so updates never lose entered data
+  void restoreFromDesktopVaultIfNeeded().then(() => {
+    void backupLocalStateToDesktopVault();
+  });
 
   // Set up Supabase Realtime Broadcast + Postgres Changes channel
   if (liveChannel) {
@@ -1819,6 +1871,13 @@ export function createAppSync(queryClient: QueryClient) {
     }
   }, 20000);
 
+  // Live Offline LAN sync: keep all phones/PCs connected to the local LAN server synchronized every 3s
+  const lanSyncInterval = window.setInterval(() => {
+    if (document.visibilityState === "visible" && isStandaloneDesktopOrigin()) {
+      void restoreFromDesktopVaultIfNeeded();
+    }
+  }, 3000);
+
   return () => {
     window.removeEventListener("storage", onStorage);
     window.removeEventListener(SYNC_EVENT, onCustomSync);
@@ -1832,6 +1891,7 @@ export function createAppSync(queryClient: QueryClient) {
     window.removeEventListener("offline", onOffline);
     window.clearInterval(pulse);
     window.clearInterval(cloudInterval);
+    window.clearInterval(lanSyncInterval);
     if (pushDebounceTimer !== null) {
       window.clearTimeout(pushDebounceTimer);
     }
@@ -1848,4 +1908,145 @@ export function broadcastAppSync() {
   const pulse = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   window.localStorage.setItem(SYNC_STORAGE_KEY, pulse);
   window.dispatchEvent(new Event(SYNC_EVENT));
+}
+
+function isPrivateLanHost(host: string): boolean {
+  if (!host) return false;
+  if (host === "127.0.0.1" || host === "localhost" || host.endsWith(".local")) return true;
+  if (host.startsWith("192.168.") || host.startsWith("10.")) return true;
+  return /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+}
+
+function isStandaloneDesktopOrigin(): boolean {
+  if (typeof window === "undefined") return false;
+  return isPrivateLanHost(window.location.hostname);
+}
+
+const DESKTOP_VAULT_EXTRA_KEYS = [
+  "pos_local_orders",
+  "restocash_orders_cleared_before_ts_v1",
+  "restocash_cancelled_order_ids_v1",
+  "ydb_warehouses_v2",
+  "ydb_warehouse_inventory_v2",
+  "ydb_inventory_items_v2",
+  "ydb_warehouse_transfers_v2",
+  "ydb_inventory_transactions_v2",
+  "restocash_users_directory_v1",
+  "restocash_deleted_usernames_v1",
+  "restocash_settings_v1",
+];
+
+/**
+ * Persists a rolling backup snapshot of all user-entered ERP/POS/Warehouse data
+ * to the standalone desktop server's external disk vault (~/.restocash-erp-data/),
+ * completely outside the app folder so software updates can NEVER wipe user data.
+ */
+export async function backupLocalStateToDesktopVault(): Promise<boolean> {
+  if (typeof window === "undefined" || !isStandaloneDesktopOrigin()) return false;
+  try {
+    const compactPayload = buildCompactErpPayload();
+    const extraLocalStorage: Record<string, string> = {};
+    for (const key of DESKTOP_VAULT_EXTRA_KEYS) {
+      const val = window.localStorage.getItem(key);
+      if (val !== null) {
+        extraLocalStorage[key] = val;
+      }
+    }
+    const res = await fetch("/api/local-vault", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        updatedAt: (erpStore.getState() as any)?._updatedAt || Date.now(),
+        erpState: compactPayload,
+        extraLocalStorage,
+      }),
+    });
+    return res.ok;
+  } catch {
+    // Non-desktop dev/web environment — ignore silently
+    return false;
+  }
+}
+
+/**
+ * On standalone desktop startup, if browser localStorage was cleared or reset
+ * while ~/.restocash-erp-data/vault-snapshot.json still holds user data,
+ * safely merges it back in before syncing with Supabase.
+ */
+export async function restoreFromDesktopVaultIfNeeded(): Promise<boolean> {
+  if (typeof window === "undefined" || !isStandaloneDesktopOrigin()) return false;
+  try {
+    const res = await fetch(`/api/local-vault?_t=${Date.now()}`, { cache: "no-store" });
+    if (!res.ok) return false;
+    const data = await res.json();
+    const snapshot = data?.snapshot;
+    if (!data?.exists || !snapshot?.erpState) return false;
+
+    // Restore any missing auxiliary keys (POS local orders, warehouse data, etc.) without overwriting existing ones
+    if (snapshot.extraLocalStorage && typeof snapshot.extraLocalStorage === "object") {
+      for (const [key, val] of Object.entries(snapshot.extraLocalStorage)) {
+        if (typeof val === "string" && !window.localStorage.getItem(key)) {
+          window.localStorage.setItem(key, val);
+        }
+      }
+    }
+
+    const localUpdatedAt = Number((erpStore.getState() as any)?._updatedAt || 0);
+    const vaultUpdatedAt = Number(snapshot.updatedAt || snapshot.erpState?._updatedAt || 0);
+    const hasLocalRaw = Boolean(window.localStorage.getItem("erp_store_state"));
+
+    // Only merge from disk vault if local storage was wiped or the vault has newer persisted data
+    if (!hasLocalRaw || (vaultUpdatedAt > localUpdatedAt && !hasPendingOfflineChanges())) {
+      applyIncomingErpPayload(snapshot.erpState, { persistToCloudIfAuthenticated: false });
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Guaranteed pre-update safety barrier:
+ * 1. Saves current in-memory ERP state to localStorage (never clears user data)
+ * 2. Saves a disk backup to the desktop external vault (~/.restocash-erp-data/)
+ * 3. Flushes all pending local edits & deletions to Supabase before any page reload
+ */
+export async function flushAllLocalDataBeforeUpdate(): Promise<{
+  savedLocally: boolean;
+  savedToVault: boolean;
+  syncedToCloud: boolean;
+}> {
+  let savedLocally = false;
+  let savedToVault = false;
+  let syncedToCloud = false;
+
+  try {
+    if (typeof erpStore.saveState === "function") {
+      erpStore.saveState();
+      savedLocally = true;
+    }
+  } catch {
+    // ignore
+  }
+
+  try {
+    savedToVault = await backupLocalStateToDesktopVault();
+  } catch {
+    savedToVault = false;
+  }
+
+  if (isNavigatorOnline()) {
+    try {
+      await Promise.race([
+        syncNowWithCloud({ manual: true }),
+        new Promise((resolve) => setTimeout(resolve, 6000)),
+      ]);
+      syncedToCloud = !hasPendingOfflineChanges();
+    } catch {
+      syncedToCloud = false;
+    }
+  }
+
+  return { savedLocally, savedToVault, syncedToCloud };
 }

@@ -19,8 +19,19 @@ if ! is_running; then
       break
     fi
   done
+else
+  curl -fsS --max-time 4 "${APP_URL}/api/check-update" >/dev/null 2>&1 &
 fi
 
+# 1. Preferred: Launch built-in standalone Electron desktop window (NO external browser required — works on Linux & FydeOS)
+DESKTOP_SHELL_DIR="$INSTALLER_DIR/desktop-shell"
+ELECTRON_BIN="$DESKTOP_SHELL_DIR/node_modules/.bin/electron"
+if [ -x "$ELECTRON_BIN" ]; then
+  nohup "$ELECTRON_BIN" "$DESKTOP_SHELL_DIR" --no-sandbox --ozone-platform-hint=auto >/tmp/restocash-erp-desktop.log 2>&1 &
+  exit 0
+fi
+
+# 2. Fallback: Browser app mode if Electron is not installed
 if command -v google-chrome >/dev/null 2>&1; then
   nohup google-chrome --app="$APP_URL" --start-maximized >/dev/null 2>&1 &
 elif command -v chromium >/dev/null 2>&1; then

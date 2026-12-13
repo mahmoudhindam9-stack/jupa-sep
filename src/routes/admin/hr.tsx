@@ -38,6 +38,7 @@ import {
 import { openWhatsAppConversation } from "@/shared/utils/mallWhatsApp";
 import { sendPrivateSalarySlipMessages } from "@/components/Chatbot";
 import { validateRequiredEmployeeEnglishName } from "@/shared/services/chatEmployeeName";
+import { compressImageFileToDataUrl, isSafeImageSrc } from "@/shared/utils/imageUpload";
 import {
   Users,
   UserPlus,
@@ -68,6 +69,9 @@ import {
   Scissors,
   Send,
   Lock,
+  Camera,
+  Upload,
+  X,
   Eye,
   ShieldCheck,
   ArrowUpLeft,
@@ -541,6 +545,51 @@ function HRPage() {
   const [selectedPayroll, setSelectedPayroll] = useState<PayrollRecord | null>(null);
   const [paySalaryTreasuryId, setPaySalaryTreasuryId] = useState<string>("");
 
+  // Preset Job Titles & Departments (user can pick with 1 click or type any custom title)
+  const DEFAULT_JOB_TITLES = [
+    "عمالة يومية",
+    "أمن وحراسة",
+    "نظافة وخدمات",
+    "شيف / مطبخ",
+    "مساعد مطبخ",
+    "كابتن صالة",
+    "كاشير",
+    "سائق / توصيل",
+    "صيانة وفني",
+    "موظف حديقة وألعاب",
+    "أمين مخزن",
+    "محاسب",
+    "مدير فرع",
+  ];
+  const DEFAULT_DEPARTMENTS = [
+    "المطبخ",
+    "الصالة والتوصيل",
+    "العمالة اليومية",
+    "الأمن والحراسة",
+    "النظافة والخدمات",
+    "الحديقة والألعاب",
+    "المول والمحلات",
+    "المخازن",
+    "الصيانة",
+    "الإدارة",
+  ];
+
+  const availableJobTitles = useMemo(() => {
+    const set = new Set<string>(DEFAULT_JOB_TITLES);
+    (employees || []).forEach((e) => {
+      if (e.job_title && e.job_title.trim()) set.add(e.job_title.trim());
+    });
+    return Array.from(set);
+  }, [employees]);
+
+  const availableDepartments = useMemo(() => {
+    const set = new Set<string>(DEFAULT_DEPARTMENTS);
+    (employees || []).forEach((e) => {
+      if (e.department && e.department.trim()) set.add(e.department.trim());
+    });
+    return Array.from(set);
+  }, [employees]);
+
   // Employee Form State
   const [empForm, setEmpForm] = useState({
     employee_code: erpStore.getNextEmployeeCode(),
@@ -554,11 +603,29 @@ function HRPage() {
     salary: 5000,
     currency: "EGP",
     status: "active" as Employee["status"],
+    photo_url: "",
   });
 
+  const handleEmployeePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, { maxDimension: 320, quality: 0.8 });
+      setEmpForm((prev) => ({ ...prev, photo_url: dataUrl }));
+    } catch (err: any) {
+      toast({
+        title: "تعذر رفع صورة الموظف",
+        description: err?.message || "يرجى اختيار صورة صالحة.",
+        variant: "destructive",
+      });
+    }
+  };
+
   // Linked / New User Account State inside Employee Dialog
+  // Default is "none" so non-app workers (daily labor, security, cleaning, etc.) never get auto user accounts
   const [empUserLinkMode, setEmpUserLinkMode] = useState<"create_new" | "link_existing" | "none">(
-    "create_new",
+    "none",
   );
   const [empLinkedUserId, setEmpLinkedUserId] = useState<string>("");
   const [empNewUserForm, setEmpNewUserForm] = useState({
@@ -617,8 +684,10 @@ function HRPage() {
       salary: 5000,
       currency: "EGP",
       status: "active",
+      photo_url: "",
     });
-    setEmpUserLinkMode("create_new");
+    // Do NOT auto-create user accounts for new employees (daily labor, security, etc. don't use the app)
+    setEmpUserLinkMode("none");
     setEmpLinkedUserId("");
     setEmpNewUserForm({
       username: "",
@@ -1129,6 +1198,7 @@ function HRPage() {
       salary: emp.salary || 0,
       currency: emp.currency || "EGP",
       status: emp.status || "active",
+      photo_url: emp.photo_url || "",
     });
     if (initialUserMode) {
       setEmpUserLinkMode(initialUserMode);
@@ -2254,10 +2324,12 @@ function HRPage() {
                   onChange={(e) => setEmpDeptFilter(e.target.value)}
                   className="bg-card border border-border text-xs rounded-xl px-3 py-1.5 font-bold outline-none"
                 >
-                  <option value="all">كل الأقسام والمطابخ</option>
-                  <option value="المطبخ">المطبخ (Kitchen)</option>
-                  <option value="الصالة والتوصيل">الصالة والتوصيل (Floor)</option>
-                  <option value="الإدارة">الإدارة (Administration)</option>
+                  <option value="all">كل الأقسام والفئات</option>
+                  {availableDepartments.map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
@@ -2271,8 +2343,19 @@ function HRPage() {
                 filteredEmployees.map((emp) => (
                   <Card key={emp.id} className="border border-border shadow-sm rounded-2xl bg-card">
                     <CardHeader className="pb-3 border-b border-border/50">
-                      <div className="flex items-start justify-between">
-                        <div className="space-y-1">
+                      <div className="flex items-start gap-3 justify-between">
+                        {isSafeImageSrc(emp.photo_url) ? (
+                          <img
+                            src={emp.photo_url}
+                            alt={emp.name}
+                            className="h-14 w-14 rounded-2xl object-cover border border-border shadow-xs shrink-0"
+                          />
+                        ) : (
+                          <div className="h-14 w-14 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center text-primary font-black text-lg shrink-0">
+                            {(emp.name || emp.name_en || "M").trim().charAt(0)}
+                          </div>
+                        )}
+                        <div className="space-y-1 flex-1 min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <Badge className="bg-primary/15 text-primary border border-primary/30 font-mono font-black text-xs px-2 py-0.5">
                               الرقم الوظيفي: #{emp.employee_code || "1001"}
@@ -3121,18 +3204,70 @@ function HRPage() {
           </TabsContent>
         </Tabs>
 
+      <datalist id="hr-job-titles-list">
+        {availableJobTitles.map((jt) => (
+          <option key={jt} value={jt} />
+        ))}
+      </datalist>
+      <datalist id="hr-departments-list">
+        {availableDepartments.map((dept) => (
+          <option key={dept} value={dept} />
+        ))}
+      </datalist>
+
       {/* DIALOG 1: ADD EMPLOYEE */}
       <Dialog open={isAddEmpOpen} onOpenChange={setIsAddEmpOpen}>
         <DialogContent className="max-w-xl bg-card border border-border max-h-[92vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="font-black text-right">
-              إضافة موظف جديد وربط حساب المستخدم
+              إضافة موظف جديد
             </DialogTitle>
             <DialogDescription className="text-right">
-              أدخل البيانات الأساسية والمالية للموظف، ويمكنك في نفس الخطوة إنشاء حساب مستخدم للنظام أو ربطه بحساب موجود.
+              أدخل بيانات الموظف والوظيفة (لا يتم إنشاء حساب مستخدم تلقائياً — يمكنك إنشاء حساب فقط للموظفين الذين يستخدمون البرنامج).
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleAddEmployeeSubmit} className="space-y-4">
+            {/* Employee Photo Uploader */}
+            <div className="flex items-center gap-3 p-3 rounded-2xl border border-border bg-muted/30">
+              {isSafeImageSrc(empForm.photo_url) ? (
+                <img
+                  src={empForm.photo_url}
+                  alt="صورة الموظف"
+                  className="h-16 w-16 rounded-2xl object-cover border border-border shadow-xs shrink-0"
+                />
+              ) : (
+                <div className="h-16 w-16 rounded-2xl bg-primary/10 border border-dashed border-primary/40 flex items-center justify-center text-primary shrink-0">
+                  <Camera size={22} />
+                </div>
+              )}
+              <div className="flex-1 text-right space-y-1.5">
+                <Label className="font-bold text-xs block">صورة الموظف (اختياري)</Label>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary/10 text-primary hover:bg-primary/20 text-xs font-bold cursor-pointer transition">
+                    <Upload size={13} />
+                    <span>{empForm.photo_url ? "تغيير الصورة" : "رفع صورة"}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleEmployeePhotoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {empForm.photo_url && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setEmpForm((prev) => ({ ...prev, photo_url: "" }))}
+                      className="h-8 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-500/10 rounded-xl gap-1"
+                    >
+                      <X size={13} /> إزالة
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-3 gap-3 text-right">
               <div className="space-y-1.5 col-span-1">
                 <Label className="font-bold text-xs text-primary">الرقم الوظيفي (تلقائي) *</Label>
@@ -3170,32 +3305,68 @@ function HRPage() {
                 required
               />
               <p className="text-[11px] text-muted-foreground">
-                حقل إجباري — يظهر هذا الاسم في الدردشة الداخلية عند اختيار اللغة الإنجليزية للشات.
+                حقل إجباري — يظهر هذا الاسم في الدردشة الداخلية والتقارير عند اختيار اللغة الإنجليزية.
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-right">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-right">
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">المسمى الوظيفي *</Label>
+                <Label className="font-bold text-xs">المسمى الوظيفي (اكتب أو اختر بسرعة) *</Label>
                 <Input
+                  list="hr-job-titles-list"
                   value={empForm.job_title}
                   onChange={(e) => setEmpForm((prev) => ({ ...prev, job_title: e.target.value }))}
-                  placeholder="مثال: شيف معجنات، كاشير"
+                  placeholder="مثال: عمالة يومية، أمن، شيف، كاشير..."
                   className="rounded-xl"
+                  required
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">القسم الإداري *</Label>
-                <select
+                <Label className="font-bold text-xs">القسم / الفئة (اكتب أو اختر) *</Label>
+                <Input
+                  list="hr-departments-list"
                   value={empForm.department}
                   onChange={(e) => setEmpForm((prev) => ({ ...prev, department: e.target.value }))}
-                  className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none"
-                >
-                  <option value="المطبخ">المطبخ (Kitchen)</option>
-                  <option value="الصالة والتوصيل">الصالة والتوصيل (Floor)</option>
-                  <option value="الإدارة">الإدارة (Administration)</option>
-                </select>
+                  placeholder="مثال: العمالة اليومية، الأمن، المطبخ..."
+                  className="rounded-xl font-bold text-xs"
+                  required
+                />
               </div>
+            </div>
+
+            {/* Quick-pick Job Title Chips for 1-click entry */}
+            <div className="flex flex-wrap gap-1.5 text-right">
+              {DEFAULT_JOB_TITLES.slice(0, 10).map((jt) => (
+                <button
+                  key={jt}
+                  type="button"
+                  onClick={() =>
+                    setEmpForm((prev) => ({
+                      ...prev,
+                      job_title: jt,
+                      department:
+                        jt === "عمالة يومية"
+                          ? "العمالة اليومية"
+                          : jt === "أمن وحراسة"
+                            ? "الأمن والحراسة"
+                            : jt === "نظافة وخدمات"
+                              ? "النظافة والخدمات"
+                              : jt === "موظف حديقة وألعاب"
+                                ? "الحديقة والألعاب"
+                                : jt === "صيانة وفني"
+                                  ? "الصيانة"
+                                  : prev.department,
+                    }))
+                  }
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                    empForm.job_title === jt
+                      ? "bg-primary text-primary-foreground border-primary"
+                      : "bg-muted/40 hover:bg-muted text-foreground border-border"
+                  }`}
+                >
+                  {jt}
+                </button>
+              ))}
             </div>
 
             <div className="grid grid-cols-1 gap-3 text-right">
@@ -3244,21 +3415,32 @@ function HRPage() {
               </div>
             </div>
 
-            {/* USER ACCOUNT CREATION & LINKING SECTION */}
-            <div className="rounded-2xl border border-primary/25 bg-primary/5 p-3.5 space-y-3 text-right">
+            {/* OPTIONAL USER ACCOUNT CREATION & LINKING SECTION (OFF BY DEFAULT) */}
+            <div className="rounded-2xl border border-border bg-muted/25 p-3.5 space-y-3 text-right">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
                   <UserCheck size={16} className="text-primary shrink-0" />
                   <span className="text-xs font-black text-foreground">
-                    حساب المستخدم للدخول للنظام والربط التلقائي
+                    حساب الدخول للبرنامج (اختياري — لا يُنشأ تلقائياً)
                   </span>
                 </div>
                 <Badge className="bg-primary/15 text-primary border-primary/30 text-[10px] font-bold">
-                  الرقم الوظيفي الموحد: #{empForm.employee_code}
+                  الرقم الوظيفي: #{empForm.employee_code}
                 </Badge>
               </div>
 
               <div className="grid grid-cols-3 gap-1.5 bg-card p-1 rounded-xl border border-border">
+                <button
+                  type="button"
+                  onClick={() => setEmpUserLinkMode("none")}
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                    empUserLinkMode === "none"
+                      ? "bg-slate-800 text-white shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  بدون حساب مستخدم
+                </button>
                 <button
                   type="button"
                   onClick={() => setEmpUserLinkMode("create_new")}
@@ -3268,7 +3450,7 @@ function HRPage() {
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  + إنشاء مستخدم جديد وربطه
+                  + إنشاء حساب دخول
                 </button>
                 <button
                   type="button"
@@ -3279,18 +3461,7 @@ function HRPage() {
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
-                  ربط بمستخدم موجود
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setEmpUserLinkMode("none")}
-                  className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition cursor-pointer ${
-                    empUserLinkMode === "none"
-                      ? "bg-slate-700 text-white shadow-2xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  بدون حساب مستخدم حالياً
+                  ربط بحساب موجود
                 </button>
               </div>
 
@@ -3465,6 +3636,47 @@ function HRPage() {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleEditEmployeeSubmit} className="space-y-4">
+            {/* Employee Photo Uploader in Edit Dialog */}
+            <div className="flex items-center gap-3 p-3 rounded-2xl border border-border bg-muted/30">
+              {isSafeImageSrc(empForm.photo_url) ? (
+                <img
+                  src={empForm.photo_url}
+                  alt="صورة الموظف"
+                  className="h-16 w-16 rounded-2xl object-cover border border-border shadow-xs shrink-0"
+                />
+              ) : (
+                <div className="h-16 w-16 rounded-2xl bg-primary/10 border border-dashed border-primary/40 flex items-center justify-center text-primary shrink-0">
+                  <Camera size={22} />
+                </div>
+              )}
+              <div className="flex-1 text-right space-y-1.5">
+                <Label className="font-bold text-xs block">صورة الموظف</Label>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary/10 text-primary hover:bg-primary/20 text-xs font-bold cursor-pointer transition">
+                    <Upload size={13} />
+                    <span>{empForm.photo_url ? "تغيير الصورة" : "رفع صورة"}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleEmployeePhotoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                  {empForm.photo_url && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setEmpForm((prev) => ({ ...prev, photo_url: "" }))}
+                      className="h-8 text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-500/10 rounded-xl gap-1"
+                    >
+                      <X size={13} /> إزالة
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-3 gap-3 text-right">
               <div className="space-y-1.5 col-span-1">
                 <Label className="font-bold text-xs text-primary">الرقم الوظيفي *</Label>
@@ -3505,27 +3717,26 @@ function HRPage() {
               </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-right">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-right">
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">المسمى الوظيفي *</Label>
+                <Label className="font-bold text-xs">المسمى الوظيفي (اكتب أو اختر) *</Label>
                 <Input
+                  list="hr-job-titles-list"
                   value={empForm.job_title}
                   onChange={(e) => setEmpForm((prev) => ({ ...prev, job_title: e.target.value }))}
-                  placeholder="مثال: شيف معجنات، كاشير"
+                  placeholder="مثال: عمالة يومية، أمن، شيف، كاشير..."
                   className="rounded-xl"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">القسم الإداري *</Label>
-                <select
+                <Label className="font-bold text-xs">القسم / الفئة (اكتب أو اختر) *</Label>
+                <Input
+                  list="hr-departments-list"
                   value={empForm.department}
                   onChange={(e) => setEmpForm((prev) => ({ ...prev, department: e.target.value }))}
-                  className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none"
-                >
-                  <option value="المطبخ">المطبخ (Kitchen)</option>
-                  <option value="الصالة والتوصيل">الصالة والتوصيل (Floor)</option>
-                  <option value="الإدارة">الإدارة (Administration)</option>
-                </select>
+                  placeholder="مثال: العمالة اليومية، الأمن، المطبخ..."
+                  className="rounded-xl font-bold text-xs"
+                />
               </div>
             </div>
 

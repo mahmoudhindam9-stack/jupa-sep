@@ -152,10 +152,10 @@ $Worker.Add_DoWork({
     "=== Restocash ERP Windows Setup Started: $(Get-Date) ===" | Out-File $LogFile -Encoding UTF8
 
     # Step 1: Verify / Install Node.js LTS automatically
-    Set-InstallUI "Step 1/5: Checking Node.js runtime requirements..." 12
+    Set-InstallUI "Step 1/6: Checking Node.js runtime requirements..." 10
     $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
     if (-not $nodeCmd) {
-      Set-InstallUI "Step 1/5: Installing Node.js LTS automatically (please wait)..." 18
+      Set-InstallUI "Step 1/6: Installing Node.js LTS automatically (please wait)..." 16
       $winget = Get-Command winget -ErrorAction SilentlyContinue
       if ($winget) {
         & winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements --silent >> $LogFile 2>&1
@@ -178,21 +178,33 @@ $Worker.Add_DoWork({
     }
 
     # Step 2: Install npm dependencies
-    Set-InstallUI "Step 2/5: Installing Restocash ERP modules & dependencies..." 40
+    Set-InstallUI "Step 2/6: Installing Restocash ERP modules & dependencies..." 32
     & npm install --no-audit --no-fund >> $LogFile 2>&1
     if ($LASTEXITCODE -ne 0) {
       throw "Failed to install application dependencies. See installer\install-windows.log for details."
     }
 
     # Step 3: Build offline-capable production bundle
-    Set-InstallUI "Step 3/5: Building offline-ready desktop production bundle..." 72
+    Set-InstallUI "Step 3/6: Building offline-ready production application..." 58
     & npm run build >> $LogFile 2>&1
     if ($LASTEXITCODE -ne 0) {
       throw "Application build failed. See installer\install-windows.log for details."
     }
 
-    # Step 4: Create luxury Desktop & Start Menu shortcuts
-    Set-InstallUI "Step 4/5: Creating luxury Desktop & Start Menu shortcuts..." 90
+    # Step 4: Install standalone browserless Desktop Engine (Electron) so Windows needs NO browser
+    $DesktopShellDir = Join-Path $InstallerDir "desktop-shell"
+    if (Test-Path (Join-Path $DesktopShellDir "package.json")) {
+      Set-InstallUI "Step 4/6: Installing standalone Desktop App Engine (no browser needed)..." 78
+      Push-Location $DesktopShellDir
+      try {
+        & npm install --no-audit --no-fund >> $LogFile 2>&1
+      } finally {
+        Pop-Location
+      }
+    }
+
+    # Step 5: Create luxury Desktop & Start Menu shortcuts & keep root clean
+    Set-InstallUI "Step 5/6: Creating Desktop & Start Menu shortcuts..." 92
     $WshShell = New-Object -ComObject WScript.Shell
     $LauncherVbs = Join-Path $InstallerDir "launch-windows.vbs"
 
@@ -201,7 +213,7 @@ $Worker.Add_DoWork({
     $DesktopShortcut.TargetPath = "wscript.exe"
     $DesktopShortcut.Arguments = "`"$LauncherVbs`""
     $DesktopShortcut.WorkingDirectory = $RootDir
-    $DesktopShortcut.Description = "Restocash ERP — Integrated Hospitality & Financial Management Suite"
+    $DesktopShortcut.Description = "Restocash ERP — Standalone Desktop Suite (Offline + Cloud Sync)"
     if (Test-Path $IconIcoPath) {
       $DesktopShortcut.IconLocation = "$IconIcoPath,0"
     }
@@ -212,15 +224,15 @@ $Worker.Add_DoWork({
     $StartShortcut.TargetPath = "wscript.exe"
     $StartShortcut.Arguments = "`"$LauncherVbs`""
     $StartShortcut.WorkingDirectory = $RootDir
-    $StartShortcut.Description = "Restocash ERP — Integrated Hospitality & Financial Management Suite"
+    $StartShortcut.Description = "Restocash ERP — Standalone Desktop Suite (Offline + Cloud Sync)"
     if (Test-Path $IconIcoPath) {
       $StartShortcut.IconLocation = "$IconIcoPath,0"
     }
     $StartShortcut.Save()
 
-    # Step 5: Launch application immediately
-    Set-InstallUI "Step 5/5: Installation complete! Launching Restocash ERP..." 100
-    Start-Sleep -Milliseconds 1100
+    # Step 6: Launch standalone application immediately
+    Set-InstallUI "Step 6/6: Installation complete! Launching standalone Restocash ERP..." 100
+    Start-Sleep -Milliseconds 1000
     Start-Process "wscript.exe" -ArgumentList "`"$LauncherVbs`""
   } catch {
     $script:InstallError = $_.Exception.Message

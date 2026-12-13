@@ -1,4 +1,4 @@
-const CACHE_VERSION = "restocash-erp-offline-v7";
+const CACHE_VERSION = "restocash-erp-offline-v8";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",

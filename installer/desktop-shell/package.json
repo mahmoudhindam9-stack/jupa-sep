@@ -1,0 +1,10 @@
+{
+  "name": "restocash-desktop-shell",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone browserless desktop shell for Restocash ERP on Windows and Linux / FydeOS",
+  "main": "main.cjs",
+  "dependencies": {
+    "electron": "^35.0.0"
+  }
+}

@@ -22,6 +22,7 @@ import {
   generateAccessSqlSchema,
 } from "@/lib/accessPackage";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
+import { OfflineLanNetworkCard } from "@/components/admin/OfflineLanNetworkCard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -73,6 +74,7 @@ import {
   EyeOff,
   Eye,
   AlertCircle,
+  Wifi,
   Rocket,
   Tag,
   Globe,
@@ -149,8 +151,10 @@ function SystemUpdatePage() {
   useSyncedSubTab("/admin/system-update", currentTab, setCurrentTab, "system");
   const devDefTool: "access_package" | "github_vercel_config" | null =
     tabParam === "access_package" || tabParam === "github_vercel_config" ? tabParam : null;
-  const devOpsTool: "github_sync" | "backup_restore" | null =
-    tabParam === "github_sync" || tabParam === "backup_restore" ? tabParam : null;
+  const devOpsTool: "github_sync" | "backup_restore" | "lan_network" | null =
+    tabParam === "github_sync" || tabParam === "backup_restore" || tabParam === "lan_network"
+      ? tabParam
+      : null;
   const devReportTool: "tables_report" | "release_status" | null =
     tabParam === "tables_report" || tabParam === "release_status" ? tabParam : null;
   const [viewMode, setViewMode] = useViewMode("developer-options", "grid");
@@ -875,49 +879,73 @@ function SystemUpdatePage() {
 
         {/* SECTION 1: OPERATIONS (العمليات: تحديث النظام والنسخ الاحتياطي) */}
         <TabsContent value="system" className="space-y-6 mt-4">
-          {!devOpsTool &&
-            renderCards(
-              [
-                {
-                  id: "github_sync",
-                  title: "تحديث ومزامنة النظام و GitHub",
-                  permKey: "page_system_github",
-                  icon: Github,
-                  colorClass: "text-purple-600",
-                  bgClass: "bg-purple-500/10",
-                  badge: `v${CURRENT_VERSION}`,
-                  active: false,
-                  onClick: () =>
-                    navigate({ to: "/admin/system-update", search: { tab: "github_sync" } as any }),
-                },
-                {
-                  id: "backup_restore",
-                  title: "النسخ الاحتياطي واستعادة وتصفير البيانات",
-                  permKey: "system_backup_update",
-                  icon: Database,
-                  colorClass: "text-blue-600",
-                  bgClass: "bg-blue-500/10",
-                  badge: "نسخ احتياطي",
-                  active: false,
-                  onClick: () =>
-                    navigate({
-                      to: "/admin/system-update",
-                      search: { tab: "backup_restore" } as any,
-                    }),
-                },
-                {
-                  id: "developer_studio",
-                  title: "استوديو المطور Pro",
-                  permKey: "developer_options",
-                  icon: Sparkles,
-                  colorClass: "text-indigo-600",
-                  bgClass: "bg-indigo-500/10",
-                  badge: "متقدم",
-                  active: false,
-                  onClick: () => navigate({ to: "/admin/studio" }),
-                },
-              ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
-            )}
+          {!devOpsTool && (
+            <div className="space-y-6">
+              {renderCards(
+                [
+                  {
+                    id: "lan_network",
+                    title: "إنشاء شبكة محلية للعمل أوفلاين (LAN)",
+                    permKey: "developer_options",
+                    icon: Wifi,
+                    colorClass: "text-teal-700",
+                    bgClass: "bg-teal-500/10",
+                    badge: "شبكة محلية",
+                    active: false,
+                    onClick: () =>
+                      navigate({ to: "/admin/system-update", search: { tab: "lan_network" } as any }),
+                  },
+                  {
+                    id: "github_sync",
+                    title: "تحديث ومزامنة النظام و GitHub",
+                    permKey: "page_system_github",
+                    icon: Github,
+                    colorClass: "text-purple-600",
+                    bgClass: "bg-purple-500/10",
+                    badge: `v${CURRENT_VERSION}`,
+                    active: false,
+                    onClick: () =>
+                      navigate({ to: "/admin/system-update", search: { tab: "github_sync" } as any }),
+                  },
+                  {
+                    id: "backup_restore",
+                    title: "النسخ الاحتياطي واستعادة وتصفير البيانات",
+                    permKey: "system_backup_update",
+                    icon: Database,
+                    colorClass: "text-blue-600",
+                    bgClass: "bg-blue-500/10",
+                    badge: "نسخ احتياطي",
+                    active: false,
+                    onClick: () =>
+                      navigate({
+                        to: "/admin/system-update",
+                        search: { tab: "backup_restore" } as any,
+                      }),
+                  },
+                  {
+                    id: "developer_studio",
+                    title: "استوديو المطور Pro",
+                    permKey: "developer_options",
+                    icon: Sparkles,
+                    colorClass: "text-indigo-600",
+                    bgClass: "bg-indigo-500/10",
+                    badge: "متقدم",
+                    active: false,
+                    onClick: () => navigate({ to: "/admin/studio" }),
+                  },
+                ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
+              )}
+
+              {/* Direct Offline LAN Network Control Panel */}
+              <OfflineLanNetworkCard />
+            </div>
+          )}
+
+          {devOpsTool === "lan_network" && (
+            <div className="space-y-4">
+              <OfflineLanNetworkCard />
+            </div>
+          )}
 
           {devOpsTool === "github_sync" && (
             <div className="space-y-6">

@@ -872,6 +872,8 @@ export function ReportsPage() {
                   code: ext.item_code || String(item.id || "").slice(0, 6).toUpperCase(),
                   barcode: ext.barcode || "",
                   name_ar: item.name_ar,
+                  name_en: ext.name_en || "",
+                  image_url: ext.image_url || "",
                   category: ext.category || "خامات ومواد أولية",
                   unit: item.unit || "وحدة",
                   bookQuantity: Number(item.quantity || 0),
