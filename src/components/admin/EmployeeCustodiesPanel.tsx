@@ -27,6 +27,8 @@ import type {
   TreasuryAccount,
 } from "@/shared/services/erpTypes";
 import { printEmployeeCustodyDocument } from "@/shared/utils/printAccountingDocument";
+import { ScannerTriggerButton } from "@/components/shared/ScannerTriggerButton";
+import { ScannedDocumentsStrip } from "@/components/shared/ScannedDocumentsStrip";
 
 interface EmployeeCustodiesPanelProps {
   onOpenDisburseVoucher?: () => void;
@@ -738,7 +740,7 @@ export function EmployeeCustodiesPanel({
                       ارفع صور الفواتير أو ملفات PDF ليتم حفظها داخل العهدة وطباعتها مع مستند التسوية
                     </p>
                   </div>
-                  <div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -757,51 +759,47 @@ export function EmployeeCustodiesPanel({
                       <Upload className="w-3.5 h-3.5" />
                       <span>رفع مستندات / صور فواتير</span>
                     </Button>
+                    <ScannerTriggerButton
+                      compact
+                      documentContextLabel="فواتير ومستندات العهدة"
+                      onScannedPages={(pages) => {
+                        const mapped: EmployeeCustodyAttachment[] = pages.map((p) => ({
+                          id: p.id,
+                          name: p.name,
+                          mime_type: p.mimeType,
+                          data_url: p.dataUrl,
+                          size: p.size,
+                          uploaded_at: p.scannedAt,
+                        }));
+                        setDraftAttachments((prev) => [...prev, ...mapped]);
+                        toast.success(`تمت إضافة ${mapped.length} ورقة ممسوحة من السكانر`);
+                      }}
+                    />
                   </div>
                 </div>
 
                 {draftAttachments.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-                    {draftAttachments.map((att) => {
-                      const isImage = att.mime_type.startsWith("image/");
-                      return (
-                        <div
-                          key={att.id}
-                          className="flex items-center justify-between gap-2 rounded-xl border border-border bg-background p-2"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            {isImage ? (
-                              <img
-                                src={att.data_url}
-                                alt={att.name}
-                                className="h-10 w-10 rounded-lg object-cover border border-border shrink-0"
-                              />
-                            ) : (
-                              <div className="h-10 w-10 rounded-lg bg-amber-500/10 text-amber-600 flex items-center justify-center shrink-0">
-                                <FileText className="w-5 h-5" />
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-foreground truncate">
-                                {att.name}
-                              </div>
-                              <div className="text-[10px] text-muted-foreground">
-                                {att.size ? `${Math.round(att.size / 1024)} KB` : "مستند مرفق"}
-                              </div>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveAttachment(att.id)}
-                            className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-500/10 shrink-0 cursor-pointer"
-                            title="إزالة المرفق"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
+                  <ScannedDocumentsStrip
+                    documentContextLabel="فواتير ومستندات العهدة"
+                    items={draftAttachments.map((att) => ({
+                      id: att.id,
+                      name: att.name,
+                      dataUrl: att.data_url,
+                      mimeType: att.mime_type,
+                    }))}
+                    onChangeItems={(nextItems) => {
+                      setDraftAttachments(
+                        nextItems.map((ni) => ({
+                          id: ni.id,
+                          name: ni.name,
+                          mime_type: ni.mimeType || "image/png",
+                          data_url: ni.dataUrl,
+                          size: Math.round((ni.dataUrl.length * 3) / 4),
+                          uploaded_at: new Date().toISOString(),
+                        })),
                       );
-                    })}
-                  </div>
+                    }}
+                  />
                 )}
               </div>
 

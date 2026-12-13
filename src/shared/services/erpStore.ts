@@ -4597,6 +4597,17 @@ export class ERPStore {
     }
   }
 
+  setJournalEntryAttachments(entryId: string, attachments: string[]) {
+    const entry = (this.state.journalEntries || []).find(
+      (e) => e.id === entryId || e.reference === entryId,
+    );
+    if (entry) {
+      entry.attachments = [...attachments];
+      this.saveState();
+      this.notify();
+    }
+  }
+
   async syncWithCloud(): Promise<boolean> {
     this.saveState();
     this.notify();

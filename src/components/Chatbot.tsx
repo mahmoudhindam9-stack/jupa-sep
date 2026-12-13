@@ -1,6 +1,7 @@
 // @ts-nocheck
 import React, { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { useLocation } from "@tanstack/react-router";
+import { ScannerTriggerButton } from "@/components/shared/ScannerTriggerButton";
 import {
   Send,
   X,
@@ -3622,6 +3623,24 @@ export function Chatbot() {
               >
                 <Camera size={18} />
               </button>
+
+              {/* Direct Physical Scanner Button */}
+              <ScannerTriggerButton
+                iconOnly
+                documentContextLabel="مستند محادثة"
+                className="h-9 w-9 rounded-full hover:bg-teal-500/15 text-teal-700 dark:text-teal-400 flex items-center justify-center transition cursor-pointer shrink-0"
+                onScannedPages={(pages) => {
+                  const mapped: MessengerAttachment[] = pages.map((p) => ({
+                    id: p.id,
+                    name: p.name,
+                    mimeType: p.mimeType,
+                    size: p.size,
+                    kind: p.mimeType.startsWith("image/") ? "image" : "document",
+                    dataUrl: p.dataUrl,
+                  }));
+                  setStagedAttachments((prev) => [...prev, ...mapped]);
+                }}
+              />
 
               {/* Record Quick Voice Note Button (Suggestion 1) */}
               <button

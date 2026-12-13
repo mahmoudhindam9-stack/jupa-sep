@@ -4,7 +4,7 @@ import https from "node:https";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { exec } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -691,6 +691,301 @@ function readJsonBody(req, maxBytes = 50 * 1024 * 1024) {
   });
 }
 
+function execFileAsync(command, args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(
+      command,
+      args,
+      { windowsHide: true, maxBuffer: 25 * 1024 * 1024, timeout: 60000, ...options },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          code: err?.code ?? 0,
+          stdout: String(stdout || ""),
+          stderr: String(stderr || ""),
+          error: err ? String(err.message || err) : null,
+        });
+      },
+    );
+  });
+}
+
+async function listConnectedScanners() {
+  if (process.platform === "win32") {
+    const psScript = `
+      $ErrorActionPreference = 'Stop'
+      try {
+        $mgr = New-Object -ComObject WIA.DeviceManager
+        $list = @()
+        foreach ($info in $mgr.DeviceInfos) {
+          if ($info.Type -eq 1) {
+            $name = ''
+            $mfr = ''
+            try { $name = [string]$info.Properties.Item('Name').Value } catch {}
+            try { $mfr = [string]$info.Properties.Item('Manufacturer').Value } catch {}
+            $list += [PSCustomObject]@{
+              id = [string]$info.DeviceID
+              name = if ($name) { $name } else { 'Windows Scanner' }
+              manufacturer = $mfr
+              backend = 'wia'
+            }
+          }
+        }
+        ConvertTo-Json -InputObject $list -Compress
+      } catch {
+        Write-Output '[]'
+      }
+    `;
+    const res = await execFileAsync("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-Command",
+      psScript,
+    ]);
+    try {
+      const parsed = JSON.parse((res.stdout || "[]").trim() || "[]");
+      const devices = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+      return { ok: true, platform: "win32", backend: "wia", devices };
+    } catch {
+      return { ok: true, platform: "win32", backend: "wia", devices: [] };
+    }
+  }
+
+  // Linux / FydeOS via SANE (scanimage)
+  const res = await execFileAsync("scanimage", ["-f", "%d|%v %m%n"], { timeout: 12000 });
+  if (!res.ok) {
+    return {
+      ok: true,
+      platform: process.platform,
+      backend: "sane",
+      devices: [],
+      note: "sane_not_available",
+    };
+  }
+  const devices = res.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const [id, ...nameParts] = line.split("|");
+      return {
+        id: (id || "").trim(),
+        name: (nameParts.join("|") || id || "Linux Scanner").trim(),
+        backend: "sane",
+      };
+    })
+    .filter((d) => d.id);
+  return { ok: true, platform: process.platform, backend: "sane", devices };
+}
+
+async function scanFromPhysicalScanner(options = {}) {
+  const mode = ["color", "gray", "bw"].includes(options.mode) ? options.mode : "color";
+  const dpi = Math.min(600, Math.max(100, Number(options.dpi) || 200));
+  const batchAdf = Boolean(options.batchAdf);
+  const requestedDeviceId = typeof options.deviceId === "string" ? options.deviceId.trim() : "";
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "restocash-scan-"));
+  try {
+    if (process.platform === "win32") {
+      const colorIntent = mode === "bw" ? 4 : mode === "gray" ? 2 : 1;
+      const maxPages = batchAdf ? 25 : 1;
+      const psScript = `
+        param($OutDir, $TargetId, $Dpi, $Intent, $BatchMode, $MaxPages)
+        $ErrorActionPreference = 'Stop'
+        Add-Type -AssemblyName System.Drawing
+        $mgr = New-Object -ComObject WIA.DeviceManager
+        $selectedInfo = $null
+        foreach ($info in $mgr.DeviceInfos) {
+          if ($info.Type -eq 1) {
+            if (-not $TargetId -or [string]$info.DeviceID -eq $TargetId) {
+              $selectedInfo = $info
+              break
+            }
+          }
+        }
+        if (-not $selectedInfo) {
+          Write-Output '{"ok":false,"reason":"no_scanner_found","deviceName":"","files":[]}'
+          exit 0
+        }
+        $deviceName = 'Windows Scanner'
+        try { $deviceName = [string]$selectedInfo.Properties.Item('Name').Value } catch {}
+        $device = $selectedInfo.Connect()
+        if ($BatchMode -eq '1') {
+          try { $device.Properties.Item('3088').Value = 1 } catch {}
+        }
+        $item = $device.Items.Item(1)
+        try { $item.Properties.Item('6146').Value = [int]$Intent } catch {}
+        try { $item.Properties.Item('6147').Value = [int]$Dpi } catch {}
+        try { $item.Properties.Item('6148').Value = [int]$Dpi } catch {}
+
+        $pngFormat = '{B96B3CAF-0728-11D3-9D7B-0000F81EF32E}'
+        $files = @()
+        for ($i = 1; $i -le [int]$MaxPages; $i++) {
+          try {
+            $img = $item.Transfer($pngFormat)
+            if (-not $img) { break }
+            $rawFile = Join-Path $OutDir ("scan_raw_" + $i + ".img")
+            $pngFile = Join-Path $OutDir ("scan_page_" + $i + ".png")
+            $img.SaveFile($rawFile)
+            try {
+              $bmp = [System.Drawing.Image]::FromFile($rawFile)
+              $bmp.Save($pngFile, [System.Drawing.Imaging.ImageFormat]::Png)
+              $bmp.Dispose()
+              Remove-Item -Force $rawFile -ErrorAction SilentlyContinue
+              $files += $pngFile
+            } catch {
+              $files += $rawFile
+            }
+          } catch {
+            if ($i -eq 1) { throw }
+            break
+          }
+        }
+        $out = [PSCustomObject]@{ ok = ($files.Count -gt 0); reason = if ($files.Count -gt 0) { 'ok' } else { 'no_page' }; deviceName = $deviceName; files = $files }
+        ConvertTo-Json -InputObject $out -Compress
+      `;
+      const scriptPath = path.join(tempDir, "wia-scan.ps1");
+      fs.writeFileSync(scriptPath, psScript, "utf8");
+      const res = await execFileAsync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          scriptPath,
+          "-OutDir",
+          tempDir,
+          "-TargetId",
+          requestedDeviceId,
+          "-Dpi",
+          String(dpi),
+          "-Intent",
+          String(colorIntent),
+          "-BatchMode",
+          batchAdf ? "1" : "0",
+          "-MaxPages",
+          String(maxPages),
+        ],
+        { timeout: 120000 },
+      );
+
+      let parsed = null;
+      try {
+        const lines = res.stdout.trim().split(/\r?\n/).filter(Boolean);
+        parsed = JSON.parse(lines[lines.length - 1] || "{}");
+      } catch {
+        parsed = null;
+      }
+
+      if (!parsed || !parsed.ok) {
+        return {
+          ok: false,
+          reason: parsed?.reason || "no_scanner_found",
+          message:
+            parsed?.reason === "no_scanner_found"
+              ? "No physical scanner detected on this Windows computer."
+              : res.stderr.trim() || "Scanner failed to capture a page.",
+          pages: [],
+        };
+      }
+
+      const fileList = Array.isArray(parsed.files)
+        ? parsed.files
+        : parsed.files
+          ? [parsed.files]
+          : [];
+      const pages = fileList
+        .filter((f) => f && fs.existsSync(f))
+        .map((filePath, idx) => {
+          const buf = fs.readFileSync(filePath);
+          return {
+            id: `scan-${Date.now()}-${idx + 1}`,
+            name: `scanned-page-${idx + 1}.png`,
+            mimeType: "image/png",
+            size: buf.length,
+            dataUrl: `data:image/png;base64,${buf.toString("base64")}`,
+            source: "scanner",
+            deviceName: parsed.deviceName || "Windows WIA Scanner",
+            scannedAt: new Date().toISOString(),
+          };
+        });
+
+      return { ok: pages.length > 0, deviceName: parsed.deviceName, pages };
+    }
+
+    // Linux / FydeOS via SANE scanimage
+    const saneMode = mode === "bw" ? "Lineart" : mode === "gray" ? "Gray" : "Color";
+    const baseArgs = ["--format=png", `--resolution=${dpi}`, `--mode=${saneMode}`];
+    if (requestedDeviceId) {
+      baseArgs.unshift(`--device-name=${requestedDeviceId}`);
+    }
+
+    if (batchAdf) {
+      const batchPattern = path.join(tempDir, "page_%03d.png");
+      await execFileAsync(
+        "scanimage",
+        [...baseArgs, `--batch=${batchPattern}`, "--batch-count=25"],
+        { timeout: 120000 },
+      );
+    } else {
+      const singlePath = path.join(tempDir, "page_001.png");
+      const singleRes = await execFileAsync("scanimage", [...baseArgs, `-o`, singlePath], {
+        timeout: 90000,
+      });
+      if (!singleRes.ok || !fs.existsSync(singlePath)) {
+        return {
+          ok: false,
+          reason: "no_scanner_found",
+          message:
+            singleRes.stderr.trim() ||
+            "No physical scanner detected via SANE on this Linux/FydeOS computer.",
+          pages: [],
+        };
+      }
+    }
+
+    const generated = fs
+      .readdirSync(tempDir)
+      .filter((name) => name.endsWith(".png"))
+      .sort();
+
+    if (generated.length === 0) {
+      return {
+        ok: false,
+        reason: "no_scanner_found",
+        message: "No scanned pages were produced by the scanner.",
+        pages: [],
+      };
+    }
+
+    const pages = generated.map((fileName, idx) => {
+      const buf = fs.readFileSync(path.join(tempDir, fileName));
+      return {
+        id: `scan-${Date.now()}-${idx + 1}`,
+        name: `scanned-page-${idx + 1}.png`,
+        mimeType: "image/png",
+        size: buf.length,
+        dataUrl: `data:image/png;base64,${buf.toString("base64")}`,
+        source: "scanner",
+        deviceName: requestedDeviceId || "Linux SANE Scanner",
+        scannedAt: new Date().toISOString(),
+      };
+    });
+
+    return { ok: true, deviceName: requestedDeviceId || "Linux SANE Scanner", pages };
+  } finally {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+}
+
 function handleHttpRequest(req, res) {
   const remoteIp = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
   if (remoteIp && remoteIp !== "127.0.0.1" && remoteIp !== "::1") {
@@ -755,6 +1050,44 @@ function handleHttpRequest(req, res) {
       });
       res.end(JSON.stringify(status));
     });
+    return;
+  }
+
+  if (urlPath === "/api/scanner/devices" && req.method === "GET") {
+    listConnectedScanners().then((result) => {
+      res.writeHead(200, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(JSON.stringify(result));
+    });
+    return;
+  }
+
+  if (urlPath === "/api/scanner/scan" && req.method === "POST") {
+    readJsonBody(req)
+      .then((body) => scanFromPhysicalScanner(body || {}))
+      .then((result) => {
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(JSON.stringify(result));
+      })
+      .catch((err) => {
+        res.writeHead(500, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(
+          JSON.stringify({
+            ok: false,
+            reason: "scan_error",
+            message: err?.message || "Scanner error",
+            pages: [],
+          }),
+        );
+      });
     return;
   }
 

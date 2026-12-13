@@ -65,6 +65,8 @@ import {
 } from "@/shared/utils/printAccountingDocument";
 import { useToast } from "@/hooks/use-toast";
 import { useSettings } from "@/hooks/use-settings";
+import { ScannerTriggerButton } from "@/components/shared/ScannerTriggerButton";
+import { ScannedDocumentsStrip } from "@/components/shared/ScannedDocumentsStrip";
 import {
   BookOpen,
   Plus,
@@ -2415,25 +2417,67 @@ function LedgerPage() {
                               <input
                                 type="file"
                                 accept="image/*,.pdf"
+                                multiple
                                 className="hidden"
                                 onChange={(e) => {
-                                  const file = e.target.files?.[0];
-                                  if (file) {
-                                    const reader = new FileReader();
-                                    reader.onload = (event) => {
-                                      const result = event.target?.result as string;
-                                      if (result) {
-                                        setNewEntryAttachments([...newEntryAttachments, result]);
-                                      }
-                                    };
-                                    reader.readAsDataURL(file);
-                                  }
+                                  const files = Array.from(e.target.files || []);
+                                  e.target.value = "";
+                                  if (files.length === 0) return;
+                                  Promise.all(
+                                    files.map(
+                                      (file) =>
+                                        new Promise<string>((resolve) => {
+                                          const reader = new FileReader();
+                                          reader.onload = (event) =>
+                                            resolve((event.target?.result as string) || "");
+                                          reader.onerror = () => resolve("");
+                                          reader.readAsDataURL(file);
+                                        }),
+                                    ),
+                                  ).then((results) => {
+                                    const valid = results.filter(Boolean);
+                                    if (valid.length > 0) {
+                                      setNewEntryAttachments((prev) => [...prev, ...valid]);
+                                    }
+                                  });
                                 }}
                               />
                             </label>
+                            <ScannerTriggerButton
+                              compact
+                              label="سكانر"
+                              documentContextLabel="قيد محاسبي"
+                              onScannedPages={(pages) => {
+                                setNewEntryAttachments((prev) => [
+                                  ...prev,
+                                  ...pages.map((p) => p.dataUrl),
+                                ]);
+                                toast({
+                                  title: "تم المسح والإرفاق",
+                                  description: `تمت إضافة ${pages.length} ورقة ممسوحة من السكانر للقيد`,
+                                });
+                              }}
+                            />
                           </div>
                         </div>
                       </div>
+
+                      {newEntryAttachments.length > 0 && (
+                        <div className="mt-3 pt-2 border-t border-border">
+                          <ScannedDocumentsStrip
+                            compact
+                            documentContextLabel="قيد محاسبي"
+                            items={newEntryAttachments.map((att, idx) => ({
+                              id: `new-je-att-${idx}`,
+                              name: `مرفق-قيد-${idx + 1}.png`,
+                              dataUrl: att,
+                            }))}
+                            onChangeItems={(nextItems) =>
+                              setNewEntryAttachments(nextItems.map((i) => i.dataUrl))
+                            }
+                          />
+                        </div>
+                      )}
                     </div>
 
                     {/* A. Mobile & Small Tablet Unified Lines List (< md) */}
@@ -4463,66 +4507,76 @@ function LedgerPage() {
           </DialogHeader>
           <div className="space-y-4">
             <div className="space-y-2">
-              <Label>إضافة مرفق جديد (صورة أو ملف)</Label>
-              <Input
-                type="file"
-                accept="image/*,.pdf"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) {
-                    const reader = new FileReader();
-                    reader.onload = (event) => {
-                      const result = event.target?.result as string;
-                      if (result) {
-                        erpStore.updateJournalEntryAttachments(attachmentJournalId, [result]);
-                        setCurrentAttachments([...currentAttachments, result]);
+              <Label>إضافة مرفق جديد (من الجهاز أو المسح التلقائي من السكانر)</Label>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="file"
+                  accept="image/*,.pdf"
+                  multiple
+                  className="flex-1 min-w-[200px]"
+                  onChange={(e) => {
+                    const files = Array.from(e.target.files || []);
+                    e.target.value = "";
+                    if (files.length === 0) return;
+                    Promise.all(
+                      files.map(
+                        (file) =>
+                          new Promise<string>((resolve) => {
+                            const reader = new FileReader();
+                            reader.onload = (event) =>
+                              resolve((event.target?.result as string) || "");
+                            reader.onerror = () => resolve("");
+                            reader.readAsDataURL(file);
+                          }),
+                      ),
+                    ).then((results) => {
+                      const valid = results.filter(Boolean);
+                      if (valid.length > 0) {
+                        const next = [...currentAttachments, ...valid];
+                        erpStore.setJournalEntryAttachments(attachmentJournalId, next);
+                        setCurrentAttachments(next);
                         toast({
                           title: "تم الإرفاق",
-                          description: "تم رفع وإرفاق المستند بالقيد بنجاح",
+                          description: `تم رفع وإرفاق ${valid.length} مستند بالقيد بنجاح`,
                         });
                       }
-                    };
-                    reader.readAsDataURL(file);
-                  }
-                }}
-              />
+                    });
+                  }}
+                />
+                <ScannerTriggerButton
+                  documentContextLabel={`قيد ${attachmentJournalId.substring(3, 10).toUpperCase()}`}
+                  onScannedPages={(pages) => {
+                    const next = [...currentAttachments, ...pages.map((p) => p.dataUrl)];
+                    erpStore.setJournalEntryAttachments(attachmentJournalId, next);
+                    setCurrentAttachments(next);
+                    toast({
+                      title: "تم المسح والإرفاق",
+                      description: `تم حفظ ${pages.length} ورقة ممسوحة من السكانر في مرفقات القيد`,
+                    });
+                  }}
+                />
+              </div>
             </div>
 
             <div className="space-y-2 mt-4">
-              <Label>المرفقات الحالية ({currentAttachments.length})</Label>
               {currentAttachments.length === 0 ? (
                 <div className="text-sm text-muted-foreground p-4 bg-muted/20 text-center rounded-lg border border-dashed">
                   لا توجد مرفقات لهذا القيد حالياً.
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-2 mt-2">
-                  {currentAttachments.map((att, idx) => (
-                    <div
-                      key={idx}
-                      className="border rounded-md overflow-hidden relative group h-32 flex items-center justify-center bg-muted/20"
-                    >
-                      {att.startsWith("data:image") ? (
-                        <img
-                          src={att}
-                          alt={`Attachment ${idx + 1}`}
-                          className="object-cover w-full h-full"
-                        />
-                      ) : (
-                        <div className="text-sm text-center flex flex-col items-center">
-                          <Paperclip className="h-6 w-6 text-primary mb-2" />
-                          <span>مستند {idx + 1}</span>
-                        </div>
-                      )}
-                      <a
-                        href={att}
-                        download={`attachment_${attachmentJournalId}_${idx + 1}`}
-                        className="absolute inset-0 bg-black/60 hidden group-hover:flex items-center justify-center text-white transition-all text-xs font-bold"
-                      >
-                        تحميل المستند
-                      </a>
-                    </div>
-                  ))}
-                </div>
+                <ScannedDocumentsStrip
+                  documentContextLabel={`قيد ${attachmentJournalId.substring(3, 10).toUpperCase()}`}
+                  items={currentAttachments.map((att, idx) => ({
+                    id: `je-att-${idx}`,
+                    name: `attachment_${attachmentJournalId}_${idx + 1}.png`,
+                    dataUrl: att,
+                  }))}
+                  onChangeItems={(nextItems) => {
+                    const nextUrls = nextItems.map((i) => i.dataUrl);
+                    erpStore.setJournalEntryAttachments(attachmentJournalId, nextUrls);
+                    setCurrentAttachments(nextUrls);
+                  }}
+                />
               )}
             </div>
           </div>

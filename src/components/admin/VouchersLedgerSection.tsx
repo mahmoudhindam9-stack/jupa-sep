@@ -51,8 +51,16 @@ import {
   Loader2,
   MessageCircle,
   Briefcase,
+  Paperclip,
+  Upload,
 } from "lucide-react";
 import { toast } from "sonner";
+import { ScannerTriggerButton } from "../shared/ScannerTriggerButton";
+import { ScannedDocumentsStrip } from "../shared/ScannedDocumentsStrip";
+import {
+  parseAttachmentFieldToList,
+  serializeAttachmentListToField,
+} from "../../shared/services/documentScannerService";
 import {
   printAccountingDocument,
   printHalfA4VoucherDocument,
@@ -3476,6 +3484,17 @@ export function VouchersLedgerSection({
                             )}
                             <span>فاتورة بصورة</span>
                           </button>
+                          <ScannerTriggerButton
+                            compact
+                            disabled={isScanningInvoice}
+                            documentContextLabel="فاتورة مشتريات"
+                            onScannedPages={(pages) => {
+                              const existing = parseAttachmentFieldToList(formAttachment);
+                              const merged = [...existing, ...pages.map((p) => p.dataUrl)];
+                              setFormAttachment(serializeAttachmentListToField(merged));
+                              toast.success(`تم إرفاق ${pages.length} ورقة ممسوحة من السكانر للفاتورة`);
+                            }}
+                          />
                         </div>
 
                         <div className="flex items-center gap-2 text-xs font-black">
@@ -3632,6 +3651,80 @@ export function VouchersLedgerSection({
                         onChange={setFormBeneficiaryPhone}
                       />
                     </div>
+                  </div>
+
+                  {/* ROW 5: مرفقات ومستندات السند (رفع من الجهاز + مسح تلقائي من السكانر + عرض وتعديل وحفظ وحذف) */}
+                  <div className="rounded-xl border border-border bg-muted/20 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-black text-foreground flex items-center gap-1.5">
+                        <Paperclip className="w-3.5 h-3.5 text-teal-700" />
+                        <span>
+                          مرفقات ومستندات السند ({parseAttachmentFieldToList(formAttachment).length})
+                        </span>
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border border-border bg-background hover:bg-muted text-xs font-black text-foreground cursor-pointer transition-colors">
+                          <Upload className="w-3.5 h-3.5 text-primary" />
+                          <span>رفع من الجهاز</span>
+                          <input
+                            type="file"
+                            multiple
+                            accept="image/*,.pdf"
+                            className="hidden"
+                            onChange={(e) => {
+                              const files = Array.from(e.target.files || []);
+                              e.target.value = "";
+                              if (files.length === 0) return;
+                              Promise.all(
+                                files.map(
+                                  (f) =>
+                                    new Promise<string>((resolve) => {
+                                      const r = new FileReader();
+                                      r.onload = () =>
+                                        resolve(typeof r.result === "string" ? r.result : "");
+                                      r.onerror = () => resolve("");
+                                      r.readAsDataURL(f);
+                                    }),
+                                ),
+                              ).then((urls) => {
+                                const valid = urls.filter(Boolean);
+                                if (valid.length === 0) return;
+                                const existing = parseAttachmentFieldToList(formAttachment);
+                                setFormAttachment(
+                                  serializeAttachmentListToField([...existing, ...valid]),
+                                );
+                                toast.success(`تم إرفاق ${valid.length} مستند للسند`);
+                              });
+                            }}
+                          />
+                        </label>
+                        <ScannerTriggerButton
+                          compact
+                          documentContextLabel={formType === "receipt" ? "سند قبض" : "سند صرف"}
+                          onScannedPages={(pages) => {
+                            const existing = parseAttachmentFieldToList(formAttachment);
+                            const merged = [...existing, ...pages.map((p) => p.dataUrl)];
+                            setFormAttachment(serializeAttachmentListToField(merged));
+                            toast.success(`تمت إضافة ${pages.length} ورقة ممسوحة من السكانر`);
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <ScannedDocumentsStrip
+                      compact
+                      documentContextLabel={formType === "receipt" ? "سند قبض" : "سند صرف"}
+                      items={parseAttachmentFieldToList(formAttachment).map((url, idx) => ({
+                        id: `vatt-${idx}`,
+                        name: `مستند-سند-${idx + 1}.png`,
+                        dataUrl: url,
+                      }))}
+                      onChangeItems={(nextItems) =>
+                        setFormAttachment(
+                          serializeAttachmentListToField(nextItems.map((i) => i.dataUrl)),
+                        )
+                      }
+                    />
                   </div>
                 </div>
 

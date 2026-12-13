@@ -21,7 +21,6 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { erpStore } from "@/shared/services/erpStore";
-import { translator } from "@/shared/services/translationService";
 import type { GateScanLogEntry } from "@/shared/services/erpTypes";
 import {
   DREAM_PARK_LOGO_URL,
@@ -89,9 +88,8 @@ function playGateFeedbackTone(accepted: boolean): void {
 }
 
 function GateSecurityScannerPage() {
-  const [uiLang, setUiLang] = useState<"ar" | "en">(() =>
-    translator.getLanguage() === "en" ? "en" : "ar",
-  );
+  // Always open Gate Security Scanner in English (LTR) by default
+  const [uiLang, setUiLang] = useState<"ar" | "en">("en");
   const [storeVersion, setStoreVersion] = useState(0);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStarting, setCameraStarting] = useState(false);
@@ -123,9 +121,6 @@ function GateSecurityScannerPage() {
 
   useEffect(() => {
     const unsubStore = erpStore.subscribe(() => setStoreVersion((v) => v + 1));
-    const unsubLang = translator.subscribe((nextLang) => {
-      setUiLang(nextLang === "en" ? "en" : "ar");
-    });
 
     const updateClock = () => {
       setClockText(
@@ -141,7 +136,6 @@ function GateSecurityScannerPage() {
 
     return () => {
       unsubStore();
-      unsubLang();
       window.clearInterval(clockTimer);
     };
   }, []);
@@ -429,7 +423,7 @@ function GateSecurityScannerPage() {
     <div
       dir={dir}
       lang={uiLang}
-      className="min-h-screen bg-[#F5F7F6] text-slate-900"
+      className="no-translate min-h-screen bg-[#F5F7F6] text-slate-900"
       style={{
         fontFamily: isEn
           ? "'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif"
@@ -487,7 +481,6 @@ function GateSecurityScannerPage() {
               type="button"
               onClick={() => {
                 const next = isEn ? "ar" : "en";
-                translator.setLanguage(next);
                 setUiLang(next);
               }}
               className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
@@ -496,7 +489,7 @@ function GateSecurityScannerPage() {
             </button>
 
             <Link
-              to="/admin/financial"
+              to="/admin/ledger"
               className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 no-underline"
             >
               <BackIcon className="h-3.5 w-3.5" aria-hidden="true" />

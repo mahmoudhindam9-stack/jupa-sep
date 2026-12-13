@@ -24,6 +24,7 @@ import { inventoryService } from "@/features/inventory/services/inventoryService
 import { printSmartStocktakingSheet } from "@/shared/utils/printAccountingDocument";
 import { exportSheetsToXlsx } from "@/shared/utils/financialReportDates";
 import { compressImageFileToDataUrl, isSafeImageSrc } from "@/shared/utils/imageUpload";
+import { ScannerTriggerButton } from "@/components/shared/ScannerTriggerButton";
 import {
   Pencil,
   Trash2,
@@ -2066,6 +2067,16 @@ function InventoryPage() {
                             className="hidden"
                           />
                         </label>
+                        <ScannerTriggerButton
+                          compact
+                          allowMultiPage={false}
+                          documentContextLabel="صورة الصنف"
+                          onScannedPages={(pages) => {
+                            if (pages[0]?.dataUrl) {
+                              setForm((s) => ({ ...s, image_url: pages[0].dataUrl }));
+                            }
+                          }}
+                        />
                         {form.image_url && (
                           <Button
                             type="button"

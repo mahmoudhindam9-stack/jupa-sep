@@ -7,6 +7,9 @@ import { useState, useMemo, useEffect } from "react";
 import { ViewModeToggle, useViewMode } from "@/components/ui/view-mode-toggle";
 import { PhoneWithCountryCodeInput } from "@/components/ui/phone-country-input";
 import { printRawHtml } from "@/shared/utils/printAccountingDocument";
+import { ScannerTriggerButton } from "@/components/shared/ScannerTriggerButton";
+import { ScannedDocumentsStrip } from "@/components/shared/ScannedDocumentsStrip";
+import { stitchPagesIntoSingleImage } from "@/shared/services/documentScannerService";
 import {
   Building2,
   Receipt,
@@ -2767,31 +2770,73 @@ function MallManagementPage() {
                   <Upload size={14} className="text-emerald-600" />
                   صورة العقد المرفقة
                 </label>
-                <Input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      const reader = new FileReader();
-                      reader.onload = (ev) =>
-                        setShopForm({
-                          ...shopForm,
-                          contract_image: ev.target?.result as string,
-                        });
-                      reader.readAsDataURL(f);
-                    }
-                  }}
-                  className="rounded-xl text-xs bg-background cursor-pointer"
-                />
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        const reader = new FileReader();
+                        reader.onload = (ev) =>
+                          setShopForm({
+                            ...shopForm,
+                            contract_image: ev.target?.result as string,
+                          });
+                        reader.readAsDataURL(f);
+                      }
+                    }}
+                    className="rounded-xl text-xs bg-background cursor-pointer flex-1 min-w-0"
+                  />
+                  <ScannerTriggerButton
+                    compact
+                    label="سكانر"
+                    documentContextLabel="عقد إيجار"
+                    onScannedPages={async (pages) => {
+                      const imgUrl = await stitchPagesIntoSingleImage(pages);
+                      if (imgUrl) {
+                        setShopForm((prev) => ({ ...prev, contract_image: imgUrl }));
+                        toast.success(`تم مسح وإرفاق العقد (${pages.length} ورقة)`);
+                      }
+                    }}
+                  />
+                </div>
                 {shopForm.contract_image && (
-                  <div className="w-16 h-16 rounded-xl overflow-hidden border border-border mt-1">
-                    <img
-                      src={shopForm.contract_image}
-                      alt="Contract"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
+                  <ScannedDocumentsStrip
+                    compact
+                    allowMultiPage
+                    documentContextLabel="عقد إيجار"
+                    items={[
+                      {
+                        id: "shop-contract-img",
+                        name: "صورة-العقد.jpg",
+                        dataUrl: shopForm.contract_image,
+                      },
+                    ]}
+                    onChangeItems={async (nextItems) => {
+                      if (nextItems.length === 0) {
+                        setShopForm((prev) => ({ ...prev, contract_image: "" }));
+                      } else if (nextItems.length === 1) {
+                        setShopForm((prev) => ({ ...prev, contract_image: nextItems[0].dataUrl }));
+                      } else {
+                        const stitched = await stitchPagesIntoSingleImage(
+                          nextItems.map((ni) => ({
+                            id: ni.id,
+                            name: ni.name,
+                            dataUrl: ni.dataUrl,
+                            originalDataUrl: ni.dataUrl,
+                            mimeType: "image/jpeg",
+                            size: ni.dataUrl.length,
+                            source: "scanner",
+                            rotation: 0,
+                            filter: "original",
+                            scannedAt: new Date().toISOString(),
+                          })),
+                        );
+                        setShopForm((prev) => ({ ...prev, contract_image: stitched }));
+                      }
+                    }}
+                  />
                 )}
               </div>
               <div className="space-y-1.5">
@@ -2799,27 +2844,53 @@ function MallManagementPage() {
                   <Upload size={14} className="text-emerald-600" />
                   صورة الهوية / الجواز
                 </label>
-                <Input
-                  type="file"
-                  accept="image/*"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      const reader = new FileReader();
-                      reader.onload = (ev) =>
-                        setShopForm({
-                          ...shopForm,
-                          id_image: ev.target?.result as string,
-                        });
-                      reader.readAsDataURL(f);
-                    }
-                  }}
-                  className="rounded-xl text-xs bg-background cursor-pointer"
-                />
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        const reader = new FileReader();
+                        reader.onload = (ev) =>
+                          setShopForm({
+                            ...shopForm,
+                            id_image: ev.target?.result as string,
+                          });
+                        reader.readAsDataURL(f);
+                      }
+                    }}
+                    className="rounded-xl text-xs bg-background cursor-pointer flex-1 min-w-0"
+                  />
+                  <ScannerTriggerButton
+                    compact
+                    label="سكانر"
+                    documentContextLabel="الهوية / الجواز"
+                    onScannedPages={async (pages) => {
+                      const imgUrl = await stitchPagesIntoSingleImage(pages);
+                      if (imgUrl) {
+                        setShopForm((prev) => ({ ...prev, id_image: imgUrl }));
+                        toast.success(`تم مسح وإرفاق الهوية (${pages.length} ورقة)`);
+                      }
+                    }}
+                  />
+                </div>
                 {shopForm.id_image && (
-                  <div className="w-16 h-16 rounded-xl overflow-hidden border border-border mt-1">
-                    <img src={shopForm.id_image} alt="ID" className="w-full h-full object-cover" />
-                  </div>
+                  <ScannedDocumentsStrip
+                    compact
+                    allowMultiPage
+                    documentContextLabel="الهوية / الجواز"
+                    items={[
+                      {
+                        id: "shop-id-img",
+                        name: "صورة-الهوية.jpg",
+                        dataUrl: shopForm.id_image,
+                      },
+                    ]}
+                    onChangeItems={(nextItems) =>
+                      setShopForm((prev) => ({ ...prev, id_image: nextItems[0]?.dataUrl || "" }))
+                    }
+                  />
                 )}
               </div>
             </div>
@@ -3518,31 +3589,76 @@ function MallManagementPage() {
                       <span className="text-emerald-600 font-bold">✓ تم الرفع</span>
                     )}
                   </label>
-                  <Input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) {
-                        const reader = new FileReader();
-                        reader.onload = (ev) =>
-                          setContractForm({
-                            ...contractForm,
-                            contract_image: ev.target?.result as string,
-                          });
-                        reader.readAsDataURL(f);
-                      }
-                    }}
-                    className="rounded-xl text-xs bg-background cursor-pointer"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) {
+                          const reader = new FileReader();
+                          reader.onload = (ev) =>
+                            setContractForm({
+                              ...contractForm,
+                              contract_image: ev.target?.result as string,
+                            });
+                          reader.readAsDataURL(f);
+                        }
+                      }}
+                      className="rounded-xl text-xs bg-background cursor-pointer flex-1 min-w-0"
+                    />
+                    <ScannerTriggerButton
+                      compact
+                      label="سكانر"
+                      documentContextLabel="عقد إيجار موقع"
+                      onScannedPages={async (pages) => {
+                        const imgUrl = await stitchPagesIntoSingleImage(pages);
+                        if (imgUrl) {
+                          setContractForm((prev) => ({ ...prev, contract_image: imgUrl }));
+                          toast.success(`تم مسح وإرفاق العقد (${pages.length} ورقة)`);
+                        }
+                      }}
+                    />
+                  </div>
                   {contractForm.contract_image && (
-                    <div className="w-20 h-20 rounded-xl overflow-hidden border border-border mt-1">
-                      <img
-                        src={contractForm.contract_image}
-                        alt="Contract"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
+                    <ScannedDocumentsStrip
+                      compact
+                      allowMultiPage
+                      documentContextLabel="عقد إيجار موقع"
+                      items={[
+                        {
+                          id: "contract-doc-img",
+                          name: "عقد-إيجار-ممسوح.jpg",
+                          dataUrl: contractForm.contract_image,
+                        },
+                      ]}
+                      onChangeItems={async (nextItems) => {
+                        if (nextItems.length === 0) {
+                          setContractForm((prev) => ({ ...prev, contract_image: "" }));
+                        } else if (nextItems.length === 1) {
+                          setContractForm((prev) => ({
+                            ...prev,
+                            contract_image: nextItems[0].dataUrl,
+                          }));
+                        } else {
+                          const stitched = await stitchPagesIntoSingleImage(
+                            nextItems.map((ni) => ({
+                              id: ni.id,
+                              name: ni.name,
+                              dataUrl: ni.dataUrl,
+                              originalDataUrl: ni.dataUrl,
+                              mimeType: "image/jpeg",
+                              size: ni.dataUrl.length,
+                              source: "scanner",
+                              rotation: 0,
+                              filter: "original",
+                              scannedAt: new Date().toISOString(),
+                            })),
+                          );
+                          setContractForm((prev) => ({ ...prev, contract_image: stitched }));
+                        }
+                      }}
+                    />
                   )}
                 </div>
 
@@ -3554,31 +3670,56 @@ function MallManagementPage() {
                       <span className="text-emerald-600 font-bold">✓ تم الرفع</span>
                     )}
                   </label>
-                  <Input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) {
-                        const reader = new FileReader();
-                        reader.onload = (ev) =>
-                          setContractForm({
-                            ...contractForm,
-                            id_image: ev.target?.result as string,
-                          });
-                        reader.readAsDataURL(f);
-                      }
-                    }}
-                    className="rounded-xl text-xs bg-background cursor-pointer"
-                  />
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) {
+                          const reader = new FileReader();
+                          reader.onload = (ev) =>
+                            setContractForm({
+                              ...contractForm,
+                              id_image: ev.target?.result as string,
+                            });
+                          reader.readAsDataURL(f);
+                        }
+                      }}
+                      className="rounded-xl text-xs bg-background cursor-pointer flex-1 min-w-0"
+                    />
+                    <ScannerTriggerButton
+                      compact
+                      label="سكانر"
+                      documentContextLabel="الهوية / الجواز"
+                      onScannedPages={async (pages) => {
+                        const imgUrl = await stitchPagesIntoSingleImage(pages);
+                        if (imgUrl) {
+                          setContractForm((prev) => ({ ...prev, id_image: imgUrl }));
+                          toast.success(`تم مسح وإرفاق تحقيق الشخصية (${pages.length} ورقة)`);
+                        }
+                      }}
+                    />
+                  </div>
                   {contractForm.id_image && (
-                    <div className="w-20 h-20 rounded-xl overflow-hidden border border-border mt-1">
-                      <img
-                        src={contractForm.id_image}
-                        alt="ID"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
+                    <ScannedDocumentsStrip
+                      compact
+                      allowMultiPage
+                      documentContextLabel="الهوية / الجواز"
+                      items={[
+                        {
+                          id: "contract-id-img",
+                          name: "تحقيق-شخصية.jpg",
+                          dataUrl: contractForm.id_image,
+                        },
+                      ]}
+                      onChangeItems={(nextItems) =>
+                        setContractForm((prev) => ({
+                          ...prev,
+                          id_image: nextItems[0]?.dataUrl || "",
+                        }))
+                      }
+                    />
                   )}
                 </div>
               </div>

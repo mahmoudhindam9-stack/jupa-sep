@@ -19,6 +19,9 @@ import {
 } from "@/components/ui/select";
 import { Archive, FileSpreadsheet, FileText, Printer, Upload } from "lucide-react";
 import * as XLSX from "xlsx";
+import { ScannerTriggerButton } from "@/components/shared/ScannerTriggerButton";
+import { ScannedDocumentsStrip } from "@/components/shared/ScannedDocumentsStrip";
+import { stitchPagesIntoSingleImage } from "@/shared/services/documentScannerService";
 
 const MONTHS_AR = [
   "يناير",
@@ -224,31 +227,53 @@ export function MallReportAndArchiveDialogs({
                   <span className="text-emerald-600 font-bold">✓ تم الرفع</span>
                 )}
               </label>
-              <Input
-                type="file"
-                accept="image/*"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) {
-                    const reader = new FileReader();
-                    reader.onload = (ev) =>
-                      setTerminationForm({
-                        ...terminationForm,
-                        termination_image: ev.target?.result as string,
-                      });
-                    reader.readAsDataURL(f);
-                  }
-                }}
-                className="rounded-xl text-xs bg-background cursor-pointer"
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      const reader = new FileReader();
+                      reader.onload = (ev) =>
+                        setTerminationForm({
+                          ...terminationForm,
+                          termination_image: ev.target?.result as string,
+                        });
+                      reader.readAsDataURL(f);
+                    }
+                  }}
+                  className="rounded-xl text-xs bg-background cursor-pointer flex-1 min-w-[200px]"
+                />
+                <ScannerTriggerButton
+                  documentContextLabel="محضر فسخ وتسليم"
+                  onScannedPages={async (pages) => {
+                    const imgUrl = await stitchPagesIntoSingleImage(pages);
+                    if (imgUrl) {
+                      setTerminationForm((prev) => ({ ...prev, termination_image: imgUrl }));
+                    }
+                  }}
+                />
+              </div>
               {terminationForm.termination_image && (
-                <div className="w-24 h-24 rounded-xl overflow-hidden border border-border mt-1">
-                  <img
-                    src={terminationForm.termination_image}
-                    alt="Termination Signed Doc"
-                    className="w-full h-full object-cover"
-                  />
-                </div>
+                <ScannedDocumentsStrip
+                  compact
+                  allowMultiPage
+                  documentContextLabel="محضر فسخ وتسليم"
+                  items={[
+                    {
+                      id: "termination-signed-doc",
+                      name: "محضر-الفسخ-الموقع.jpg",
+                      dataUrl: terminationForm.termination_image,
+                    },
+                  ]}
+                  onChangeItems={(nextItems) =>
+                    setTerminationForm((prev) => ({
+                      ...prev,
+                      termination_image: nextItems[0]?.dataUrl || "",
+                    }))
+                  }
+                />
               )}
             </div>
           </div>

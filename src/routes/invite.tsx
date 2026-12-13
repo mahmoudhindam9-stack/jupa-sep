@@ -163,7 +163,7 @@ function DreamParkInvitationPage() {
     return (
       <main
         dir="rtl"
-        className="min-h-screen bg-[#FAF8F3] px-4 py-12 text-slate-900 flex items-center justify-center"
+        className="no-translate min-h-screen bg-[#FAF8F3] px-4 py-12 text-slate-900 flex items-center justify-center"
       >
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
           <div className="mx-auto mb-4 h-20 w-20 overflow-hidden rounded-full border-2 border-[#C59B27] bg-white shadow-xs flex items-center justify-center">
@@ -198,7 +198,7 @@ function DreamParkInvitationPage() {
     <div
       dir={dir}
       lang={lang}
-      className="min-h-screen bg-[#FAF8F3] text-slate-900 px-4 py-6 sm:py-10 print:bg-white print:p-0"
+      className="no-translate min-h-screen bg-[#FAF8F3] text-slate-900 px-4 py-6 sm:py-10 print:bg-white print:p-0"
       style={{
         fontFamily: isEn
           ? "'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif"

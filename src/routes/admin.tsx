@@ -74,6 +74,7 @@ import {
   setCachedLocalAuthValidation,
   setCachedSupabaseAuthValidation,
 } from "@/features/auth/services/authSessionCache";
+import { readDeletedUsernames } from "@/features/auth/services/userDirectorySync";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({ meta: [{ title: "لوحة الإدارة" }] }),
@@ -274,6 +275,91 @@ function localUsernameFromStorage(value: string): string {
     .toLowerCase();
 }
 
+function resolveLocalDirectoryAdminUser(storedUser: string) {
+  const normalized = String(storedUser || "")
+    .trim()
+    .toLowerCase();
+  if (!normalized) return null;
+  const username = localUsernameFromStorage(normalized);
+  const deleted = new Set(readDeletedUsernames());
+  if (deleted.has(normalized) || deleted.has(username)) {
+    return null;
+  }
+  const state: any = erpStore.getState();
+  const localRecord = (state.users || []).find((item: any) => {
+    const storedName = String(item.username || "")
+      .trim()
+      .toLowerCase();
+    const storedEmail = String(item.email || "")
+      .trim()
+      .toLowerCase();
+    return (
+      (!!storedEmail && storedEmail === normalized) ||
+      (!!storedEmail && localUsernameFromStorage(storedEmail) === username) ||
+      (storedName.includes("@") ? storedName === normalized : storedName === username)
+    );
+  });
+
+  const explicitPerms =
+    (localRecord && hasAnyTrueValue(localRecord.permissions) ? localRecord.permissions : null) ||
+    (localRecord && hasAnyTrueValue(state.userPermissions?.[localRecord.username])
+      ? state.userPermissions[localRecord.username]
+      : null) ||
+    (hasAnyTrueValue(state.userPermissions?.[username])
+      ? state.userPermissions[username]
+      : null) ||
+    (hasAnyTrueValue(state.userPermissions?.[normalized])
+      ? state.userPermissions[normalized]
+      : null);
+
+  if (!localRecord) {
+    const isRootAdmin =
+      normalized === "admin" ||
+      normalized === "mahmoud.admin" ||
+      normalized === "mahmoudhindam9@gmail.com" ||
+      normalized.startsWith("admin@") ||
+      username === "admin";
+    if (isRootAdmin && (!Array.isArray(state.users) || state.users.length === 0)) {
+      const explicitAdminPerms =
+        explicitPerms ||
+        (hasAnyTrueValue(state.userPermissions?.["admin"]) ? state.userPermissions["admin"] : null);
+      return {
+        email: storedUser.includes("@") ? storedUser : "admin@restocash.com",
+        username: username || "admin",
+        role: "admin",
+        permissions: explicitAdminPerms
+          ? { ...defaultPermissionsForRole("admin"), ...explicitAdminPerms, super_admin_full_access: true }
+          : defaultPermissionsForRole("admin"),
+        permissionsManaged: true,
+      };
+    }
+    return null;
+  }
+
+  const role = String(localRecord.role || "cashier").trim().toLowerCase();
+  const resolvedUsername = String(localRecord.username || username).toLowerCase();
+
+  if (role === "admin" || role === "super_admin" || resolvedUsername === "admin") {
+    return {
+      email: localRecord.email || storedUser,
+      username: resolvedUsername,
+      role: "admin",
+      permissions: explicitPerms
+        ? { ...defaultPermissionsForRole("admin"), ...explicitPerms, super_admin_full_access: true }
+        : defaultPermissionsForRole("admin"),
+      permissionsManaged: true,
+    };
+  }
+
+  return {
+    email: localRecord.email || storedUser,
+    username: resolvedUsername,
+    role,
+    permissions: explicitPerms || defaultPermissionsForRole(role),
+    permissionsManaged: true,
+  };
+}
+
 function getInitialCachedAdminUser() {
   if (typeof window === "undefined") return null;
   const localUser =
@@ -282,7 +368,24 @@ function getInitialCachedAdminUser() {
     requiresSupabaseSession: false,
     currentLocalAuthKey: localUser,
   });
-  return cached ? cached.activeUser : null;
+  if (cached?.activeUser) {
+    const deleted = new Set(readDeletedUsernames());
+    const uname = String(cached.activeUser.username || "").trim().toLowerCase();
+    if (!uname || !deleted.has(uname)) {
+      return cached.activeUser;
+    }
+  }
+  if (localUser) {
+    const resolved = resolveLocalDirectoryAdminUser(localUser);
+    if (resolved) {
+      setCachedLocalAuthValidation({
+        localAuthKey: localUser,
+        activeUser: resolved,
+      });
+      return resolved;
+    }
+  }
+  return null;
 }
 
 function AdminLayout({ children }: { children?: ReactNode }) {
@@ -309,100 +412,7 @@ function AdminLayout({ children }: { children?: ReactNode }) {
   useEffect(() => {
     let mounted = true;
 
-    const readLocalUser = (storedUser: string) => {
-      const normalized = String(storedUser || "")
-        .trim()
-        .toLowerCase();
-      const username = localUsernameFromStorage(normalized);
-      const state: any = erpStore.getState();
-      const localRecord = (state.users || []).find((item: any) => {
-        const storedName = String(item.username || "")
-          .trim()
-          .toLowerCase();
-        const storedEmail = String(item.email || "")
-          .trim()
-          .toLowerCase();
-        return (
-          (!!storedEmail && storedEmail === normalized) ||
-          (!!storedEmail && localUsernameFromStorage(storedEmail) === username) ||
-          (storedName.includes("@") ? storedName === normalized : storedName === username)
-        );
-      });
-
-      const explicitPerms =
-        (localRecord && hasAnyTrueValue(localRecord.permissions) ? localRecord.permissions : null) ||
-        (localRecord && hasAnyTrueValue(state.userPermissions?.[localRecord.username])
-          ? state.userPermissions[localRecord.username]
-          : null) ||
-        (hasAnyTrueValue(state.userPermissions?.[username])
-          ? state.userPermissions[username]
-          : null) ||
-        (hasAnyTrueValue(state.userPermissions?.[normalized])
-          ? state.userPermissions[normalized]
-          : null);
-
-      if (!localRecord) {
-        const storedRoleVal =
-          typeof window !== "undefined"
-            ? (
-                localStorage.getItem("restocash_user_role") ||
-                sessionStorage.getItem("restocash_user_role") ||
-                ""
-              )
-                .trim()
-                .toLowerCase()
-            : "";
-        const isAdminUser =
-          normalized === "admin" ||
-          normalized === "mahmoud.admin" ||
-          normalized === "mahmoudhindam9@gmail.com" ||
-          normalized.startsWith("admin@") ||
-          username === "admin" ||
-          storedRoleVal === "admin" ||
-          storedRoleVal === "super_admin";
-
-        if (isAdminUser) {
-          const explicitAdminPerms =
-            explicitPerms ||
-            (hasAnyTrueValue(state.userPermissions?.["admin"]) ? state.userPermissions["admin"] : null);
-          return {
-            email: storedUser.includes("@") ? storedUser : "admin@restocash.com",
-            username: username || "admin",
-            role: "admin",
-            permissions: explicitAdminPerms
-              ? { ...defaultPermissionsForRole("admin"), ...explicitAdminPerms, super_admin_full_access: true }
-              : defaultPermissionsForRole("admin"),
-            permissionsManaged: true,
-          };
-        }
-        return null;
-      }
-
-      const role = String(localRecord.role || "cashier").trim().toLowerCase();
-      const resolvedUsername = String(localRecord.username || username).toLowerCase();
-
-      if (role === "admin" || role === "super_admin" || resolvedUsername === "admin") {
-        return {
-          email: localRecord.email || storedUser,
-          username: resolvedUsername,
-          role: "admin",
-          permissions: explicitPerms
-            ? { ...defaultPermissionsForRole("admin"), ...explicitPerms, super_admin_full_access: true }
-            : defaultPermissionsForRole("admin"),
-          permissionsManaged: true,
-        };
-      }
-
-      const permissions = explicitPerms || defaultPermissionsForRole(role);
-
-      return {
-        email: localRecord.email || storedUser,
-        username: resolvedUsername,
-        role,
-        permissions,
-        permissionsManaged: true,
-      };
-    };
+    const readLocalUser = (storedUser: string) => resolveLocalDirectoryAdminUser(storedUser);
 
     const loadHostedProfile = async (session: any): Promise<boolean> => {
       if (!session?.user?.id) {
@@ -635,6 +645,17 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         return;
       }
       if (session?.user?.id) {
+        // Never allow a leftover cloud session from a different user to overwrite the currently signed-in local user
+        if (currentStoredLocalUser) {
+          const sessionEmail = String(session.user.email || "").trim().toLowerCase();
+          const storedNorm = currentStoredLocalUser.trim().toLowerCase();
+          const sessionMatchesCurrent =
+            sessionEmail === storedNorm ||
+            localUsernameFromStorage(sessionEmail) === localUsernameFromStorage(storedNorm);
+          if (!sessionMatchesCurrent) {
+            return;
+          }
+        }
         // On routine token refresh for the same already-validated user, update cached token
         // metadata in place without triggering a redundant profile validation round-trip.
         if (event === "TOKEN_REFRESHED" && refreshCachedSupabaseToken(session)) {
