@@ -4,6 +4,11 @@ import { localWarehouseStore } from "../../features/inventory/services/warehouse
 import { inventoryService } from "../../features/inventory/services/inventoryService";
 import { ORACLE_MIGRATION_ACCOUNTS } from "../data/oracleAccounts";
 import { shiftAuditService } from "../../features/shifts/services/shiftAuditService";
+import {
+  computeRentStartDate,
+  getDueMonthlyRentPeriods,
+  isDateInFreeGracePeriod,
+} from "./mallContractService";
 export * from "./erpTypes";
 export * from "./erpDefaults";
 import {
@@ -6054,6 +6059,7 @@ export class ERPStore {
       reference_number?: string;
       is_custody?: boolean;
       custody_id?: string;
+      issued_lang?: "ar" | "en";
     },
   ) {
     const treasury = this.state.treasuries.find((t) => t.id === treasuryId);
@@ -6193,6 +6199,7 @@ export class ERPStore {
       ...(normalizedPurchaseItems.length > 0 ? { purchase_items: normalizedPurchaseItems } : {}),
       ...(options?.is_custody ? { is_custody: true } : {}),
       ...(options?.custody_id ? { custody_id: options.custody_id } : {}),
+      ...(options?.issued_lang ? { issued_lang: options.issued_lang } : {}),
       audit_history: [
         {
           id: "aud-" + Date.now(),
@@ -6438,6 +6445,7 @@ export class ERPStore {
         total?: number;
       }>;
       is_custody?: boolean;
+      issued_lang?: "ar" | "en";
     },
   ) {
     const voucher = this.state.vouchers.find((v) => v.id === voucherId);
@@ -6654,6 +6662,9 @@ export class ERPStore {
     }
     if (updates.is_custody !== undefined) {
       voucher.is_custody = Boolean(updates.is_custody);
+    }
+    if (updates.issued_lang !== undefined) {
+      voucher.issued_lang = updates.issued_lang;
     }
     voucher.notes = updates.notes !== undefined ? updates.notes : voucher.notes;
     if (updates.attachment !== undefined) voucher.attachment = updates.attachment;
@@ -8436,16 +8447,452 @@ export class ERPStore {
     });
   }
 
+  ensureMallAdvanceRentLiabilityAccount(): string {
+    if (!Array.isArray(this.state.accounts)) {
+      this.state.accounts = [...DEFAULT_ACCOUNTS];
+    }
+    const code = "201200";
+    if (!this.state.accounts.some((a) => a.code === code)) {
+      this.state.accounts.push({
+        id: `acc-mall-adv-${code}`,
+        code,
+        name_ar: "دفعات مقدمة من المستأجرين (إيجار مقدم)",
+        name_en: "Tenant Advance Rent Payments (Unearned Revenue)",
+        type: "liability",
+        category: "current_liabilities",
+        parent_code: "21000",
+        level: 4,
+        balance: 0,
+        initial_balance: 0,
+        currency: "USD",
+        status: "active",
+      });
+    }
+    return code;
+  }
+
+  ensureMallRentRevenueAccount(): string {
+    if (!Array.isArray(this.state.accounts)) {
+      this.state.accounts = [...DEFAULT_ACCOUNTS];
+    }
+    const existing = this.state.accounts.find((a) => a.code === "43010100");
+    if (existing) return existing.code;
+    this.state.accounts.push({
+      id: "acc-mall-rev-43010100",
+      code: "43010100",
+      name_ar: "إيراد إيجارات المول",
+      name_en: "Mall Rental Revenue",
+      type: "revenue",
+      category: "revenues",
+      parent_code: "43010000",
+      level: 4,
+      balance: 0,
+      initial_balance: 0,
+      currency: "USD",
+      status: "active",
+    });
+    return "43010100";
+  }
+
+  ensureMallTenantReceivableAccount(): string {
+    if (!Array.isArray(this.state.accounts)) {
+      this.state.accounts = [...DEFAULT_ACCOUNTS];
+    }
+    const existing = this.state.accounts.find((a) => a.code === "120100");
+    if (existing) return existing.code;
+    this.state.accounts.push({
+      id: "acc-mall-rec-120100",
+      code: "120100",
+      name_ar: "ذمم مدينة - مستأجري المحلات",
+      name_en: "Mall Tenants Receivable",
+      type: "asset",
+      category: "current_assets",
+      parent_code: "120000",
+      level: 4,
+      balance: 0,
+      initial_balance: 0,
+      currency: "USD",
+      status: "active",
+    });
+    return "120100";
+  }
+
   createMallContract(shopId, updates, _treasuryId?) {
-    // Mall contracts are independent administrative records and must NOT
-    // automatically generate financial transactions, journal entries, or alter balances.
-    this.updateMallShop(shopId, updates);
+    // Preserve contract-record metadata including free fit-out grace period & advance balance tracking.
+    // Does not mutate treasuries or journals unless recordMallAdvanceReceipt / syncMallAdvanceRentAccruals are invoked.
+    const enrichedUpdates = { ...updates };
+    if (updates?.contract) {
+      const c = updates.contract;
+      const graceDays = Math.max(0, Math.floor(Number(c.grace_period_days) || 0));
+      const rentStartDate =
+        c.rent_start_date || computeRentStartDate(c.start_date, graceDays);
+      const advanceAmount = Math.max(0, Number(c.advance_payment) || 0);
+      const existingShop = (this.state.mallShops || []).find((s) => s.id === shopId);
+      const existingPeriods = Array.isArray(c.accrued_rent_periods)
+        ? c.accrued_rent_periods
+        : Array.isArray(existingShop?.contract?.accrued_rent_periods)
+          ? existingShop.contract.accrued_rent_periods
+          : [];
+      const alreadyDeductedTotal = existingPeriods.reduce(
+        (sum, p) => sum + Number(p.deducted_from_advance || 0),
+        0,
+      );
+      const computedRemaining =
+        c.advance_payment_remaining !== undefined
+          ? Math.max(0, Number(c.advance_payment_remaining) || 0)
+          : Math.max(0, Math.round((advanceAmount - alreadyDeductedTotal) * 100) / 100);
+
+      enrichedUpdates.contract = {
+        ...c,
+        grace_period_days: graceDays,
+        rent_start_date: rentStartDate,
+        advance_payment: advanceAmount,
+        advance_payment_remaining: computedRemaining,
+        auto_deduct_advance:
+          c.auto_deduct_advance !== undefined
+            ? Boolean(c.auto_deduct_advance)
+            : advanceAmount > 0 || graceDays > 0,
+        accrued_rent_periods: existingPeriods,
+      };
+    }
+
+    this.updateMallShop(shopId, enrichedUpdates);
     this.logAction(
       "ADMIN",
       "حفظ عقد إيجار محل",
-      `تم حفظ/تجديد عقد المحل رقم ${shopId} كسجل تعاقدي مستقل بدون قيود مالية تلقائية`,
+      `تم حفظ/تجديد عقد المحل رقم ${shopId}`,
       "CREATE",
     );
+  }
+
+  recordMallAdvanceReceipt(
+    shopId: string,
+    amount: number,
+    currency: string,
+    treasuryId: string,
+    receiptDate?: string,
+  ) {
+    const cleanAmount = Math.max(0, Number(amount) || 0);
+    if (cleanAmount <= 0 || !treasuryId) return null;
+
+    const shop = (this.state.mallShops || []).find((s) => s.id === shopId);
+    if (!shop || !shop.contract) return null;
+    if (shop.contract.advance_journal_entry_id) {
+      const existingJe = (this.state.journalEntries || []).find(
+        (je) => je.id === shop.contract.advance_journal_entry_id,
+      );
+      if (existingJe) return existingJe;
+    }
+
+    const treasury = (this.state.treasuries || []).find((t) => t.id === treasuryId);
+    if (!treasury) return null;
+
+    const curr = String(currency || shop.contract.currency || treasury.currency || "USD").toUpperCase();
+    const rate = this.getExchangeRate(curr);
+    const treasuryAccountCode =
+      treasury.account_code ||
+      (treasury.type === "bank"
+        ? "102000"
+        : treasury.branch_id === "branch-2"
+          ? "101001"
+          : "101000");
+    const advanceLiabilityCode = this.ensureMallAdvanceRentLiabilityAccount();
+    const shopStr = this.getShopDescriptionString(shop.id);
+    const dateStr =
+      receiptDate ||
+      shop.contract.agreement_date ||
+      shop.contract.start_date ||
+      new Date().toISOString().split("T")[0];
+    const ref = `MALL-ADV-RCPT-${shop.shop_number}-${dateStr.replace(/-/g, "")}`;
+    const desc = `تحصيل مقدم إيجار عقد - ${shopStr} (${cleanAmount.toLocaleString()} ${curr})`;
+
+    const lines = [
+      {
+        account_code: treasuryAccountCode,
+        debit: cleanAmount,
+        credit: 0,
+        currency: curr,
+        rate,
+        description: `توريد مقدم إيجار لخزينة ${treasury.name_ar} - ${shopStr}`,
+      },
+      {
+        account_code: advanceLiabilityCode,
+        debit: 0,
+        credit: cleanAmount,
+        currency: curr,
+        rate,
+        description: `إثبات دفعة إيجار مقدمة للمستأجر - ${shopStr}`,
+      },
+    ];
+
+    const je = this.addJournalEntry(desc, lines, ref, curr, dateStr);
+    this.addTreasuryTransaction(
+      treasury.id,
+      "deposit",
+      cleanAmount,
+      curr,
+      desc,
+      ref,
+      treasury.type === "bank" ? "bank_transfer" : "cash",
+      null,
+      true,
+    );
+
+    if (je) {
+      this.state.mallShops = (this.state.mallShops || []).map((s) =>
+        s.id === shop.id && s.contract
+          ? {
+              ...s,
+              contract: {
+                ...s.contract,
+                advance_treasury_id: treasury.id,
+                advance_journal_entry_id: je.id,
+              },
+            }
+          : s,
+      );
+      this.saveState();
+      this.notify();
+    }
+    return je;
+  }
+
+  /**
+   * Automatically accrues monthly mall rent starting strictly AFTER the free grace period
+   * (`rent_start_date = start_date + grace_period_days`), deducting each due month from
+   * `advance_payment_remaining` and creating balanced General Ledger journal entries idempotently.
+   */
+  syncMallAdvanceRentAccruals(asOfDate?: Date | string) {
+    const shops: MallShop[] = Array.isArray(this.state.mallShops) ? this.state.mallShops : [];
+    const advanceLiabilityCode = this.ensureMallAdvanceRentLiabilityAccount();
+    const revenueCode = this.ensureMallRentRevenueAccount();
+    const receivableCode = this.ensureMallTenantReceivableAccount();
+
+    let processedCount = 0;
+    let totalDeductedFromAdvance = 0;
+    let totalReceivableAccrued = 0;
+    const createdJournalIds: string[] = [];
+    let mutated = false;
+
+    const updatedShops = shops.map((shop) => {
+      if (shop.status !== "rented" || !shop.contract) return shop;
+      const monthlyRent = Number(shop.monthly_rent || 0);
+      if (monthlyRent <= 0) return shop;
+
+      const c = shop.contract;
+      const graceDays = Math.max(0, Math.floor(Number(c.grace_period_days) || 0));
+      const hasAdvanceOrGrace =
+        Boolean(c.auto_deduct_advance) ||
+        Number(c.advance_payment || 0) > 0 ||
+        graceDays > 0;
+      if (!hasAdvanceOrGrace) return shop;
+
+      const rentStartDate = c.rent_start_date || computeRentStartDate(c.start_date, graceDays);
+      const duePeriods = getDueMonthlyRentPeriods(rentStartDate, c.end_date, asOfDate);
+      if (duePeriods.length === 0) return shop;
+
+      const existingPeriods = Array.isArray(c.accrued_rent_periods)
+        ? [...c.accrued_rent_periods]
+        : [];
+      let advanceRemaining =
+        c.advance_payment_remaining !== undefined
+          ? Math.max(0, Number(c.advance_payment_remaining) || 0)
+          : Math.max(0, Number(c.advance_payment || 0));
+
+      const curr = String(c.currency || "USD").toUpperCase();
+      const rate = this.getExchangeRate(curr);
+      const shopStr = this.getShopDescriptionString(shop.id);
+      let shopMutated = false;
+
+      for (const period of duePeriods) {
+        if (existingPeriods.some((p) => p.period_key === period.period_key)) {
+          continue;
+        }
+
+        const deterministicRef = `MALL-ADV-RENT-${shop.shop_number}-${period.period_key}`;
+        const existingJe = (this.state.journalEntries || []).find(
+          (je) => je.reference === deterministicRef,
+        );
+        if (existingJe) {
+          existingPeriods.push({
+            period_key: period.period_key,
+            year: period.year,
+            month: period.month,
+            start_date: period.start_date,
+            end_date: period.end_date,
+            amount: monthlyRent,
+            deducted_from_advance: 0,
+            remaining_due: 0,
+            currency: curr,
+            journal_entry_id: existingJe.id,
+            journal_reference: deterministicRef,
+            created_at: existingJe.created_at || new Date().toISOString(),
+          });
+          shopMutated = true;
+          continue;
+        }
+
+        const deducted = Math.min(monthlyRent, Math.max(0, advanceRemaining));
+        const roundedDeducted = Math.round(deducted * 100) / 100;
+        const remainingDue = Math.max(
+          0,
+          Math.round((monthlyRent - roundedDeducted) * 100) / 100,
+        );
+        advanceRemaining = Math.max(
+          0,
+          Math.round((advanceRemaining - roundedDeducted) * 100) / 100,
+        );
+
+        const lines: any[] = [];
+        if (roundedDeducted > 0) {
+          lines.push({
+            account_code: advanceLiabilityCode,
+            debit: roundedDeducted,
+            credit: 0,
+            currency: curr,
+            rate,
+            description: `خصم إيجار شهر ${period.month}/${period.year} تلقائياً من الدفعة المقدمة - ${shopStr}`,
+          });
+        }
+        if (remainingDue > 0) {
+          lines.push({
+            account_code: receivableCode,
+            debit: remainingDue,
+            credit: 0,
+            currency: curr,
+            rate,
+            description: `استحقاق متبقي إيجار شهر ${period.month}/${period.year} - ${shopStr}`,
+          });
+        }
+        lines.push({
+          account_code: revenueCode,
+          debit: 0,
+          credit: monthlyRent,
+          currency: curr,
+          rate,
+          description: `إثبات إيراد إيجار شهر ${period.month}/${period.year} (بعد فترة السماح) - ${shopStr}`,
+        });
+
+        const entryDesc =
+          roundedDeducted > 0
+            ? `استحقاق وخصم إيجار شهر ${period.month}/${period.year} من المقدم تلقائياً - ${shopStr}`
+            : `استحقاق إيجار شهر ${period.month}/${period.year} (بعد انتهاء فترة السماح) - ${shopStr}`;
+
+        const customId = `JE-${deterministicRef}-${curr}`;
+        const je = this.addJournalEntry(
+          entryDesc,
+          lines,
+          deterministicRef,
+          curr,
+          period.start_date,
+          customId,
+        );
+
+        // Upsert corresponding MallRentalPayment record without double-posting another journal
+        const paymentId = `pay-adv-${shop.id}-${period.year}-${period.month}`;
+        const paymentNotes =
+          roundedDeducted > 0
+            ? `خصم تلقائي من المقدم (${roundedDeducted.toLocaleString()} ${curr}) - المتبقي من المقدم: ${advanceRemaining.toLocaleString()} ${curr} | مرجع القيد: ${deterministicRef}`
+            : `استحقاق إيجار تلقائي بعد فترة السماح (${graceDays} يوم) - غير مسدد | مرجع القيد: ${deterministicRef}`;
+
+        const paymentRecord: MallRentalPayment = {
+          id: paymentId,
+          shop_id: shop.id,
+          year: period.year,
+          month: period.month,
+          amount_due: monthlyRent,
+          amount_paid: roundedDeducted,
+          status:
+            roundedDeducted >= monthlyRent
+              ? "paid"
+              : roundedDeducted > 0
+                ? "partial"
+                : "unpaid",
+          payment_date: period.start_date,
+          payment_method: roundedDeducted > 0 ? "advance_deduction" : "accrual",
+          receipt_number: `ADV-${shop.shop_number}-${period.period_key.replace("-", "")}`,
+          notes: paymentNotes,
+        };
+
+        const paymentsList = Array.isArray(this.state.mallPayments)
+          ? [...this.state.mallPayments]
+          : [];
+        const existingPayIdx = paymentsList.findIndex(
+          (p) =>
+            p.shop_id === shop.id && p.year === period.year && p.month === period.month,
+        );
+        if (existingPayIdx >= 0) {
+          // Only update if not already manually paid in full
+          if (paymentsList[existingPayIdx].status !== "paid") {
+            paymentsList[existingPayIdx] = {
+              ...paymentsList[existingPayIdx],
+              ...paymentRecord,
+              id: paymentsList[existingPayIdx].id || paymentId,
+            };
+          }
+        } else {
+          paymentsList.push(paymentRecord);
+        }
+        this.state.mallPayments = paymentsList;
+
+        existingPeriods.push({
+          period_key: period.period_key,
+          year: period.year,
+          month: period.month,
+          start_date: period.start_date,
+          end_date: period.end_date,
+          amount: monthlyRent,
+          deducted_from_advance: roundedDeducted,
+          remaining_due: remainingDue,
+          currency: curr,
+          journal_entry_id: je?.id,
+          journal_reference: deterministicRef,
+          payment_id: paymentId,
+          created_at: new Date().toISOString(),
+        });
+
+        processedCount++;
+        totalDeductedFromAdvance += roundedDeducted;
+        totalReceivableAccrued += remainingDue;
+        if (je?.id) createdJournalIds.push(je.id);
+        shopMutated = true;
+      }
+
+      if (!shopMutated) return shop;
+      mutated = true;
+      return {
+        ...shop,
+        contract: {
+          ...c,
+          grace_period_days: graceDays,
+          rent_start_date: rentStartDate,
+          advance_payment_remaining: advanceRemaining,
+          accrued_rent_periods: existingPeriods,
+        },
+        updated_at: new Date().toISOString(),
+      };
+    });
+
+    if (mutated) {
+      this.state.mallShops = updatedShops;
+      this.saveState();
+      if (processedCount > 0) {
+        this.logAction(
+          "ADMIN",
+          "استحقاق وخصم إيجارات تلقائي من المقدم",
+          `تم استحقاق ${processedCount} فترة إيجارية تلقائياً بعد فترة السماح (مخصوم من المقدم: ${totalDeductedFromAdvance.toLocaleString()})`,
+          "TRANSACTION",
+        );
+      }
+      this.notify();
+    }
+
+    return {
+      processedCount,
+      totalDeductedFromAdvance,
+      totalReceivableAccrued,
+      createdJournalIds,
+    };
   }
   updateMallShop(id, updates) {
     const currentShops: MallShop[] = Array.isArray(this.state.mallShops)
@@ -9255,16 +9702,36 @@ export class ERPStore {
       };
     }
 
-    // 2. Find active rented shops
-    const rentedShops = (this.state.mallShops || []).filter(
-      (s) => s.status === "rented" && Number(s.monthly_rent || 0) > 0,
-    );
+    // 2. Find active rented shops (excluding shops still in free fit-out grace period or already accrued)
+    const monthEndCheckDate = `${month}-28`;
+    const rentedShops = (this.state.mallShops || []).filter((s) => {
+      if (s.status !== "rented" || Number(s.monthly_rent || 0) <= 0) return false;
+      if (s.contract) {
+        const graceDays = Math.max(0, Math.floor(Number(s.contract.grace_period_days) || 0));
+        const rentStart =
+          s.contract.rent_start_date || computeRentStartDate(s.contract.start_date, graceDays);
+        if (
+          graceDays > 0 &&
+          (rentStart > monthEndCheckDate ||
+            isDateInFreeGracePeriod(s.contract.start_date, graceDays, `${month}-01`))
+        ) {
+          return false;
+        }
+        if (
+          Array.isArray(s.contract.accrued_rent_periods) &&
+          s.contract.accrued_rent_periods.some((p) => p.period_key === month)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
 
     if (rentedShops.length === 0) {
       return {
         success: false,
         alreadyGenerated: false,
-        message: `لا توجد محلات مؤجرة بقيمة إيجارية لتوليد قيود الاستحقاق لشهر (${month}).`,
+        message: `لا توجد محلات مؤجرة مستحقة للإيجار لشهر (${month}) (تم استبعاد المحلات في فترة السماح المجانية أو المستحقة تلقائياً من المقدم).`,
       };
     }
 

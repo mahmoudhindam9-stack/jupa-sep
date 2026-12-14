@@ -130,6 +130,7 @@ export interface HalfA4VoucherPrintOptions {
     unit_price: number;
     total: number;
   }>;
+  lang?: AppLanguage;
 }
 
 export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): string {
@@ -463,7 +464,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
 
 export function printHalfA4VoucherDocument(options: HalfA4VoucherPrintOptions): boolean {
   if (typeof window === "undefined") return false;
-  return printRawHtml(buildHalfA4VoucherHtml(options));
+  return printRawHtml(buildHalfA4VoucherHtml(options), options.lang);
 }
 
 export interface ReservationReceiptPrintOptions {

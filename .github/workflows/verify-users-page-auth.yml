@@ -24,11 +24,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-      - name: Install locked dependencies
-        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-      - name: Managed-user and Studio integrity tests
-        run: npm test -- --run src/features/auth/services/managedUserValidation.test.ts src/features/developer-studio/__tests__/studioIntegrity.test.ts
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+      - name: Managed-user, Studio, and Scanner integrity tests
+        run: npm test -- --run src/features/auth/services/managedUserValidation.test.ts src/features/developer-studio/__tests__/studioIntegrity.test.ts src/shared/services/documentScannerService.test.ts
       - name: Production build (generates the latest TanStack route tree)
         run: npm run build
       - name: TypeScript typecheck

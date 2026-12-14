@@ -898,7 +898,7 @@ export function LedgerBottomDialogs({
                         <th className="py-2.5 px-2 w-28 border-l border-border/60 text-center">
                           الطرف (مدين/دائن)
                         </th>
-                        <th className="py-2.5 px-2.5 min-w-[190px] border-l border-border/60">
+                        <th className="py-2.5 px-2.5 min-w-[270px] border-l border-border/60">
                           الحساب المحاسبي (الدرجة الرابعة) <span className="text-rose-500">*</span>
                         </th>
                         <th className="py-2.5 px-2.5 min-w-[175px] w-48 border-l border-border/60 text-primary bg-primary/[0.03]">

@@ -13,6 +13,7 @@ import {
 import { localWarehouseStore } from "../../features/inventory/services/warehouseStore";
 import { inventoryService } from "../../features/inventory/services/inventoryService";
 import { InventoryItem } from "../../shared/types";
+import { AccountSearchSelect } from "../AccountSearchSelect";
 import {
   Receipt,
   Plus,
@@ -72,6 +73,7 @@ import {
   normalizeWhatsAppPhone,
 } from "../../shared/utils/phoneCountryCode";
 import { openWhatsAppConversation } from "../../shared/utils/mallWhatsApp";
+import { translator } from "../../shared/services/translationService";
 import { postAiEndpoint } from "../../shared/services/aiClient";
 import {
   fileToBase64Payload,
@@ -128,6 +130,7 @@ interface DepartmentPreset {
   key: VoucherDepartmentKey;
   label: string;
   entityTitle: string;
+  entityTitleEn: string;
   costCenter: string;
   badgeClass: string;
   defaultPaymentCategories: Array<{ name: string; account_code: string }>;
@@ -139,6 +142,7 @@ const DEPARTMENT_PRESETS: Record<VoucherDepartmentKey, DepartmentPreset> = {
     key: "restaurant",
     label: "المطعم",
     entityTitle: "مطعم جوبا",
+    entityTitleEn: "Juba Restaurant",
     costCenter: "المطعم (Restaurant)",
     badgeClass: "bg-orange-50 text-orange-700 border-orange-200",
     defaultPaymentCategories: [
@@ -161,6 +165,7 @@ const DEPARTMENT_PRESETS: Record<VoucherDepartmentKey, DepartmentPreset> = {
     key: "mall",
     label: "المول التجاري",
     entityTitle: "جوبا مول",
+    entityTitleEn: "Juba Mall",
     costCenter: "المول التجاري (Mall)",
     badgeClass: "bg-indigo-50 text-indigo-700 border-indigo-200",
     defaultPaymentCategories: [
@@ -181,6 +186,7 @@ const DEPARTMENT_PRESETS: Record<VoucherDepartmentKey, DepartmentPreset> = {
     key: "park",
     label: "الحديقة والملاهي",
     entityTitle: "حديقة جوبا",
+    entityTitleEn: "Dream Park Juba",
     costCenter: "الحديقة والملاهي (Garden & Park)",
     badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
     defaultPaymentCategories: [
@@ -201,6 +207,7 @@ const DEPARTMENT_PRESETS: Record<VoucherDepartmentKey, DepartmentPreset> = {
     key: "admin",
     label: "الإدارة العامة",
     entityTitle: "إدارة جوبا",
+    entityTitleEn: "Juba Management",
     costCenter: "الإدارة (Administration)",
     badgeClass: "bg-slate-100 text-slate-700 border-slate-200",
     defaultPaymentCategories: [
@@ -1359,31 +1366,41 @@ export function VouchersLedgerSection({
       formCategory;
     const effectivePhone = resolvedVoucherRawPhone || undefined;
 
+    const activeVoucherLang = translator.getLanguage() === "en" ? "en" : "ar";
+
     const triggerVoucherWhatsApp = (savedVoucher: Voucher) => {
       if (!autoSendWhatsApp) return;
       const waPhone = normalizeWhatsAppPhone(savedVoucher.beneficiary_phone || effectivePhone);
       if (!waPhone) return;
+      const voucherLang = savedVoucher.issued_lang || activeVoucherLang;
+      const partyDisplay =
+        savedVoucher.supplier_name ||
+        savedVoucher.customer_name ||
+        (voucherLang === "en" && employeeObj?.name_en
+          ? employeeObj.name_en
+          : savedVoucher.employee_name) ||
+        savedVoucher.beneficiary ||
+        "";
       const msg = buildVoucherWhatsAppMessage({
         voucherType: savedVoucher.type === "receipt" ? "receipt" : "payment",
+        language: voucherLang,
         referenceNumber: savedVoucher.reference_number,
         entityTitle: preset.entityTitle,
-        partyName:
-          savedVoucher.supplier_name ||
-          savedVoucher.customer_name ||
-          savedVoucher.employee_name ||
-          savedVoucher.beneficiary ||
-          counterpartyLabel,
+        entityTitleEn: preset.entityTitleEn,
+        partyName: partyDisplay,
         amount: Number(savedVoucher.paid_amount ?? savedVoucher.amount ?? paidAmt),
         currency: savedVoucher.currency || formCurrency,
         invoiceTotal: Number(savedVoucher.invoice_total ?? invTotalAmt),
         remainingCredit: Number(savedVoucher.remaining_credit ?? remCreditAmt),
-        category: savedVoucher.category,
-        treasuryName: trName,
-        description: formDescription.trim() || undefined,
+        description: formDescription.trim() || formNotes.trim() || undefined,
         date: savedVoucher.created_at,
       });
       openWhatsAppConversation(waPhone, msg);
-      toast.info(`تم فتح واتساب لإرسال إشعار السند إلى ${counterpartyLabel} (${waPhone})`);
+      toast.info(
+        voucherLang === "en"
+          ? `WhatsApp opened to send confirmation to ${partyDisplay || waPhone}`
+          : `تم فتح واتساب لإرسال رسالة التأكيد إلى ${partyDisplay || waPhone}`,
+      );
     };
 
     const narrativePrefix =
@@ -1436,6 +1453,7 @@ export function VouchersLedgerSection({
           purchase_items: isRestaurantPurchaseMode ? purchaseItems : [],
           is_custody:
             formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
+          issued_lang: activeVoucherLang,
         });
 
         if (formType === "payment" && isCustodyDisbursement && selectedEmployeeId && employeeObj) {
@@ -1512,6 +1530,7 @@ export function VouchersLedgerSection({
             purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
             is_custody:
               formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
+            issued_lang: activeVoucherLang,
           },
         );
 
@@ -1678,6 +1697,7 @@ export function VouchersLedgerSection({
       category: v.category,
       description: v.description,
       purchaseItems: hasPurchaseItems ? v.purchase_items : undefined,
+      lang: v.issued_lang || translator.getLanguage(),
     });
   };
 
@@ -3009,25 +3029,22 @@ export function VouchersLedgerSection({
                       )}
                     </div>
 
-                    <div className="sm:col-span-4 space-y-1">
+                    <div className="sm:col-span-5 space-y-1">
                       <label className="text-xs font-black text-foreground block">
-                        الحساب المحاسبي
+                        الحساب المحاسبي (بحث بالاسم أو الرقم)
                       </label>
-                      <select
+                      <AccountSearchSelect
                         value={formAccountCode}
-                        onChange={(e) => setFormAccountCode(e.target.value)}
-                        aria-label="الحساب المحاسبي"
-                        className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-mono font-bold text-foreground"
-                      >
-                        {level4Accounts.map((acc) => (
-                          <option key={acc.code} value={acc.code}>
-                            #{acc.code} - {acc.name_ar}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(code) => setFormAccountCode(code)}
+                        accounts={level4Accounts}
+                        level4Only={true}
+                        compact={true}
+                        ariaLabel="الحساب المحاسبي"
+                        placeholder="ابحث باسم أو رقم الحساب المحاسبي..."
+                      />
                     </div>
 
-                    <div className="sm:col-span-4 space-y-1">
+                    <div className="sm:col-span-3 space-y-1">
                       <div className="flex items-center justify-between">
                         <label className="text-xs font-black text-foreground">
                           إجمالي الفاتورة (للآجل)
@@ -3873,26 +3890,36 @@ export function VouchersLedgerSection({
                             printedVoucherAfterPost.beneficiary_phone,
                           );
                           if (!waPhone) return;
+                          const deptPreset = getVoucherDepartmentPreset(printedVoucherAfterPost);
+                          const voucherLang =
+                            printedVoucherAfterPost.issued_lang || translator.getLanguage();
+                          const matchedEmp = printedVoucherAfterPost.employee_id
+                            ? employees.find((e) => e.id === printedVoucherAfterPost.employee_id)
+                            : undefined;
                           const msg = buildVoucherWhatsAppMessage({
                             voucherType:
                               printedVoucherAfterPost.type === "receipt" ? "receipt" : "payment",
+                            language: voucherLang,
                             referenceNumber: printedVoucherAfterPost.reference_number,
-                            entityTitle: getVoucherDepartmentPreset(printedVoucherAfterPost).entityTitle,
+                            entityTitle: deptPreset.entityTitle,
+                            entityTitleEn: deptPreset.entityTitleEn,
                             partyName:
                               printedVoucherAfterPost.supplier_name ||
                               printedVoucherAfterPost.customer_name ||
-                              printedVoucherAfterPost.employee_name ||
+                              (voucherLang === "en" && matchedEmp?.name_en
+                                ? matchedEmp.name_en
+                                : printedVoucherAfterPost.employee_name) ||
                               printedVoucherAfterPost.beneficiary ||
-                              printedVoucherAfterPost.category,
+                              "",
                             amount: Number(
                               printedVoucherAfterPost.paid_amount ?? printedVoucherAfterPost.amount,
                             ),
                             currency: printedVoucherAfterPost.currency,
                             invoiceTotal: Number(printedVoucherAfterPost.invoice_total ?? 0),
                             remainingCredit: Number(printedVoucherAfterPost.remaining_credit ?? 0),
-                            category: printedVoucherAfterPost.category,
-                            treasuryName: getTreasuryName(printedVoucherAfterPost.treasury_id),
-                            description: printedVoucherAfterPost.description,
+                            description:
+                              printedVoucherAfterPost.notes?.trim() ||
+                              printedVoucherAfterPost.description,
                             date: printedVoucherAfterPost.created_at,
                           });
                           openWhatsAppConversation(waPhone, msg);

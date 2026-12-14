@@ -36,6 +36,7 @@ import {
   normalizeWhatsAppPhone,
 } from "@/shared/utils/phoneCountryCode";
 import { openWhatsAppConversation } from "@/shared/utils/mallWhatsApp";
+import { translator } from "@/shared/services/translationService";
 import { sendPrivateSalarySlipMessages } from "@/components/Chatbot";
 import { validateRequiredEmployeeEnglishName } from "@/shared/services/chatEmployeeName";
 import { compressImageFileToDataUrl, isSafeImageSrc } from "@/shared/utils/imageUpload";
@@ -1302,16 +1303,21 @@ function HRPage() {
       if (autoSendLoanWhatsApp) {
         const waPhone = normalizeWhatsAppPhone(emp.phone);
         if (waPhone) {
+          const lang = translator.getLanguage() === "en" ? "en" : "ar";
           const msg = buildVoucherWhatsAppMessage({
             voucherType: "payment",
+            language: lang,
             referenceNumber: ref,
             entityTitle: "إدارة الموارد البشرية",
-            partyName: emp.name,
+            entityTitleEn: "Human Resources",
+            partyName: lang === "en" ? emp.name_en || emp.name : emp.name,
             amount: Number(loan.amount),
             currency: loan.currency,
-            category: "سلفة مالية للموظف",
-            treasuryName: tr?.name_ar || "الخزينة الرئيسية",
-            description: loan.notes || `سداد على ${loan.repayment_months} شهر`,
+            description:
+              loan.notes?.trim() ||
+              (lang === "en"
+                ? `Advance repayment over ${loan.repayment_months} months`
+                : `سداد السلفة على ${loan.repayment_months} شهر`),
             date: loan.date,
           });
           openWhatsAppConversation(waPhone, msg);
@@ -1436,16 +1442,20 @@ function HRPage() {
     if (autoSendSalaryWhatsApp && emp?.phone) {
       const waPhone = normalizeWhatsAppPhone(emp.phone);
       if (waPhone) {
+        const lang = translator.getLanguage() === "en" ? "en" : "ar";
         const msg = buildVoucherWhatsAppMessage({
           voucherType: "payment",
+          language: lang,
           referenceNumber: ref,
           entityTitle: "إدارة الموارد البشرية والرواتب",
-          partyName: emp.name,
+          entityTitleEn: "Human Resources & Payroll",
+          partyName: lang === "en" ? emp.name_en || emp.name : emp.name,
           amount: Number(selectedPayroll.net_salary),
           currency: selectedPayroll.currency,
-          category: `صرف راتب شهر ${selectedPayroll.month}`,
-          treasuryName: tr?.name_ar || "خزينة الصرف",
-          description: `الراتب الأساسي: ${selectedPayroll.basic_salary} | الإضافي: ${selectedPayroll.bonuses} | الخصومات: ${selectedPayroll.deductions} | السلف: ${selectedPayroll.loan_deduction}`,
+          description:
+            lang === "en"
+              ? `Salary for ${selectedPayroll.month} — Basic: ${selectedPayroll.basic_salary} | Bonuses: ${selectedPayroll.bonuses} | Deductions: ${selectedPayroll.deductions} | Advances: ${selectedPayroll.loan_deduction}`
+              : `راتب شهر ${selectedPayroll.month} — الأساسي: ${selectedPayroll.basic_salary} | الإضافي: ${selectedPayroll.bonuses} | الخصومات: ${selectedPayroll.deductions} | السلف: ${selectedPayroll.loan_deduction}`,
         });
         openWhatsAppConversation(waPhone, msg);
       }

@@ -217,68 +217,204 @@ export function normalizeWhatsAppPhone(
 
 export interface VoucherWhatsAppMessageParams {
   voucherType: "receipt" | "payment";
+  language?: "ar" | "en";
   referenceNumber?: string;
   entityTitle?: string;
+  entityTitleEn?: string;
   partyName: string;
   amount: number;
   currency: string;
   invoiceTotal?: number;
   remainingCredit?: number;
+  /** @deprecated Intentionally omitted from customer-facing WhatsApp messages. */
   category?: string;
+  /** @deprecated Intentionally omitted from customer-facing WhatsApp messages. */
   treasuryName?: string;
   description?: string;
   date?: string;
 }
 
+const ENTITY_TITLE_EN_MAP: Record<string, string> = {
+  "مطعم جوبا": "Juba Restaurant",
+  "جوبا مول": "Juba Mall",
+  "إدارة المول": "Juba Mall",
+  "إدارة المول التجاري": "Juba Mall",
+  "حديقة جوبا": "Dream Park Juba",
+  "إدارة جوبا": "Juba Management",
+  "إدارة الموارد البشرية": "Human Resources",
+  "إدارة الموارد البشرية والرواتب": "Human Resources & Payroll",
+};
+
+function resolveVoucherWhatsAppLanguage(explicitLang?: "ar" | "en"): "ar" | "en" {
+  if (explicitLang === "en" || explicitLang === "ar") return explicitLang;
+  if (typeof document !== "undefined") {
+    const docLang = document.documentElement?.lang?.toLowerCase();
+    if (docLang?.startsWith("en")) return "en";
+    if (docLang?.startsWith("ar")) return "ar";
+  }
+  if (typeof window !== "undefined") {
+    try {
+      const stored = window.localStorage.getItem("app_lang");
+      if (stored === "en") return "en";
+    } catch {
+      // Ignore storage access errors in restricted frames
+    }
+  }
+  return "ar";
+}
+
+function resolveLocalizedEntityTitle(
+  lang: "ar" | "en",
+  entityTitle?: string,
+  entityTitleEn?: string,
+): string {
+  const arTitle = String(entityTitle || "").trim();
+  const enTitle = String(entityTitleEn || "").trim();
+  if (lang === "en") {
+    if (enTitle) return enTitle;
+    if (arTitle && ENTITY_TITLE_EN_MAP[arTitle]) return ENTITY_TITLE_EN_MAP[arTitle];
+    // Keep custom English entity titles as-is; avoid mixing raw Arabic into an English message
+    if (arTitle && !/[\u0600-\u06FF]/.test(arTitle)) return arTitle;
+    return "Dream Park Juba";
+  }
+  return arTitle || enTitle || "";
+}
+
 /**
- * Formats a clear, professional WhatsApp confirmation message for a Receipt or Payment Voucher.
+ * Extracts only the customer-friendly note from a voucher description,
+ * stripping internal auto-generated accounting narratives that mention treasury or GL account codes.
+ */
+export function sanitizeVoucherWhatsAppNote(rawDescription?: string): string {
+  const trimmed = String(rawDescription || "").trim();
+  if (!trimmed) return "";
+
+  const isAutoAccountingNarrative =
+    /^(دفعنا نحن|قبضنا نحن)\s/.test(trimmed) ||
+    /(من خزينة|إلى خزينة|حساب\s*#\d+|بمعامل\s+\d+)/.test(trimmed);
+
+  if (!isAutoAccountingNarrative) {
+    return trimmed;
+  }
+
+  // Auto-generated descriptions follow "<narrativePrefix> — <userNote>"
+  const dashIdx = trimmed.indexOf(" — ");
+  if (dashIdx === -1) return "";
+  const afterDash = trimmed.slice(dashIdx + 3).trim();
+  if (!afterDash) return "";
+  if (/(من خزينة|إلى خزينة|حساب\s*#\d+)/.test(afterDash)) return "";
+  return afterDash;
+}
+
+/**
+ * Formats a warm, customer-friendly WhatsApp confirmation message in the voucher's language.
+ * Intentionally excludes internal accounting fields (accounting category, GL account, treasury).
  */
 export function buildVoucherWhatsAppMessage(params: VoucherWhatsAppMessageParams): string {
+  const lang = resolveVoucherWhatsAppLanguage(params.language);
+  const isEn = lang === "en";
   const isReceipt = params.voucherType === "receipt";
-  const title = isReceipt ? "إشعار سند قبض" : "إشعار سند صرف";
-  const actionLine = isReceipt
-    ? `تم استلام مبلغ: ${Number(params.amount || 0).toLocaleString()} ${params.currency}`
-    : `تم صرف مبلغ: ${Number(params.amount || 0).toLocaleString()} ${params.currency}`;
+  const formattedAmount = Number(params.amount || 0).toLocaleString("en-US");
+  const currency = String(params.currency || "USD").trim();
+  const ref = String(params.referenceNumber || "").trim();
+  const cleanParty = String(params.partyName || "").trim();
+  const localizedEntity = resolveLocalizedEntityTitle(lang, params.entityTitle, params.entityTitleEn);
+  const cleanNote = sanitizeVoucherWhatsAppNote(params.description);
 
-  const dateText = params.date
-    ? new Date(params.date).toLocaleDateString("ar-EG", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      })
-    : new Date().toLocaleDateString("ar-EG", {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      });
+  const parsedDate = params.date ? new Date(params.date) : new Date();
+  const safeDate = Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate;
+  const dateText = safeDate.toLocaleDateString(isEn ? "en-US" : "ar-EG", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+
+  if (isEn) {
+    const greeting = cleanParty ? `Hello ${cleanParty} 🌿` : "Hello Valued Client 🌿";
+    const entitySuffix = localizedEntity ? ` with ${localizedEntity}` : "";
+    const intro = isReceipt
+      ? `Thank you so much for your payment! We are happy to confirm that we have received your payment${entitySuffix}. Here are your confirmation details:`
+      : `We are pleased to let you know that a payment has been issued to you${entitySuffix}. Here are your confirmation details:`;
+
+    const lines: string[] = [
+      greeting,
+      "",
+      intro,
+      isReceipt
+        ? `• Amount Received: *${formattedAmount} ${currency}*`
+        : `• Amount Paid: *${formattedAmount} ${currency}*`,
+      ref ? `• Reference No.: *#${ref}*` : "",
+      `• Date: ${dateText}`,
+    ].filter((line, idx) => idx === 1 || Boolean(line));
+
+    if (params.remainingCredit && params.remainingCredit > 0) {
+      const totalVal = Number(
+        params.invoiceTotal || params.amount + params.remainingCredit,
+      ).toLocaleString("en-US");
+      const remVal = Number(params.remainingCredit).toLocaleString("en-US");
+      lines.push(`• Total Amount: ${totalVal} ${currency}`);
+      lines.push(`• Remaining Balance: ${remVal} ${currency}`);
+    }
+
+    if (cleanNote) {
+      lines.push(`• Note: ${cleanNote}`);
+    }
+
+    lines.push("");
+    lines.push(
+      isReceipt
+        ? "We truly appreciate your trust and look forward to staying in touch 🤍"
+        : "Thank you for your valued partnership—we are always glad to stay connected 🤍",
+    );
+    lines.push(
+      "Feel free to reply to this message anytime if you have any questions or need assistance.",
+    );
+    lines.push("Warm regards,");
+    lines.push(localizedEntity || "Customer Care Team");
+
+    return lines.join("\n");
+  }
+
+  const greeting = cleanParty ? `مرحباً ${cleanParty} 🌿` : "مرحباً عميلنا العزيز 🌿";
+  const entitySuffix = localizedEntity ? ` لدى ${localizedEntity}` : "";
+  const intro = isReceipt
+    ? `يسعدنا تأكيد استلام دفعتكم بنجاح${entitySuffix}، وإليكم تفاصيل التأكيد:`
+    : `يسعدنا إبلاغكم بأنه تم صرف دفعة مالية لكم بنجاح${entitySuffix}، وإليكم تفاصيل التأكيد:`;
 
   const lines: string[] = [
-    `*${title}*${params.referenceNumber ? ` (#${params.referenceNumber})` : ""}`,
-    params.entityTitle ? `الجهة: ${params.entityTitle}` : "",
-    `الاسم: ${params.partyName || "العميل / المستفيد"}`,
-    actionLine,
-  ].filter(Boolean);
+    greeting,
+    "",
+    intro,
+    isReceipt
+      ? `• المبلغ المستلم: *${formattedAmount} ${currency}*`
+      : `• المبلغ المصروف: *${formattedAmount} ${currency}*`,
+    ref ? `• رقم المرجع: *#${ref}*` : "",
+    `• التاريخ: ${dateText}`,
+  ].filter((line, idx) => idx === 1 || Boolean(line));
 
   if (params.remainingCredit && params.remainingCredit > 0) {
-    lines.push(
-      `إجمالي الفاتورة: ${Number(params.invoiceTotal || params.amount + params.remainingCredit).toLocaleString()} ${params.currency}`,
-    );
-    lines.push(
-      `المتبقي آجل: ${Number(params.remainingCredit).toLocaleString()} ${params.currency}`,
-    );
+    const totalVal = Number(
+      params.invoiceTotal || params.amount + params.remainingCredit,
+    ).toLocaleString("en-US");
+    const remVal = Number(params.remainingCredit).toLocaleString("en-US");
+    lines.push(`• إجمالي الفاتورة: ${totalVal} ${currency}`);
+    lines.push(`• المتبقي: ${remVal} ${currency}`);
   }
 
-  if (params.category) {
-    lines.push(`البند: ${params.category}`);
+  if (cleanNote) {
+    lines.push(`• ملاحظة: ${cleanNote}`);
   }
-  if (params.treasuryName) {
-    lines.push(`الخزينة: ${params.treasuryName}`);
-  }
-  if (params.description && params.description.trim()) {
-    lines.push(`البيان: ${params.description.trim()}`);
-  }
-  lines.push(`التاريخ: ${dateText}`);
-  lines.push("شكراً لتعاملكم معنا.");
+
+  lines.push("");
+  lines.push(
+    isReceipt
+      ? "شكراً جزيلاً لثقتكم الغالية وتعاملكم الراقي معنا 🤍"
+      : "نعتز دائماً بالتعامل معكم ونسعد بخدمتكم في كل وقت 🤍",
+  );
+  lines.push(
+    "يسعدنا دائماً تواصلكم معنا، ويمكنكم الرد على هذه الرسالة مباشرةً في أي وقت لأي استفسار أو مساعدة.",
+  );
+  lines.push("مع أطيب التحيات،");
+  lines.push(localizedEntity || "فريق خدمة العملاء");
 
   return lines.join("\n");
 }

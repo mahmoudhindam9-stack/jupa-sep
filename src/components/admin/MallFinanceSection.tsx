@@ -25,6 +25,7 @@ import {
   normalizeWhatsAppPhone,
 } from "@/shared/utils/phoneCountryCode";
 import { openWhatsAppConversation } from "@/shared/utils/mallWhatsApp";
+import { translator } from "@/shared/services/translationService";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -44,6 +45,21 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { ViewModeToggle, useViewMode } from "@/components/ui/view-mode-toggle";
+
+const MONTHS_EN = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 
 const MONTHS_AR = [
   "يناير",
@@ -157,17 +173,30 @@ export function MallFinanceSection() {
     const waPhone = normalizeWhatsAppPhone(shop.phone, "211");
     if (!waPhone) return;
     const isRefund = Number(paymentForm.amount_paid) < 0;
+    const lang = translator.getLanguage() === "en" ? "en" : "ar";
+    const monthLabel =
+      lang === "en"
+        ? MONTHS_EN[(paymentForm.month || 1) - 1] || String(paymentForm.month)
+        : MONTHS_AR[(paymentForm.month || 1) - 1] || String(paymentForm.month);
+    const shopRefNote =
+      lang === "en"
+        ? `Shop #${shop.shop_number} — ${monthLabel} ${paymentForm.year}`
+        : `محل #${shop.shop_number} — شهر ${monthLabel} ${paymentForm.year}`;
+    const combinedNote = paymentForm.notes?.trim()
+      ? `${shopRefNote} (${paymentForm.notes.trim()})`
+      : shopRefNote;
     const msg = buildVoucherWhatsAppMessage({
       voucherType: isRefund ? "payment" : "receipt",
+      language: lang,
       referenceNumber: paymentForm.receipt_number,
-      entityTitle: "إدارة المول التجاري",
-      partyName: shop.tenant_name || shop.name_ar || `محل #${shop.shop_number}`,
+      entityTitle: "جوبا مول",
+      entityTitleEn: "Juba Mall",
+      partyName:
+        shop.tenant_name ||
+        (lang === "en" ? `Shop #${shop.shop_number}` : shop.name_ar || `محل #${shop.shop_number}`),
       amount: Math.abs(Number(paymentForm.amount_paid || 0)),
       currency: "USD",
-      category: isRefund
-        ? `رد دفعة إيجار — محل #${shop.shop_number}`
-        : `إيجار شهر ${MONTHS_AR[(paymentForm.month || 1) - 1] || paymentForm.month} ${paymentForm.year} — محل #${shop.shop_number}`,
-      description: paymentForm.notes || undefined,
+      description: combinedNote,
       date: paymentForm.payment_date,
     });
     openWhatsAppConversation(waPhone, msg);

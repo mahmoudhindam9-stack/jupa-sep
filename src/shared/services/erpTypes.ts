@@ -231,6 +231,7 @@ export interface Voucher {
   deleted_reason?: string;
   is_custody?: boolean;
   custody_id?: string;
+  issued_lang?: "ar" | "en";
 }
 
 export interface Account {
@@ -664,20 +665,54 @@ export interface MallShop {
   space_sqm?: number;
   notes?: string;
   contract?: {
-    start_date: string;
+    agreement_date?: string;
+    start_date: string; // Shop handover / contract start date
+    grace_period_days?: number; // Free fit-out grace period in days (no rent charged)
+    rent_start_date?: string; // Computed date when paid rent starts accruing
     end_date: string;
     deposit_amount: number;
+    advance_months?: number;
     advance_payment?: number;
+    advance_payment_remaining?: number;
+    advance_treasury_id?: string;
+    advance_journal_entry_id?: string;
+    auto_deduct_advance?: boolean;
+    accrued_rent_periods?: Array<{
+      period_key: string;
+      year: number;
+      month: number;
+      start_date: string;
+      end_date: string;
+      amount: number;
+      deducted_from_advance: number;
+      remaining_due: number;
+      currency: string;
+      journal_entry_id?: string;
+      journal_reference?: string;
+      payment_id?: string;
+      created_at: string;
+    }>;
+    // Lessor (1st Party) official contract details
+    lessor_company_name?: string;
+    lessor_reg_no?: string;
+    lessor_rep_name?: string;
+    lessor_rep_nationality?: string;
+    lessor_rep_id?: string;
+    lessor_rep_capacity?: string;
+    mall_name?: string;
+    mall_address?: string;
+    // Tenant (2nd Party) official contract details
     nationality?: string;
     id_number?: string;
-    terms?: string;
-    contract_image?: string;
-    id_image?: string;
-    language: "ar" | "en";
-    created_at: string;
+    tenant_reg_no?: string;
+    tenant_rep_name?: string;
+    tenant_rep_capacity?: string;
     authorized_representative?: string;
     tenant_address?: string;
+    // Premises details
     floor?: string;
+    indoor_area?: string;
+    outdoor_area?: string;
     area?: string;
     lease_term?: string;
     renewal_option?: string;
@@ -692,6 +727,11 @@ export interface MallShop {
     fit_out_period?: string;
     custom_shop_name?: string;
     custom_activity?: string;
+    terms?: string;
+    contract_image?: string;
+    id_image?: string;
+    language: "ar" | "en";
+    created_at: string;
   };
 }
 
