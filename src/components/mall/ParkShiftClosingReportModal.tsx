@@ -163,16 +163,18 @@ export function ParkShiftClosingReportModal({
 
   const grossSalesSsp = useMemo(
     () =>
-      completedTxs
-        .filter((t) => t.currency === "SSP")
-        .reduce((s, t) => s + t.total_paid_in_currency, 0),
+      completedTxs.reduce((s, t) => {
+        if (t.cash_settlement) return s + Number(t.cash_settlement.netSsp || 0);
+        return t.currency === "SSP" ? s + t.total_paid_in_currency : s;
+      }, 0),
     [completedTxs],
   );
   const refundsSsp = useMemo(
     () =>
-      refundedTxs
-        .filter((t) => t.currency === "SSP")
-        .reduce((s, t) => s + t.total_paid_in_currency, 0),
+      refundedTxs.reduce((s, t) => {
+        if (t.cash_settlement) return s + Number(t.cash_settlement.netSsp || 0);
+        return t.currency === "SSP" ? s + t.total_paid_in_currency : s;
+      }, 0),
     [refundedTxs],
   );
   const netRevenueSsp = grossSalesSsp - refundsSsp;

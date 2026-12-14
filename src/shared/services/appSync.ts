@@ -25,6 +25,7 @@ const SYNC_STORAGE_KEY = "restocash_sync_pulse";
 const LIVE_SYNC_CHANNEL_NAME = "restocash-live-sync";
 const GLOBAL_ERP_STATE_ROW_ID = "global_erp_state";
 const GOLIVE_RESET_CLOUD_MARKER_ID = PRODUCTION_GOLIVE_RESET_FLAG;
+const PRE_DEC4_CLEANUP_CLOUD_MARKER_ID = "pre_dec4_cleanup_2026_12_04";
 const OFFLINE_PENDING_SYNC_KEY = "restocash_offline_pending_sync_v1";
 
 let activeQueryClient: QueryClient | null = null;
@@ -32,6 +33,7 @@ let liveChannel: ReturnType<typeof supabase.channel> | null = null;
 let isApplyingRemoteState = false;
 let isSyncingNow = false;
 let cloudGoLiveResetChecked = false;
+let cloudPreDec4CleanupChecked = false;
 let lastSyncAtIso: string | null = null;
 let isRealtimeSubscribed = false;
 let hasCloudSession = false;
@@ -299,6 +301,7 @@ export function buildCompactErpPayload() {
     _updatedAt: state._updatedAt || Date.now(),
     production_golive_reset_2026_12_06: Boolean(state.production_golive_reset_2026_12_06),
     productionResetEpoch: Number(state.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH),
+    pre_dec4_cleanup_2026_12_04: Boolean(state.pre_dec4_cleanup_2026_12_04),
     ordersClearedBeforeTs,
     cancelledOrderIds,
     paidCashierIds,
@@ -1053,6 +1056,9 @@ export function applyIncomingErpPayload(
         current.production_golive_reset_2026_12_06 || incoming.production_golive_reset_2026_12_06,
       ),
       productionResetEpoch: Math.max(localResetEpoch, incomingResetEpoch),
+      pre_dec4_cleanup_2026_12_04: Boolean(
+        current.pre_dec4_cleanup_2026_12_04 || incoming.pre_dec4_cleanup_2026_12_04,
+      ),
       deletedEntities: mergedDeletedEntities,
       accounts: mergedAccounts,
       employees: mergedEmployees,
@@ -1486,6 +1492,135 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
 }
 
 /**
+ * Purges ALL bloated users-directory sync rows from `shift_audit_logs` AND deletes all
+ * test operations, orders, inventory transactions, shifts, vouchers, journals, and shift_logs
+ * strictly prior to `cutoffDate` (default `2026-12-04`) across both local storage and Supabase.
+ */
+export async function executeCloudPreDec4Cleanup(options?: {
+  cutoffDate?: string;
+  force?: boolean;
+}): Promise<{
+  executed: boolean;
+  cutoffDate: string;
+  localRemoved: number;
+  cloudPurged: boolean;
+}> {
+  const cutoffDate = /^\d{4}-\d{2}-\d{2}$/.test(String(options?.cutoffDate || "").trim())
+    ? String(options?.cutoffDate).trim()
+    : "2026-12-04";
+  const cutoffIso = `${cutoffDate}T00:00:00.000Z`;
+
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    if (!options?.force) {
+      const localState = erpStore.getState() as any;
+      if (localState?.pre_dec4_cleanup_2026_12_04 && cloudPreDec4CleanupChecked) {
+        return { executed: false, cutoffDate, localRemoved: 0, cloudPurged: false };
+      }
+      if (session?.user?.id) {
+        const { data: markerRow } = await (supabase as any)
+          .from("erp_store_state")
+          .select("id")
+          .eq("id", PRE_DEC4_CLEANUP_CLOUD_MARKER_ID)
+          .maybeSingle();
+        if (markerRow?.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID) {
+          cloudPreDec4CleanupChecked = true;
+          if (!localState?.pre_dec4_cleanup_2026_12_04) {
+            erpStore.purgeOperationsBeforeDate(cutoffDate, { save: true });
+          }
+          return { executed: false, cutoffDate, localRemoved: 0, cloudPurged: false };
+        }
+      }
+    }
+
+    // 1. Purge local operational records prior to cutoffDate + legacy shift_log bloat
+    const localSummary = erpStore.purgeOperationsBeforeDate(cutoffDate, { save: true });
+
+    let cloudPurged = false;
+    if (session?.user?.id) {
+      // 2. Delete ALL directory-sync bloat rows & pre-cutoff rows from Supabase
+      const results = await Promise.allSettled([
+        supabase
+          .from("shift_audit_logs")
+          .delete()
+          .eq("shift_id", "GLOBAL_USERS_DIRECTORY_SYNC_V1"),
+        supabase
+          .from("shift_audit_logs")
+          .delete()
+          .eq("shift_number", "USERS_DIRECTORY_SYNC"),
+        supabase
+          .from("shift_audit_logs")
+          .delete()
+          .eq("cashier_name", "UsersDirectorySync"),
+        supabase.from("shift_audit_logs").delete().lt("created_at", cutoffIso),
+        supabase.from("orders").delete().lt("created_at", cutoffIso),
+        supabase.from("inventory_transactions").delete().lt("created_at", cutoffIso),
+      ]);
+
+      cloudPurged = results.some(
+        (r) => r.status === "fulfilled" && !(r.value as any)?.error,
+      );
+
+      // 3. Push clean compact ERP state, single-row users_directory_v1, and cleanup marker
+      const cleanPayload = buildCompactErpPayload();
+      const nowIso = new Date().toISOString();
+      await Promise.allSettled([
+        (supabase as any).from("erp_store_state").upsert(
+          {
+            id: GLOBAL_ERP_STATE_ROW_ID,
+            state: cleanPayload,
+            updated_at: nowIso,
+            updated_by: session.user.id,
+          },
+          { onConflict: "id" },
+        ),
+        (supabase as any).from("erp_store_state").upsert(
+          {
+            id: PRE_DEC4_CLEANUP_CLOUD_MARKER_ID,
+            state: {
+              executed: true,
+              cutoffDate,
+              cutoffIso,
+              executed_at: nowIso,
+              executed_by: session.user.id,
+              localRemoved: localSummary.totalRemoved,
+            },
+            updated_at: nowIso,
+            updated_by: session.user.id,
+          },
+          { onConflict: "id" },
+        ),
+        pushUsersDirectorySnapshotToSupabase(
+          erpStore.getUsers(),
+          erpStore.getState().userPermissions,
+        ),
+      ]);
+
+      await sendRealtimeBroadcast("erp_sync", cleanPayload);
+    }
+
+    cloudPreDec4CleanupChecked = true;
+    broadcastAppSync();
+    if (activeQueryClient) {
+      activeQueryClient.invalidateQueries();
+    }
+
+    return {
+      executed: true,
+      cutoffDate,
+      localRemoved: localSummary.totalRemoved,
+      cloudPurged,
+    };
+  } catch (err) {
+    console.warn("[AppSync] Pre-Dec4 cleanup notice:", err);
+    return { executed: false, cutoffDate, localRemoved: 0, cloudPurged: false };
+  }
+}
+
+/**
  * Performs an immediate full bidirectional synchronization across:
  * 1. One-time Cloud Go-Live production reset & single-user employee linking
  * 2. Pending user queue -> Supabase RPCs & profiles
@@ -1527,9 +1662,12 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     } = await supabase.auth.getSession();
     hasCloudSession = Boolean(session?.user?.id);
 
-    // 0. Ensure one-time Go-Live cloud cleanup & Mahmoud Hendam user-link are applied once per cloud DB
+    // 0. Ensure one-time Go-Live cloud cleanup & pre-4/12 test-data/shift_logs cleanup are applied once per cloud DB
     if (hasCloudSession && (!cloudGoLiveResetChecked || options?.manual)) {
       await executeCloudGoLiveReset({ force: false });
+    }
+    if (hasCloudSession && !cloudPreDec4CleanupChecked) {
+      await executeCloudPreDec4Cleanup({ cutoffDate: "2026-12-04", force: false });
     }
 
     // 1. Flush any pending user mutations
@@ -1815,7 +1953,13 @@ export function createAppSync(queryClient: QueryClient) {
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "erp_store_state" }, (chg) => {
       const nextRow = (chg as any)?.new;
-      if (!nextRow || nextRow.id === GOLIVE_RESET_CLOUD_MARKER_ID) return;
+      if (
+        !nextRow ||
+        nextRow.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
+        nextRow.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID
+      ) {
+        return;
+      }
       if (nextRow?.state && typeof nextRow.state === "object") {
         applyIncomingErpPayload(nextRow.state);
         lastSyncAtIso = new Date().toISOString();
@@ -1828,12 +1972,7 @@ export function createAppSync(queryClient: QueryClient) {
       });
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "shift_audit_logs" }, () => {
-      void pullUsersDirectorySnapshotFromSupabase().then((snap) => {
-        if (snap) {
-          applyIncomingErpPayload(snap);
-        }
-        refresh();
-      });
+      refresh();
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => refresh())
     .on("postgres_changes", { event: "*", schema: "public", table: "tables" }, () => refresh())

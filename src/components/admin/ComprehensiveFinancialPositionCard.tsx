@@ -193,6 +193,51 @@ export function ComprehensiveFinancialPositionCard() {
     };
   }, [erpState.vouchers]);
 
+  // 6. Calculate Events & Parties Income Sector (الإيفنتات والحفلات كمصدر دخل مستقل)
+  const eventsSector = useMemo(() => {
+    const activeVouchers = (erpState.vouchers || []).filter(
+      (v) => !v.deleted && !v.reverted && v.status !== "deleted" && v.status !== "reverted",
+    );
+    const eventVouchers = activeVouchers.filter(
+      (v) =>
+        v.type === "receipt" &&
+        (v.is_event_reservation ||
+          v.account_code === "43020400" ||
+          v.account_code === "43020300" ||
+          /إيفنت|ايفنت|حفل|حفلات|بوفيهات|event|part(y|ies)/i.test(String(v.category || ""))),
+    );
+    const vouchersRevenueUSD = eventVouchers.reduce((sum, v) => {
+      const amt = Number(v.paid_amount ?? v.amount ?? 0);
+      const rate = Number(v.exchange_rate || 1);
+      return sum + erpStore.getLineBaseValue(amt, rate, v.currency || "USD");
+    }, 0);
+
+    const glEventAccounts = (erpState.accounts || []).filter(
+      (a) =>
+        a.type === "revenue" &&
+        (a.code === "43020400" ||
+          a.code === "43020300" ||
+          /إيفنت|ايفنت|حفل|حفلات|بوفيهات|event|part(y|ies)/i.test(String(a.name_ar || ""))),
+    );
+    const glRevenueUSD = glEventAccounts.reduce(
+      (sum, a) => sum + Math.abs(Number(a.balance || 0)),
+      0,
+    );
+
+    const eventReservations = (erpState.reservations || []).filter(
+      (r: any) =>
+        r.reservation_type === "event" ||
+        /إيفنت|ايفنت|حفل|حفلات|event|part(y|ies)/i.test(String(r.statement || "")),
+    );
+
+    return {
+      vouchersCount: eventVouchers.length,
+      reservationsCount: eventReservations.length,
+      vouchersRevenueUSD,
+      totalRevenueUSD: Math.max(vouchersRevenueUSD, glRevenueUSD),
+    };
+  }, [erpState.vouchers, erpState.accounts, erpState.reservations]);
+
   // Export to Excel
   const handleExportExcel = () => {
     const sheetData = [
@@ -209,6 +254,13 @@ export function ComprehensiveFinancialPositionCard() {
         "الإيرادات (USD)": parkSector.totalSalesUSD,
         "المصروفات (USD)": 0,
         "صافي النتيجة (USD)": parkSector.totalSalesUSD,
+      },
+      {
+        القطاع: "الإيفنتات والحفلات (Events & Parties)",
+        "المؤشر الرئيسي": `حجوزات الإيفنت: ${eventsSector.reservationsCount} | سندات: ${eventsSector.vouchersCount}`,
+        "الإيرادات (USD)": eventsSector.totalRevenueUSD,
+        "المصروفات (USD)": 0,
+        "صافي النتيجة (USD)": eventsSector.totalRevenueUSD,
       },
       {
         القطاع: "المطعم ونقطة البيع (Restaurant & POS)",
@@ -282,6 +334,12 @@ export function ComprehensiveFinancialPositionCard() {
           account_code: "4000",
           description: "إجمالي إيرادات المبيعات والقطاعات",
           amount: formatUsd(accountingSummary.totalRevenues),
+          currency: "USD",
+        },
+        {
+          account_code: "43020400",
+          description: "إيرادات الإيفنتات والحفلات (مصدر دخل مستقل)",
+          amount: formatUsd(eventsSector.totalRevenueUSD),
           currency: "USD",
         },
         {
@@ -477,7 +535,7 @@ export function ComprehensiveFinancialPositionCard() {
             </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
             {/* Sector 1: Mall */}
             <Card className="border-border bg-card hover:border-primary/50 transition">
               <CardHeader className="pb-2 p-4 border-b">
@@ -567,6 +625,52 @@ export function ComprehensiveFinancialPositionCard() {
                   <span>إجمالي إيراد الحديقة:</span>
                   <span className="font-mono text-emerald-600">
                     {formatPrice(parkSector.totalSalesUSD)}
+                  </span>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Sector 2B: Events & Parties (مصدر دخل مستقل) */}
+            <Card className="border-violet-200 dark:border-violet-800/60 bg-violet-50/30 dark:bg-violet-950/15 hover:border-violet-500/60 transition">
+              <CardHeader className="pb-2 p-4 border-b border-violet-200/70 dark:border-violet-800/40">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <div className="p-2 rounded-xl bg-violet-500/15 text-violet-600 font-bold">
+                      <Sparkles size={18} />
+                    </div>
+                    <div>
+                      <CardTitle className="text-sm font-black">الإيفنتات والحفلات</CardTitle>
+                      <CardDescription className="text-[10px]">
+                        مصدر دخل مستقل (#43020400)
+                      </CardDescription>
+                    </div>
+                  </div>
+                  <Badge variant="secondary" className="text-[10px] font-mono font-bold">
+                    {eventsSector.reservationsCount} إيفنت
+                  </Badge>
+                </div>
+              </CardHeader>
+              <CardContent className="p-4 space-y-2 text-xs">
+                <div className="flex justify-between py-1 border-b border-border/50">
+                  <span className="text-muted-foreground">سندات قبض الإيفنتات:</span>
+                  <span className="font-bold font-mono text-violet-700 dark:text-violet-300">
+                    {eventsSector.vouchersCount} سند
+                  </span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-border/50">
+                  <span className="text-muted-foreground">حجوزات الإيفنت المسجلة:</span>
+                  <span className="font-bold font-mono">{eventsSector.reservationsCount} حجز</span>
+                </div>
+                <div className="flex justify-between py-1 border-b border-border/50">
+                  <span className="text-muted-foreground">متحصلات السندات:</span>
+                  <span className="font-bold font-mono text-emerald-600">
+                    {formatPrice(eventsSector.vouchersRevenueUSD)}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-1 font-black text-sm text-foreground">
+                  <span>إيراد الإيفنتات والحفلات:</span>
+                  <span className="font-mono text-violet-600">
+                    {formatPrice(eventsSector.totalRevenueUSD)}
                   </span>
                 </div>
               </CardContent>

@@ -54,6 +54,7 @@ import { RestaurantShiftLauncherModal } from "@/components/restaurant/Restaurant
 import { RestaurantShiftClosingReportModal } from "@/components/restaurant/RestaurantShiftClosingReportModal";
 import { RestaurantCashierTreasuryModal } from "@/components/restaurant/RestaurantCashierTreasuryModal";
 import { printerService } from "@/shared/services/printerService";
+import { buildDreamParkJubaLogoSvg } from "@/shared/utils/dreamParkLogo";
 import * as XLSX from "xlsx";
 import { useSettings, translations } from "@/hooks/use-settings";
 import { menuService } from "@/features/menu/services/menuService";
@@ -81,6 +82,13 @@ import {
   formatOrderAmount,
 } from "@/shared/utils/productOptions";
 import { getRawMaterialSpec } from "@/shared/data/defaultRecipes";
+import { PosMultiCurrencyCashPanel } from "@/components/pos/PosMultiCurrencyCashPanel";
+import {
+  calculatePosCashSettlement,
+  type PosCashCurrency,
+  type PosCashPaymentMode,
+  type PosCashSettlementResult,
+} from "@/shared/utils/posCashSettlement";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -158,6 +166,7 @@ type CompletedOrder = {
     notes?: string;
   }[];
   created_at: string;
+  cash_settlement?: PosCashSettlementResult;
 };
 
 const orderTypeOptions: { key: OrderType; label: string; icon: LucideIcon }[] = [
@@ -235,76 +244,44 @@ function Index() {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [isMenuExportOpen, setIsMenuExportOpen] = useState(false);
   const [invoice, setInvoice] = useState<CompletedOrder | null>(null);
-  const [payment, setPayment] = useState<PaymentMethod>("cash");
+  // Restaurant POS is Cash Only (USD / SSP / Split USD+SSP)
+  const payment: PaymentMethod = "cash";
+
+  // Automatically coerce EGP away on Restaurant Cashier page (only USD & SSP allowed)
+  useEffect(() => {
+    if (currency === "EGP") {
+      changeCurrency("USD");
+    }
+  }, [currency, changeCurrency]);
 
   const initialTreasury =
     erpStore.getState().treasuries.find((t) => t.linked_to_restaurant)?.id || "tr-1";
   const [selectedTreasury, setSelectedTreasury] = useState<string>(initialTreasury);
-  const [authNumber, setAuthNumber] = useState("");
-  const [mobileNumber, setMobileNumber] = useState("");
-  const [selectedContainer, setSelectedContainer] = useState<string>("");
+  const [selectedContainer, setSelectedContainer] = useState<string>("cnt-cash-usd");
 
   const [lockedOrderCurrency, setLockedOrderCurrency] = useState<string | null>(null);
   const [lockedOrderRate, setLockedOrderRate] = useState<number | null>(null);
-  const [checkoutCurrencyOverride, setCheckoutCurrencyOverride] = useState<"USD" | "SSP" | null>(
-    null,
-  );
-  const effectiveCurrency = checkoutCurrencyOverride || lockedOrderCurrency || currency;
+  const [cashMode, setCashMode] = useState<PosCashPaymentMode>("USD");
+  const [tenderedUsdInput, setTenderedUsdInput] = useState<string>("");
+  const [tenderedSspInput, setTenderedSspInput] = useState<string>("");
+  const [cashChangeCurrency, setCashChangeCurrency] = useState<PosCashCurrency>("SSP");
+
+  const effectiveCurrency: "USD" | "SSP" = cashMode === "SSP" ? "SSP" : "USD";
 
   const shiftSspRate = useMemo(() => {
     return erpStore.getActiveRestaurantShiftSspRate(activeRestaurantShift);
   }, [activeRestaurantShift, erpState.restaurantActiveShift, erpState.restaurantShifts, exchangeRates]);
 
-  const mainCurrencyRate = useMemo(() => {
-    if (effectiveCurrency === "USD") return 1;
-    if (effectiveCurrency === "SSP") return shiftSspRate;
-    return Number(
-      erpStore.getExchangeRate(effectiveCurrency) || exchangeRates[effectiveCurrency] || 1,
-    );
-  }, [effectiveCurrency, shiftSspRate, exchangeRates]);
-
-  const [checkoutExchangeRate, setCheckoutExchangeRate] = useState<number>(mainCurrencyRate);
+  const [checkoutSspRate, setCheckoutSspRate] = useState<number>(shiftSspRate);
 
   useEffect(() => {
-    if (checkoutOpen) {
-      // Reset per-order currency override only when opening a fresh checkout
-      setCheckoutCurrencyOverride(
-        lockedOrderCurrency === "SSP"
-          ? "SSP"
-          : lockedOrderCurrency === "USD"
-            ? "USD"
-            : currency === "SSP"
-              ? "SSP"
-              : "USD",
-      );
-    }
-  }, [checkoutOpen]);
+    setCheckoutSspRate(shiftSspRate);
+  }, [shiftSspRate, checkoutOpen]);
 
-  useEffect(() => {
-    if (effectiveCurrency === "USD") {
-      setCheckoutExchangeRate(1);
-    } else if (effectiveCurrency === "SSP") {
-      setCheckoutExchangeRate(shiftSspRate);
-    } else if (lockedOrderCurrency && lockedOrderRate && lockedOrderRate > 0) {
-      setCheckoutExchangeRate(Number(lockedOrderRate));
-    } else {
-      setCheckoutExchangeRate(mainCurrencyRate);
-    }
-  }, [effectiveCurrency, shiftSspRate, mainCurrencyRate, checkoutOpen, lockedOrderCurrency, lockedOrderRate]);
+  const effectiveSspRate =
+    canEditExchangeRate && Number(checkoutSspRate) > 0 ? Number(checkoutSspRate) : shiftSspRate;
 
-  const effectiveCheckoutRate =
-    effectiveCurrency === "USD"
-      ? 1
-      : canEditExchangeRate && Number(checkoutExchangeRate) > 0
-        ? Number(checkoutExchangeRate)
-        : effectiveCurrency === "SSP"
-          ? shiftSspRate
-          : mainCurrencyRate;
-
-  const isCheckoutRateWarning = useMemo(() => {
-    if (effectiveCurrency === "USD" || mainCurrencyRate <= 0) return false;
-    return Math.abs(effectiveCheckoutRate - mainCurrencyRate) / mainCurrencyRate > 0.1;
-  }, [effectiveCurrency, effectiveCheckoutRate, mainCurrencyRate]);
+  const effectiveCheckoutRate = effectiveCurrency === "USD" ? 1 : effectiveSspRate;
 
   const formatCheckoutPrice = (amountUsd: number) =>
     formatOrderAmount(amountUsd, effectiveCurrency, effectiveCheckoutRate, lang);
@@ -312,18 +289,10 @@ function Index() {
   useEffect(() => {
     const treasury = erpStore.getState().treasuries.find((t) => t.id === selectedTreasury);
     if (treasury && treasury.containers) {
-      if (payment === "cash" && effectiveCurrency === "SSP") setSelectedContainer("cnt-cash-ssp");
-      else if (payment === "wallet" && effectiveCurrency === "SSP") setSelectedContainer("cnt-wallet-ssp");
-      else if (payment === "card" && effectiveCurrency === "SSP") setSelectedContainer("cnt-card-ssp");
-      else if (payment === "cash" && effectiveCurrency === "USD") setSelectedContainer("cnt-cash-usd");
-      else if (payment === "card" && effectiveCurrency === "USD") setSelectedContainer("cnt-card-usd");
-      else if (payment === "wallet" && effectiveCurrency === "USD") setSelectedContainer("cnt-wallet-usd");
-      else if (payment === "cash" && effectiveCurrency === "EGP") setSelectedContainer("cnt-cash-egp");
-      else if (payment === "card" && effectiveCurrency === "EGP") setSelectedContainer("cnt-card-egp");
-      else if (payment === "wallet" && effectiveCurrency === "EGP") setSelectedContainer("cnt-wallet-egp");
-      else setSelectedContainer("");
+      if (effectiveCurrency === "SSP") setSelectedContainer("cnt-cash-ssp");
+      else setSelectedContainer("cnt-cash-usd");
     }
-  }, [payment, effectiveCurrency, selectedTreasury]);
+  }, [effectiveCurrency, selectedTreasury]);
 
   const [orderType, setOrderType] = useState<OrderType>("dine_in");
   const { pendingCashierOrders, updateStatus, removeOrder } = useTableOrders();
@@ -602,15 +571,13 @@ function Index() {
     if (hasExplicitOrderCurrency) {
       setLockedOrderCurrency(snapshot.paymentCurrency);
       setLockedOrderRate(snapshot.paymentExchangeRate);
-      setCheckoutExchangeRate(snapshot.paymentExchangeRate);
+      if (snapshot.paymentExchangeRate > 1) {
+        setCheckoutSspRate(snapshot.paymentExchangeRate);
+      }
     } else {
       setLockedOrderCurrency(null);
       setLockedOrderRate(null);
-      setCheckoutExchangeRate(
-        currency === "USD"
-          ? 1
-          : Number(erpStore.getExchangeRate(currency) || exchangeRates[currency] || 1),
-      );
+      setCheckoutSspRate(shiftSspRate);
     }
 
     setCart(normalizedItems);
@@ -868,6 +835,45 @@ function Index() {
   const total = taxableAmount + tax;
   const itemCount = cart.reduce((a, c) => a + c.quantity, 0);
 
+  // Initialize multi-currency cash inputs when opening checkout
+  useEffect(() => {
+    if (!checkoutOpen) return;
+    const initMode: PosCashPaymentMode =
+      lockedOrderCurrency === "SSP"
+        ? "SSP"
+        : lockedOrderCurrency === "USD"
+          ? "USD"
+          : currency === "SSP"
+            ? "SSP"
+            : "USD";
+    setCashMode(initMode);
+    setCashChangeCurrency("SSP");
+    setCheckoutSspRate(
+      lockedOrderRate && lockedOrderRate > 1 ? Number(lockedOrderRate) : shiftSspRate,
+    );
+    const roundedTotalUsd = Number(total.toFixed(2));
+    if (initMode === "USD") {
+      setTenderedUsdInput(roundedTotalUsd > 0 ? roundedTotalUsd.toFixed(2) : "0");
+      setTenderedSspInput("");
+    } else {
+      setTenderedUsdInput("");
+      setTenderedSspInput(String(Math.round(roundedTotalUsd * shiftSspRate)));
+    }
+  }, [checkoutOpen]);
+
+  const cashSettlement = useMemo(
+    () =>
+      calculatePosCashSettlement({
+        totalUsd: Number(total.toFixed(2)),
+        sspRate: effectiveSspRate,
+        mode: cashMode,
+        tenderedUsd: parseFloat(tenderedUsdInput) || 0,
+        tenderedSsp: parseFloat(tenderedSspInput) || 0,
+        changeCurrency: cashChangeCurrency,
+      }),
+    [total, effectiveSspRate, cashMode, tenderedUsdInput, tenderedSspInput, cashChangeCurrency],
+  );
+
   const filteredItems = useMemo(() => {
     const items = itemsQuery.data ?? [];
     return items.filter((i) => {
@@ -1056,19 +1062,21 @@ function Index() {
         .filter(Boolean)
         .join(" | ");
 
+      if (!cashSettlement.isSufficient) {
+        throw new Error(
+          lang === "ar"
+            ? `المبلغ المدفوع غير كافٍ! المتبقي: $${cashSettlement.remainingUsd.toFixed(2)} USD / ${cashSettlement.remainingSsp.toLocaleString("en-US")} SSP`
+            : `Insufficient cash tendered! Remaining: $${cashSettlement.remainingUsd.toFixed(2)} USD`,
+        );
+      }
+
       let finalNotes = combinedNotes || "";
-      if (payment === "card" && authNumber)
-        finalNotes += (finalNotes ? " | " : "") + "AUTH#: " + authNumber;
-      if (payment === "wallet" && mobileNumber)
-        finalNotes += (finalNotes ? " | " : "") + "رقم الموبايل: " + mobileNumber;
+      const txCurrency: "USD" | "SSP" = cashSettlement.primaryCurrency;
+      const txRate = txCurrency === "USD" ? 1 : effectiveSspRate;
 
-      const txCurrency = effectiveCurrency || "USD";
-      const txRate = txCurrency === "USD" ? 1 : effectiveCheckoutRate;
-
-      if (txCurrency)
-        finalNotes += (finalNotes ? " | " : "") + "العملة: " + txCurrency;
-      if (txCurrency !== "USD")
-        finalNotes += (finalNotes ? " | " : "") + "المعامل: " + txRate;
+      finalNotes += (finalNotes ? " | " : "") + "العملة: " + txCurrency;
+      finalNotes += (finalNotes ? " | " : "") + "المعامل: " + effectiveSspRate;
+      finalNotes += (finalNotes ? " | " : "") + cashSettlement.summaryNoteAr;
 
       const finalSubtotal = Number(subTotal.toFixed(2));
       const finalDiscount = Number(discountAmount.toFixed(2));
@@ -1263,6 +1271,7 @@ function Index() {
         shift_number: currentShift.shift_number,
         created_at: nowIso,
         kitchen_started_at: shouldSendToOven ? nowIso : undefined,
+        cash_settlement: cashSettlement,
       };
 
       // 5. Persist to localStorage FIRST (before broadcasting!) so Oven/Reports read it immediately
@@ -1311,11 +1320,12 @@ function Index() {
           paymentAmount,
           paymentSubtotal,
           paymentTax,
-          instantOrderData.payment_method,
+          "cash",
           erpStore.getState().currentBranchId,
           txCurrency,
           selectedTreasury,
           selectedContainer,
+          cashSettlement,
         );
       } catch (erpErr) {
         console.error("Error posting sales to ERP system from POS:", erpErr);
@@ -1524,8 +1534,8 @@ function Index() {
       setCart([]);
       setSelectedTable("");
       setOrderNotes("");
-      setAuthNumber("");
-      setMobileNumber("");
+      setTenderedUsdInput("");
+      setTenderedSspInput("");
       setCheckoutOpen(false);
       queryClient.invalidateQueries({ queryKey: ["orders"] });
       queryClient.invalidateQueries({ queryKey: ["captain-self-orders"] });
@@ -1681,8 +1691,8 @@ function Index() {
       dir={lang === "ar" ? "rtl" : "ltr"}
     >
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-        {/* 1. Permanent Fixed Main Top Bar */}
-        <AppMainNavbar user={user} />
+        {/* 1. Permanent Fixed Main Top Bar (USD & SSP Only on Restaurant POS) */}
+        <AppMainNavbar user={user} allowedCurrencies={["USD", "SSP"]} />
 
         {/* 2. Contextual Breadcrumb Bar */}
         <AppBreadcrumbBar />
@@ -2178,162 +2188,30 @@ function Index() {
                   </div>
                 )}
 
-                {/* Payment Method */}
-                <div>
-                  <Label className="text-xs font-bold block mb-1">{t.payment_method}</Label>
-                  <div className="grid grid-cols-3 gap-2">
-                    <PayOption
-                      icon={<Banknote size={18} />}
-                      label={t.cash}
-                      active={payment === "cash"}
-                      onClick={() => setPayment("cash")}
-                    />
-                    <PayOption
-                      icon={<CreditCard size={18} />}
-                      label={t.card}
-                      active={payment === "card"}
-                      onClick={() => setPayment("card")}
-                    />
-                    <PayOption
-                      icon={<Smartphone size={18} />}
-                      label={t.wallet}
-                      active={payment === "wallet"}
-                      onClick={() => setPayment("wallet")}
-                    />
-                  </div>
-                </div>
-
-                {payment === "card" && (
-                  <div>
-                    <Label className="text-xs font-bold block mb-1">AUTH#</Label>
-                    <input
-                      type="text"
-                      value={authNumber}
-                      onChange={(e) => setAuthNumber(e.target.value)}
-                      placeholder="Enter AUTH Number"
-                      className="w-full h-8 rounded-xl border border-input bg-background px-2.5 text-xs focus:outline-none focus:border-primary"
-                    />
-                  </div>
-                )}
-
-                {payment === "wallet" && (
-                  <div>
-                    <Label className="text-xs font-bold block mb-1">رقم الموبايل</Label>
-                    <input
-                      type="text"
-                      value={mobileNumber}
-                      onChange={(e) => setMobileNumber(e.target.value)}
-                      placeholder="Enter Mobile Number"
-                      className="w-full h-8 rounded-xl border border-input bg-background px-2.5 text-xs focus:outline-none focus:border-primary"
-                    />
-                  </div>
-                )}
-
-                {/* Currency & Exchange Rate (المعامل) */}
-                <div className="p-2.5 rounded-xl bg-primary/5 border border-primary/20 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <Label className="text-xs font-bold flex items-center gap-1.5">
-                      <span>{lang === "ar" ? "عملة الدفع للطلب" : "Payment Currency"}</span>
-                    </Label>
-                    <div
-                      className="inline-flex items-center gap-1 rounded-xl bg-background p-0.5 border border-border"
-                      data-testid="restaurant-checkout-currency-switcher"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCheckoutCurrencyOverride("USD");
-                          setLockedOrderCurrency(null);
-                          setLockedOrderRate(null);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
-                          effectiveCurrency === "USD"
-                            ? "bg-primary text-primary-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        دولار (USD $)
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCheckoutCurrencyOverride("SSP");
-                          setLockedOrderCurrency(null);
-                          setLockedOrderRate(null);
-                          setCheckoutExchangeRate(shiftSspRate);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
-                          effectiveCurrency === "SSP"
-                            ? "bg-primary text-primary-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground"
-                        }`}
-                      >
-                        سوداني (SSP)
-                      </button>
-                    </div>
-                  </div>
-
-                  {effectiveCurrency !== "USD" && (
-                    <div className="space-y-1.5 pt-1.5 border-t border-primary/15">
-                      <div className="flex items-center justify-between gap-2">
-                        <Label className="text-[11px] font-bold flex items-center gap-1">
-                          {!canEditExchangeRate && <Lock size={11} className="text-amber-600" />}
-                          <span>
-                            {lang === "ar"
-                              ? `معامل الوردية ($1 = ${shiftSspRate} ${effectiveCurrency}):`
-                              : `Shift Rate ($1 = ${shiftSspRate} ${effectiveCurrency}):`}
-                          </span>
-                        </Label>
-                        <div className="flex items-center gap-1">
-                          <input
-                            data-testid="restaurant-checkout-exchange-rate-input"
-                            type="number"
-                            step="any"
-                            min="0.0001"
-                            value={effectiveCheckoutRate}
-                            readOnly={!canEditExchangeRate}
-                            disabled={!canEditExchangeRate}
-                            onChange={(e) => {
-                              if (!canEditExchangeRate) return;
-                              setCheckoutExchangeRate(parseFloat(e.target.value) || 0);
-                            }}
-                            className={`w-24 h-8 rounded-lg border border-input px-2 text-xs font-mono font-bold text-center focus:outline-none focus:border-primary ${
-                              !canEditExchangeRate
-                                ? "bg-muted text-muted-foreground cursor-not-allowed"
-                                : "bg-background"
-                            }`}
-                          />
-                          <span className="text-[11px] font-bold text-muted-foreground">
-                            {effectiveCurrency}
-                          </span>
-                        </div>
-                      </div>
-
-                      {!canEditExchangeRate ? (
-                        <div className="text-[10px] font-bold text-muted-foreground flex items-center gap-1">
-                          <Lock size={10} className="text-amber-600 shrink-0" />
-                          <span>
-                            تم تثبيت المعامل من بداية الوردية — تعديل المعامل من صلاحيات المدير فقط
-                          </span>
-                        </div>
-                      ) : (
-                        <div className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
-                          صلاحية المدير: يمكنك تعديل المعامل لهذا الطلب فقط
-                        </div>
-                      )}
-
-                      {isCheckoutRateWarning && (
-                        <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 text-[11px] font-bold flex items-start gap-1.5">
-                          <AlertCircle size={13} className="shrink-0 mt-0.5" />
-                          <span>
-                            تنبيه: المعامل الجديد ({effectiveCheckoutRate}) يتخطى 10% من معامل
-                            الوردية ({mainCurrencyRate})
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
+                {/* Cash-Only Multi-Currency Payment Panel (USD / SSP / Split + Cross-Currency Change) */}
+                <PosMultiCurrencyCashPanel
+                  lang={lang}
+                  accent="emerald"
+                  totalUsd={Number(total.toFixed(2))}
+                  sspRate={effectiveSspRate}
+                  shiftBaseRate={shiftSspRate}
+                  canEditExchangeRate={canEditExchangeRate}
+                  onChangeRate={(nextRate) => setCheckoutSspRate(nextRate)}
+                  mode={cashMode}
+                  onModeChange={(nextMode) => {
+                    setCashMode(nextMode);
+                    setLockedOrderCurrency(null);
+                    setLockedOrderRate(null);
+                  }}
+                  tenderedUsdInput={tenderedUsdInput}
+                  onTenderedUsdChange={setTenderedUsdInput}
+                  tenderedSspInput={tenderedSspInput}
+                  onTenderedSspChange={setTenderedSspInput}
+                  changeCurrency={cashChangeCurrency}
+                  onChangeCurrencyChange={setCashChangeCurrency}
+                  settlement={cashSettlement}
+                  testIdPrefix="restaurant"
+                />
 
               </div>
 
@@ -2524,8 +2402,7 @@ function Index() {
                     disabled={
                       placeOrder.isPending ||
                       (orderType === "dine_in" && !selectedTable) ||
-                      (payment === "card" && !authNumber) ||
-                      (payment === "wallet" && !mobileNumber)
+                      !cashSettlement.isSufficient
                     }
                     onClick={() => placeOrder.mutate()}
                     className="w-full py-3 rounded-xl text-primary-foreground font-bold text-sm disabled:opacity-60 flex items-center justify-center gap-2 shadow-lg cursor-pointer"
@@ -3035,7 +2912,9 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
       currency,
       exchangeRate: invoiceRate,
       thankYouMessage: receiptSettings.thankYouMessage,
-      footerNotes: receiptSettings.footerNotesText,
+      footerNotes: invoice.cash_settlement
+        ? `${lang === "ar" ? invoice.cash_settlement.summaryNoteAr : invoice.cash_settlement.summaryNoteEn}${receiptSettings.footerNotesText ? `\n${receiptSettings.footerNotesText}` : ""}`
+        : receiptSettings.footerNotesText,
     };
 
     if (isConnected) {
@@ -3055,15 +2934,22 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
   return (
     <div className="p-8" id="invoice" dir={lang === "ar" ? "rtl" : "ltr"}>
       <div className="text-center mb-6">
-        {receiptSettings.showLogo && (
-          <div
-            className="w-14 h-14 rounded-2xl mx-auto flex items-center justify-center text-white mb-3 font-bold"
-            style={{ backgroundColor: receiptSettings.accentColor || "#10b981" }}
-          >
-            <UtensilsCrossed size={24} />
-          </div>
-        )}
-        <h3 className="text-2xl font-black">{receiptSettings.storeName || t.title}</h3>
+        {receiptSettings.showLogo &&
+          (receiptSettings.logoUrl ? (
+            <img
+              src={receiptSettings.logoUrl}
+              alt="Dream Park Juba"
+              className="max-h-14 mx-auto mb-3 object-contain"
+            />
+          ) : (
+            <div
+              className="flex justify-center mb-3"
+              dangerouslySetInnerHTML={{
+                __html: buildDreamParkJubaLogoSvg({ height: 50 }),
+              }}
+            />
+          ))}
+        <h3 className="text-2xl font-black">{receiptSettings.storeName || "Dream Park Juba"}</h3>
         <p className="text-xs text-muted-foreground mt-1">
           {receiptSettings.storeSubtitle || t.invoice_title}
         </p>
@@ -3192,6 +3078,34 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
             {formatInvoiceAmount(displayTotal)}
           </span>
         </div>
+        {invoice.cash_settlement && (
+          <div className="mt-2 pt-2 border-t border-dashed border-border space-y-1 text-xs font-sans">
+            {invoice.cash_settlement.receivedUsd > 0 && (
+              <Row
+                label={lang === "ar" ? "المدفوع (دولار)" : "Paid (USD)"}
+                value={`$${invoice.cash_settlement.receivedUsd.toFixed(2)} USD`}
+              />
+            )}
+            {invoice.cash_settlement.receivedSsp > 0 && (
+              <Row
+                label={lang === "ar" ? "المدفوع (سوداني)" : "Paid (SSP)"}
+                value={`${invoice.cash_settlement.receivedSsp.toLocaleString("en-US")} SSP`}
+              />
+            )}
+            {invoice.cash_settlement.changeSsp > 0 && (
+              <Row
+                label={lang === "ar" ? "الباقي للعميل (سوداني)" : "Change (SSP)"}
+                value={`${invoice.cash_settlement.changeSsp.toLocaleString("en-US")} SSP`}
+              />
+            )}
+            {invoice.cash_settlement.changeUsd > 0 && (
+              <Row
+                label={lang === "ar" ? "الباقي للعميل (دولار)" : "Change (USD)"}
+                value={`$${invoice.cash_settlement.changeUsd.toFixed(2)} USD`}
+              />
+            )}
+          </div>
+        )}
       </div>
 
       <div className="text-center text-xs text-muted-foreground mt-6 px-4 space-y-1">

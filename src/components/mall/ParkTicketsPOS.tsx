@@ -3,6 +3,13 @@ import React, { useState, useMemo, useEffect } from "react";
 import { toast } from "sonner";
 import { PhoneWithCountryCodeInput } from "@/components/ui/phone-country-input";
 import { printAccountingDocument } from "@/shared/utils/printAccountingDocument";
+import { buildDreamParkJubaLogoSvg } from "@/shared/utils/dreamParkLogo";
+import { PosMultiCurrencyCashPanel } from "@/components/pos/PosMultiCurrencyCashPanel";
+import {
+  calculatePosCashSettlement,
+  type PosCashCurrency,
+  type PosCashPaymentMode,
+} from "@/shared/utils/posCashSettlement";
 import {
   Ticket,
   ShoppingCart,
@@ -163,17 +170,23 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
   const [cartItems, setCartItems] = useState<ParkTicketCartItem[]>([]);
   const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
 
-  const [currency, setCurrencyState] = useState<"USD" | "SSP" | "EGP">(
-    (globalPosCurrency as "USD" | "SSP" | "EGP") || "USD",
+  const [currency, setCurrencyState] = useState<"USD" | "SSP">(
+    globalPosCurrency === "SSP" ? "SSP" : "USD",
   );
 
+  // Coerce EGP away on Garden Ticket POS (only USD & SSP allowed)
   useEffect(() => {
-    if (globalPosCurrency && globalPosCurrency !== currency) {
-      setCurrencyState(globalPosCurrency as "USD" | "SSP" | "EGP");
+    if (globalPosCurrency === "EGP") {
+      setGlobalPosCurrency("USD");
+      setCurrencyState("USD");
+      return;
+    }
+    if ((globalPosCurrency === "USD" || globalPosCurrency === "SSP") && globalPosCurrency !== currency) {
+      setCurrencyState(globalPosCurrency);
     }
   }, [globalPosCurrency]);
 
-  const setCurrency = (nextCurr: "USD" | "SSP" | "EGP") => {
+  const setCurrency = (nextCurr: "USD" | "SSP") => {
     setCurrencyState(nextCurr);
     setGlobalPosCurrency(nextCurr);
   };
@@ -182,22 +195,18 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
     return erpStore.getActiveParkShiftSspRate(activeShift);
   }, [activeShift, state.parkActiveShift, state.parkShifts, exchangeRates]);
 
-  const baseSspRate = useMemo(() => {
-    if (currency === "USD") return 1;
-    if (currency === "SSP") return shiftSspRate;
-    return Number(erpStore.getExchangeRate(currency) || exchangeRates[currency] || 1);
-  }, [currency, shiftSspRate, exchangeRates]);
-
-  const [customSspRate, setCustomSspRate] = useState<number>(baseSspRate);
+  const [customSspRate, setCustomSspRate] = useState<number>(shiftSspRate);
 
   useEffect(() => {
-    setCustomSspRate(baseSspRate);
-  }, [baseSspRate, currency]);
+    setCustomSspRate(shiftSspRate);
+  }, [shiftSspRate]);
 
-  const [paymentMethod, setPaymentMethod] = useState<"cash" | "visa" | "bank_transfer" | "credit">(
-    "cash",
-  );
-  const [referenceNumber, setReferenceNumber] = useState<string>("");
+  // Garden POS is Cash Only (USD / SSP / Split USD+SSP)
+  const paymentMethod = "cash" as const;
+  const [cashMode, setCashMode] = useState<PosCashPaymentMode>("USD");
+  const [tenderedUsdInput, setTenderedUsdInput] = useState<string>("");
+  const [tenderedSspInput, setTenderedSspInput] = useState<string>("");
+  const [changeCurrency, setChangeCurrency] = useState<PosCashCurrency>("SSP");
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
   const [txDate, setTxDate] = useState<string>(new Date().toISOString().split("T")[0]);
   const [txTime, setTxTime] = useState<string>(new Date().toTimeString().slice(0, 5));
@@ -226,25 +235,47 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
     return cartItems.reduce((sum, item) => sum + item.price_usd * item.quantity, 0);
   }, [cartItems]);
 
-  const effectiveRate =
-    currency === "USD"
-      ? 1
-      : canEditExchangeRate && Number(customSspRate) > 0
-        ? Number(customSspRate)
-        : baseSspRate;
+  const effectiveSspRate =
+    canEditExchangeRate && Number(customSspRate) > 0 ? Number(customSspRate) : shiftSspRate;
+
+  const effectiveRate = currency === "USD" ? 1 : effectiveSspRate;
+
   const totalPayableInCurrency = useMemo(() => {
     if (currency !== "USD") {
-      return Math.round(subtotalUsd * effectiveRate);
+      return Math.round(subtotalUsd * effectiveSspRate);
     }
     return subtotalUsd;
-  }, [subtotalUsd, currency, effectiveRate]);
+  }, [subtotalUsd, currency, effectiveSspRate]);
 
-  // Rate warning check (±10%)
-  const isRateWarning = useMemo(() => {
-    if (currency === "USD" || baseSspRate <= 0) return false;
-    const diffRatio = Math.abs(effectiveRate - baseSspRate) / baseSspRate;
-    return diffRatio > 0.1; // >10% deviation
-  }, [currency, effectiveRate, baseSspRate]);
+  // Initialize multi-currency cash panel when opening Checkout Modal
+  useEffect(() => {
+    if (!isCheckoutModalOpen) return;
+    const initMode: PosCashPaymentMode = currency === "SSP" ? "SSP" : "USD";
+    setCashMode(initMode);
+    setChangeCurrency("SSP");
+    setCustomSspRate(shiftSspRate);
+    const roundedTotalUsd = Number(subtotalUsd.toFixed(2));
+    if (initMode === "USD") {
+      setTenderedUsdInput(roundedTotalUsd > 0 ? roundedTotalUsd.toFixed(2) : "0");
+      setTenderedSspInput("");
+    } else {
+      setTenderedUsdInput("");
+      setTenderedSspInput(String(Math.round(roundedTotalUsd * shiftSspRate)));
+    }
+  }, [isCheckoutModalOpen]);
+
+  const cashSettlement = useMemo(
+    () =>
+      calculatePosCashSettlement({
+        totalUsd: Number(subtotalUsd.toFixed(2)),
+        sspRate: effectiveSspRate,
+        mode: cashMode,
+        tenderedUsd: parseFloat(tenderedUsdInput) || 0,
+        tenderedSsp: parseFloat(tenderedSspInput) || 0,
+        changeCurrency,
+      }),
+    [subtotalUsd, effectiveSspRate, cashMode, tenderedUsdInput, tenderedSspInput, changeCurrency],
+  );
 
   // Filtered ticket items
   const filteredTickets = useMemo(() => {
@@ -426,32 +457,24 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
       return;
     }
 
-    if (paymentMethod === "visa" && !referenceNumber.trim()) {
-      toast.error("يرجى إدخال رقم تأكيد عملية الفيزا (مطلوب وإجباري)!");
-      return;
-    }
-
-    if (paymentMethod === "bank_transfer" && !referenceNumber.trim()) {
-      toast.error("يرجى إدخال رقم التحويل البنكي (مطلوب وإجباري)!");
-      return;
-    }
-
-    if (paymentMethod === "credit" && !selectedCustomerId) {
-      toast.error("يرجى اختيار العميل عند الدفع الآجل!");
+    if (!cashSettlement.isSufficient) {
+      toast.error(
+        `المبلغ المدفوع غير كافٍ! المتبقي: $${cashSettlement.remainingUsd.toFixed(2)} USD / ${cashSettlement.remainingSsp.toLocaleString("en-US")} SSP`,
+      );
       return;
     }
 
     try {
       const res = erpStore.processParkTicketSale({
         items: cartItems,
-        currency,
-        exchange_rate: canEditExchangeRate ? effectiveRate : baseSspRate,
-        payment_method: paymentMethod,
-        reference_number: referenceNumber,
+        currency: cashSettlement.primaryCurrency,
+        exchange_rate: effectiveSspRate,
+        payment_method: "cash",
         customer_id: selectedCustomerId,
         transaction_date: txDate,
         transaction_time: txTime,
         notes: overallNotes,
+        cash_settlement: cashSettlement,
       });
 
       setCompletedSaleResult(res);
@@ -461,7 +484,6 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
 
       // Reset cart immediately as requested
       setCartItems([]);
-      setReferenceNumber("");
       setOverallNotes("");
     } catch (err: any) {
       toast.error(err.message || "حدث خطأ أثناء تنفيذ عملية التذاكر");
@@ -647,17 +669,6 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
               }`}
             >
               جنيه (SSP)
-            </button>
-            <button
-              type="button"
-              onClick={() => setCurrency("EGP")}
-              className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                currency === "EGP"
-                  ? "bg-primary text-primary-foreground shadow"
-                  : "text-slate-300 hover:text-white"
-              }`}
-            >
-              جنيه مصري (EGP)
             </button>
           </div>
 
@@ -1115,220 +1126,31 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
           </DialogHeader>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 py-2">
-            {/* Right Column: Currency & Exchange Rate + Payment Method + Conditional Inputs */}
+            {/* Right Column: Cash-Only Multi-Currency Payment Panel (USD / SSP / Split + Cross-Currency Change) */}
             <div className="space-y-3">
-              {/* CURRENCY & EXCHANGE RATE (المعامل) */}
-              <div className="p-3 rounded-2xl bg-teal-500/5 border border-teal-500/20 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-black text-foreground flex items-center gap-1.5">
-                    <DollarSign size={14} className="text-teal-600" />
-                    عملة الدفع للطلب:
-                  </span>
-                  <div
-                    className="inline-flex items-center gap-1 rounded-xl bg-background p-0.5 border border-border"
-                    data-testid="park-checkout-currency-switcher"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => setCurrency("USD")}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
-                        currency === "USD"
-                          ? "bg-teal-600 text-white shadow-xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      دولار (USD $)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCurrency("SSP")}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-black transition cursor-pointer ${
-                        currency === "SSP"
-                          ? "bg-teal-600 text-white shadow-xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      سوداني (SSP)
-                    </button>
-                  </div>
-                </div>
-
-                {currency !== "USD" && (
-                  <div className="space-y-1.5 pt-1.5 border-t border-teal-500/10">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-bold text-foreground flex items-center gap-1">
-                        {!canEditExchangeRate && <Lock size={11} className="text-amber-600" />}
-                        <span>
-                          معامل الوردية ($1 = {baseSspRate} {currency}):
-                        </span>
-                      </span>
-                      <div className="flex items-center gap-1 w-[130px]">
-                        <Input
-                          data-testid="park-checkout-exchange-rate-input"
-                          type="number"
-                          step="any"
-                          min="0.0001"
-                          value={effectiveRate}
-                          readOnly={!canEditExchangeRate}
-                          disabled={!canEditExchangeRate}
-                          onChange={(e) => {
-                            if (!canEditExchangeRate) return;
-                            setCustomSspRate(parseFloat(e.target.value) || 0);
-                          }}
-                          className={`h-8 rounded-xl font-bold text-xs text-center ${
-                            !canEditExchangeRate
-                              ? "bg-muted text-muted-foreground cursor-not-allowed"
-                              : ""
-                          }`}
-                        />
-                        <span className="text-[11px] font-bold text-muted-foreground">
-                          {currency}
-                        </span>
-                      </div>
-                    </div>
-
-                    {!canEditExchangeRate ? (
-                      <div className="text-[10px] font-bold text-muted-foreground flex items-center gap-1">
-                        <Lock size={10} className="text-amber-600 shrink-0" />
-                        <span>
-                          تم تثبيت المعامل من بداية الوردية — تعديل المعامل من صلاحيات المدير فقط
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="text-[10px] font-bold text-teal-700 dark:text-teal-400">
-                        صلاحية المدير: يمكنك تعديل المعامل لهذا الطلب فقط
-                      </div>
-                    )}
-
-                    {isRateWarning && (
-                      <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 text-[11px] font-bold flex items-start gap-1.5">
-                        <AlertCircle size={13} className="shrink-0 mt-0.5" />
-                        <span>
-                          تنبيه: المعامل الجديد ({effectiveRate}) يتخطى 10% من معامل الوردية (
-                          {baseSspRate})
-                        </span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* PAYMENT METHOD SELECTOR */}
-              <div className="space-y-1.5">
-                <label className="text-xs font-black text-foreground block">طريقة الدفع:</label>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod("cash")}
-                    className={`p-2.5 rounded-xl border text-center font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                      paymentMethod === "cash"
-                        ? "border-teal-600 bg-teal-600/10 text-teal-700 dark:text-teal-300 ring-2 ring-teal-600/30 font-black"
-                        : "border-border bg-card text-muted-foreground hover:border-muted-foreground"
-                    }`}
-                  >
-                    <DollarSign size={15} />
-                    <span>نقدي</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod("visa")}
-                    className={`p-2.5 rounded-xl border text-center font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                      paymentMethod === "visa"
-                        ? "border-teal-600 bg-teal-600/10 text-teal-700 dark:text-teal-300 ring-2 ring-teal-600/30 font-black"
-                        : "border-border bg-card text-muted-foreground hover:border-muted-foreground"
-                    }`}
-                  >
-                    <CreditCard size={15} />
-                    <span>فيزا / بطاقة</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod("bank_transfer")}
-                    className={`p-2.5 rounded-xl border text-center font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                      paymentMethod === "bank_transfer"
-                        ? "border-teal-600 bg-teal-600/10 text-teal-700 dark:text-teal-300 ring-2 ring-teal-600/30 font-black"
-                        : "border-border bg-card text-muted-foreground hover:border-muted-foreground"
-                    }`}
-                  >
-                    <Building2 size={15} />
-                    <span>تحويل بنكي</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod("credit")}
-                    className={`p-2.5 rounded-xl border text-center font-bold text-xs transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                      paymentMethod === "credit"
-                        ? "border-teal-600 bg-teal-600/10 text-teal-700 dark:text-teal-300 ring-2 ring-teal-600/30 font-black"
-                        : "border-border bg-card text-muted-foreground hover:border-muted-foreground"
-                    }`}
-                  >
-                    <Briefcase size={15} />
-                    <span>آجل (حساب)</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* CONDITIONAL PAYMENT INPUTS */}
-              {paymentMethod === "visa" && (
-                <div className="space-y-1 bg-amber-500/5 p-2.5 rounded-xl border border-amber-500/20">
-                  <label className="text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1">
-                    <span>رقم تأكيد عملية الفيزا *</span>
-                  </label>
-                  <Input
-                    placeholder="أدخل رقم التأكيد / الإيصال الخاص بالبطاقة..."
-                    value={referenceNumber}
-                    onChange={(e) => setReferenceNumber(e.target.value)}
-                    className="h-8 rounded-xl font-mono text-xs"
-                  />
-                </div>
-              )}
-
-              {paymentMethod === "bank_transfer" && (
-                <div className="space-y-1 bg-blue-500/5 p-2.5 rounded-xl border border-blue-500/20">
-                  <label className="text-xs font-bold text-blue-800 dark:text-blue-300 flex items-center gap-1">
-                    <span>رقم التحويل البنكي / العملية *</span>
-                  </label>
-                  <Input
-                    placeholder="أدخل مرجع عملية التحويل البنكي..."
-                    value={referenceNumber}
-                    onChange={(e) => setReferenceNumber(e.target.value)}
-                    className="h-8 rounded-xl font-mono text-xs"
-                  />
-                </div>
-              )}
-
-              {paymentMethod === "credit" && (
-                <div className="space-y-1.5 bg-purple-500/5 p-2.5 rounded-xl border border-purple-500/20">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-purple-800 dark:text-purple-300">
-                      اختيار العميل للبيع الآجل *
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setIsQuickAddCustomerOpen(true)}
-                      className="text-[11px] text-purple-600 hover:underline font-bold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus size={12} />
-                      عميل جديد
-                    </button>
-                  </div>
-                  <Select value={selectedCustomerId} onValueChange={setSelectedCustomerId}>
-                    <SelectTrigger className="h-8 rounded-xl text-xs font-bold">
-                      <SelectValue placeholder="اختر العميل من القائمة..." />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {customers.map((c) => (
-                        <SelectItem key={c.id} value={c.id}>
-                          {c.name_ar} {c.company ? `(${c.company})` : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
+              <PosMultiCurrencyCashPanel
+                lang="ar"
+                accent="teal"
+                totalUsd={Number(subtotalUsd.toFixed(2))}
+                sspRate={effectiveSspRate}
+                shiftBaseRate={shiftSspRate}
+                canEditExchangeRate={canEditExchangeRate}
+                onChangeRate={(nextRate) => setCustomSspRate(nextRate)}
+                mode={cashMode}
+                onModeChange={(nextMode) => {
+                  setCashMode(nextMode);
+                  if (nextMode === "USD") setCurrency("USD");
+                  else if (nextMode === "SSP") setCurrency("SSP");
+                }}
+                tenderedUsdInput={tenderedUsdInput}
+                onTenderedUsdChange={setTenderedUsdInput}
+                tenderedSspInput={tenderedSspInput}
+                onTenderedSspChange={setTenderedSspInput}
+                changeCurrency={changeCurrency}
+                onChangeCurrencyChange={setChangeCurrency}
+                settlement={cashSettlement}
+                testIdPrefix="park"
+              />
             </div>
 
             {/* Left Column: Date/Time + Notes + Total Payable + Confirm Buttons */}
@@ -1375,13 +1197,19 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
 
               <div className="space-y-3">
                 {/* TOTAL PAYABLE BOX */}
-                <div className="p-3.5 rounded-2xl bg-teal-600/10 text-teal-900 dark:text-teal-100 border border-teal-600/20 flex items-center justify-between">
-                  <span className="text-xs font-black">إجمالي المستحق للدفع:</span>
-                  <span className="text-xl font-black text-teal-600 dark:text-teal-400">
-                    {currency === "USD"
-                      ? `$${totalPayableInCurrency.toFixed(2)} USD`
-                      : `${totalPayableInCurrency.toLocaleString()} ${currency}`}
-                  </span>
+                <div className="p-3.5 rounded-2xl bg-teal-600/10 text-teal-900 dark:text-teal-100 border border-teal-600/20 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black">إجمالي المستحق للدفع:</span>
+                    <span className="text-xl font-black text-teal-600 dark:text-teal-400 font-mono" dir="ltr">
+                      ${cashSettlement.totalUsd.toFixed(2)} USD
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-xs font-bold text-muted-foreground">
+                    <span>المعادل بالسوداني (بمعامل الجلسة):</span>
+                    <span className="font-mono font-black text-foreground" dir="ltr">
+                      {cashSettlement.totalSsp.toLocaleString("en-US")} SSP
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2 pt-1">
@@ -1395,8 +1223,9 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
                   </Button>
 
                   <Button
+                    disabled={!cashSettlement.isSufficient}
                     onClick={handleProcessSale}
-                    className="flex-1 bg-teal-600 hover:bg-teal-700 text-white font-black text-xs rounded-xl gap-2 cursor-pointer h-10 px-5"
+                    className="flex-1 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-black text-xs rounded-xl gap-2 cursor-pointer h-10 px-5"
                   >
                     <Printer size={16} />
                     إتمام الطلب وإصدار التذاكر
@@ -1639,7 +1468,9 @@ export function ParkReceiptModal({
       currency: tx.currency,
       exchangeRate: tx.exchange_rate,
       thankYouMessage: receiptSettings.thankYouMessage,
-      footerNotes: receiptSettings.footerNotesText,
+      footerNotes: tx.cash_settlement
+        ? `${tx.cash_settlement.summaryNoteAr}${receiptSettings.footerNotesText ? `\n${receiptSettings.footerNotesText}` : ""}`
+        : receiptSettings.footerNotesText,
       wifiInfo: receiptSettings.wifiPasswordText,
     };
 
@@ -1673,18 +1504,26 @@ export function ParkReceiptModal({
         >
           {/* STORE HEADER */}
           <div className="text-center space-y-1 pb-3 border-b border-dashed border-border">
-            {receiptSettings.showLogo && receiptSettings.logoUrl && (
-              <img
-                src={receiptSettings.logoUrl}
-                alt="Store Logo"
-                className="max-h-14 mx-auto mb-2 object-contain"
-              />
-            )}
+            {receiptSettings.showLogo &&
+              (receiptSettings.logoUrl ? (
+                <img
+                  src={receiptSettings.logoUrl}
+                  alt="Dream Park Juba"
+                  className="max-h-14 mx-auto mb-2 object-contain"
+                />
+              ) : (
+                <div
+                  className="flex justify-center mb-2"
+                  dangerouslySetInnerHTML={{
+                    __html: buildDreamParkJubaLogoSvg({ height: 50 }),
+                  }}
+                />
+              ))}
             <h3
               style={{ color: receiptSettings.accentColor || "#10b981" }}
               className="font-black text-base"
             >
-              {receiptSettings.storeName}
+              {receiptSettings.storeName || "Dream Park Juba"}
             </h3>
             {receiptSettings.storeSubtitle && (
               <p className="text-[11px] font-bold text-muted-foreground">
@@ -1819,9 +1658,45 @@ export function ParkReceiptModal({
                   : `${tx.total_paid_in_currency.toLocaleString()} SSP`}
               </span>
             </div>
-            {tx.currency === "SSP" && (
+            {tx.cash_settlement && (
+              <div className="pt-1.5 border-t border-dashed border-border space-y-1 text-[11px]">
+                {tx.cash_settlement.receivedUsd > 0 && (
+                  <div className="flex justify-between font-bold">
+                    <span>المدفوع (دولار):</span>
+                    <span className="font-mono" dir="ltr">
+                      ${tx.cash_settlement.receivedUsd.toFixed(2)} USD
+                    </span>
+                  </div>
+                )}
+                {tx.cash_settlement.receivedSsp > 0 && (
+                  <div className="flex justify-between font-bold">
+                    <span>المدفوع (سوداني):</span>
+                    <span className="font-mono" dir="ltr">
+                      {tx.cash_settlement.receivedSsp.toLocaleString("en-US")} SSP
+                    </span>
+                  </div>
+                )}
+                {tx.cash_settlement.changeSsp > 0 && (
+                  <div className="flex justify-between font-black text-amber-700 dark:text-amber-400">
+                    <span>الباقي للعميل (سوداني):</span>
+                    <span className="font-mono" dir="ltr">
+                      {tx.cash_settlement.changeSsp.toLocaleString("en-US")} SSP
+                    </span>
+                  </div>
+                )}
+                {tx.cash_settlement.changeUsd > 0 && (
+                  <div className="flex justify-between font-black text-emerald-700 dark:text-emerald-400">
+                    <span>الباقي للعميل (دولار):</span>
+                    <span className="font-mono" dir="ltr">
+                      ${tx.cash_settlement.changeUsd.toFixed(2)} USD
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+            {(tx.currency === "SSP" || tx.cash_settlement) && (
               <p className="text-[10px] text-muted-foreground text-left font-mono">
-                سعر الصرف المعتمد: $1 = {tx.exchange_rate} SSP
+                سعر الصرف المعتمد: $1 = {(tx.cash_settlement?.sspRate || tx.exchange_rate).toLocaleString("en-US")} SSP
               </p>
             )}
           </div>

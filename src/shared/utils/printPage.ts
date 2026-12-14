@@ -42,14 +42,14 @@ export function printCurrentPage(customTitle?: string) {
   <title>${docTitle}</title>
   ${headStyles}
   <style>
-    @page { size: A4; margin: 12mm; }
+    @page { size: A4; margin: 10mm; }
     html, body {
-      background: #ffffff !important;
+      background: #ffffff;
       color: #0f172a !important;
       font-family: ${isEn ? "'Inter', 'Segoe UI', Arial, sans-serif" : "'Cairo', 'Tajawal', 'Segoe UI', Tahoma, sans-serif"} !important;
       direction: ${dir};
-      margin: 0 !important;
-      padding: 16px !important;
+      margin: 0;
+      padding: 0;
       height: auto !important;
       overflow: visible !important;
     }
@@ -58,19 +58,19 @@ export function printCurrentPage(customTitle?: string) {
       justify-content: space-between;
       align-items: center;
       border-bottom: 2px solid #0f172a;
-      padding-bottom: 10px;
-      margin-bottom: 16px;
+      padding-bottom: 8px;
+      margin-bottom: 12px;
     }
     .erp-auto-print-header h1 {
       margin: 0;
-      font-size: 18px;
+      font-size: 17px;
       font-weight: 800;
       color: #0f172a;
     }
     .no-print, .print\\:hidden { display: none !important; }
-    table { width: 100% !important; border-collapse: collapse !important; }
-    th, td { border: 1px solid #cbd5e1 !important; padding: 6px 8px !important; color: #0f172a !important; }
-    th { background: #f1f5f9 !important; font-weight: 800 !important; }
+    .erp-printed-body table { width: 100% !important; border-collapse: collapse !important; }
+    .erp-printed-body th, .erp-printed-body td { border: 1px solid #cbd5e1 !important; padding: 6px 8px !important; color: #0f172a !important; }
+    .erp-printed-body th { background: #f1f5f9 !important; font-weight: 800 !important; }
   </style>
 </head>
 <body>

@@ -108,7 +108,7 @@ export function RestaurantShiftLauncherModal({
         `وردية مطعم #${shiftIndex} - ${new Date().toLocaleDateString("ar-EG")}`,
       );
       setOpeningBalance("0");
-      setShiftExchangeRate("");
+      setShiftExchangeRate(referenceSspRate > 0 ? String(referenceSspRate) : "");
       setShiftNotes("");
 
       if (isCashier) {

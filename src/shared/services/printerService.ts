@@ -6,6 +6,7 @@ import {
   applyDefaultLetterheadToHtml,
   waitForDocumentImages,
 } from "@/shared/utils/printLetterhead";
+import { buildDreamParkJubaLogoSvg } from "@/shared/utils/dreamParkLogo";
 import { translator } from "./translationService";
 
 export interface PrintableReceiptData {
@@ -181,8 +182,8 @@ class ThermalPrinterService {
     };
 
     const storeName = resolveEnglishText(
-      data.storeName || settings.storeName,
-      "Restocash & Jupa Mall",
+      data.storeName || settings.storeName || "Dream Park Juba",
+      "Dream Park Juba",
     );
     const storeSubtitle = resolveEnglishText(
       data.storeSubtitle || settings.storeSubtitle,
@@ -193,6 +194,11 @@ class ThermalPrinterService {
       ? data.commercialRegister || settings.commercialRegister
       : "";
     const logoUrl = settings.showLogo ? data.logoUrl || settings.logoUrl : "";
+    const logoMarkup = settings.showLogo
+      ? logoUrl
+        ? `<img src="${logoUrl}" alt="Dream Park Juba" style="max-height: 40px; object-fit: contain;" />`
+        : buildDreamParkJubaLogoSvg({ height: 42 })
+      : "";
     const accentColor = settings.accentColor || "#0f766e";
     const thankYouMessage = settings.showThankYouMsg
       ? resolveEnglishText(
@@ -367,7 +373,7 @@ class ThermalPrinterService {
       <div>
         <div class="header">
           <div style="display:flex;align-items:center;gap:8px;">
-            ${logoUrl ? `<img src="${logoUrl}" alt="Logo" style="max-height: 36px; object-fit: contain;" />` : ""}
+            ${logoMarkup}
             <div>
               <h2 class="store-title">${isEn ? translator.t(storeName, "en") : storeName}</h2>
               ${storeSubtitle ? `<div class="store-sub">${isEn ? translator.t(storeSubtitle, "en") : storeSubtitle}</div>` : ""}

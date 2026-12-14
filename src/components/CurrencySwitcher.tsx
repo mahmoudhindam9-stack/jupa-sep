@@ -8,6 +8,7 @@ interface CurrencySwitcherProps {
   pageKey?: string;
   className?: string;
   compact?: boolean;
+  allowedCurrencies?: Currency[];
 }
 
 const currencies: { code: Currency; labelAr: string; symbol: string; flag: string }[] = [
@@ -20,7 +21,13 @@ export function CurrencySwitcher({
   pageKey,
   className = "",
   compact = false,
+  allowedCurrencies,
 }: CurrencySwitcherProps) {
+  const visibleCurrencies = allowedCurrencies
+    ? currencies.filter((c) => allowedCurrencies.includes(c.code))
+    : currencies;
+  const showEgp = !allowedCurrencies || allowedCurrencies.includes("EGP");
+  const showSsp = !allowedCurrencies || allowedCurrencies.includes("SSP");
   const {
     currency,
     changeCurrency,
@@ -33,7 +40,9 @@ export function CurrencySwitcher({
   } = useSettings(pageKey);
 
   const [isEditingRate, setIsEditingRate] = useState(false);
-  const [rateTargetCurrency, setRateTargetCurrency] = useState<"EGP" | "SSP">("EGP");
+  const [rateTargetCurrency, setRateTargetCurrency] = useState<"EGP" | "SSP">(
+    showEgp ? "EGP" : "SSP",
+  );
   const [rateDraft, setRateDraft] = useState<string>("");
   const [isRefreshingLive, setIsRefreshingLive] = useState(false);
   const lastWarnedKeyRef = useRef<string>("");
@@ -43,20 +52,22 @@ export function CurrencySwitcher({
   const canEditExchangeRate = canCurrentUserEditExchangeRate();
 
   const openRateEditorFor = (targetCurr: "EGP" | "SSP") => {
+    const resolvedTarget: "EGP" | "SSP" = !showEgp ? "SSP" : targetCurr;
     if (!canEditExchangeRate) {
       toast.info("تعديل معامل الصرف من صلاحيات المدير فقط");
       return;
     }
-    setRateTargetCurrency(targetCurr);
-    setRateDraft(String(exchangeRates[targetCurr] ?? ""));
+    setRateTargetCurrency(resolvedTarget);
+    setRateDraft(String(exchangeRates[resolvedTarget] ?? ""));
     setIsEditingRate(true);
   };
 
   const handleCurrencyButtonClick = (clickedCurrency: Currency) => {
     changeCurrency(clickedCurrency);
     if (!canEditExchangeRate) return;
-    const targetRateCurr: "EGP" | "SSP" =
-      clickedCurrency === "SSP"
+    const targetRateCurr: "EGP" | "SSP" = !showEgp
+      ? "SSP"
+      : clickedCurrency === "SSP"
         ? "SSP"
         : clickedCurrency === "EGP"
           ? "EGP"
@@ -166,28 +177,32 @@ export function CurrencySwitcher({
         {/* Target currency tabs inside editor */}
         <div className="flex items-center justify-between gap-1.5 pb-1.5 border-b border-border">
           <div className="inline-flex items-center gap-1 bg-muted/70 p-0.5 rounded-lg">
-            <button
-              type="button"
-              onClick={() => openRateEditorFor("EGP")}
-              className={`px-2 py-0.5 rounded-md text-[11px] font-black cursor-pointer transition ${
-                rateTargetCurrency === "EGP"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              🇪🇬 الدولار / ج.م
-            </button>
-            <button
-              type="button"
-              onClick={() => openRateEditorFor("SSP")}
-              className={`px-2 py-0.5 rounded-md text-[11px] font-black cursor-pointer transition ${
-                rateTargetCurrency === "SSP"
-                  ? "bg-primary text-primary-foreground"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              🇸🇸 الدولار / ج.س
-            </button>
+            {showEgp && (
+              <button
+                type="button"
+                onClick={() => openRateEditorFor("EGP")}
+                className={`px-2 py-0.5 rounded-md text-[11px] font-black cursor-pointer transition ${
+                  rateTargetCurrency === "EGP"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                🇪🇬 الدولار / ج.م
+              </button>
+            )}
+            {showSsp && (
+              <button
+                type="button"
+                onClick={() => openRateEditorFor("SSP")}
+                className={`px-2 py-0.5 rounded-md text-[11px] font-black cursor-pointer transition ${
+                  rateTargetCurrency === "SSP"
+                    ? "bg-primary text-primary-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                🇸🇸 الدولار / ج.س
+              </button>
+            )}
           </div>
 
           <button
@@ -291,7 +306,7 @@ export function CurrencySwitcher({
       >
         {/* Display Currency Selector */}
         <div className="inline-flex items-center gap-0.5 bg-muted/70 border border-border/80 p-0.5 rounded-lg">
-          {currencies.map((c) => {
+          {visibleCurrencies.map((c) => {
             const isActive = currency === c.code;
             return (
               <button
@@ -311,58 +326,64 @@ export function CurrencySwitcher({
           })}
         </div>
 
-        {/* Live Synced Exchange Rate Pills (USD/EGP & USD/SSP) */}
+        {/* Live Synced Exchange Rate Pills */}
         <div className="inline-flex items-center gap-1 bg-muted/50 border border-border/80 px-1.5 py-0.5 rounded-lg text-[11px] font-mono font-black">
-          <button
-            type="button"
-            onClick={() => openRateEditorFor("EGP")}
-            title={
-              egpDeviation.isExceeding10Percent
-                ? `تنبيه: معامل الجنيه المصري (${exchangeRates.EGP}) يختلف بـ ${egpDeviation.absDeviationPercent}% عن السعر الفعلي (${actualExchangeRates.EGP}) — اضغط للتعديل`
-                : `معامل الدولار مقابل الجنيه المصري (الفعلي: ${actualExchangeRates.EGP}) — اضغط للتعديل`
-            }
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition ${
-              egpDeviation.isExceeding10Percent
-                ? "bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40"
-                : "hover:bg-background text-foreground"
-            }`}
-          >
-            {egpDeviation.isExceeding10Percent ? (
-              <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
-            ) : (
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-            )}
-            <span>1$={Number(exchangeRates.EGP || 0).toLocaleString()}</span>
-            <span className="font-sans text-[10px] text-muted-foreground">ج.م</span>
-          </button>
+          {showEgp && (
+            <button
+              type="button"
+              onClick={() => openRateEditorFor("EGP")}
+              title={
+                egpDeviation.isExceeding10Percent
+                  ? `تنبيه: معامل الجنيه المصري (${exchangeRates.EGP}) يختلف بـ ${egpDeviation.absDeviationPercent}% عن السعر الفعلي (${actualExchangeRates.EGP}) — اضغط للتعديل`
+                  : `معامل الدولار مقابل الجنيه المصري (الفعلي: ${actualExchangeRates.EGP}) — اضغط للتعديل`
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition ${
+                egpDeviation.isExceeding10Percent
+                  ? "bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40"
+                  : "hover:bg-background text-foreground"
+              }`}
+            >
+              {egpDeviation.isExceeding10Percent ? (
+                <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+              ) : (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+              )}
+              <span>1$={Number(exchangeRates.EGP || 0).toLocaleString()}</span>
+              <span className="font-sans text-[10px] text-muted-foreground">ج.م</span>
+            </button>
+          )}
 
-          <span className="text-border">|</span>
+          {showEgp && showSsp && <span className="text-border">|</span>}
 
-          <button
-            type="button"
-            onClick={() => openRateEditorFor("SSP")}
-            title={
-              sspDeviation.isExceeding10Percent
-                ? `تنبيه: معامل الجنيه السوداني (${exchangeRates.SSP}) يختلف بـ ${sspDeviation.absDeviationPercent}% عن السعر الفعلي (${actualExchangeRates.SSP}) — اضغط للتعديل`
-                : `معامل الدولار مقابل الجنيه السوداني (الفعلي: ${actualExchangeRates.SSP}) — اضغط للتعديل`
-            }
-            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition ${
-              sspDeviation.isExceeding10Percent
-                ? "bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40"
-                : "hover:bg-background text-foreground"
-            }`}
-          >
-            {sspDeviation.isExceeding10Percent && (
-              <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
-            )}
-            <span>1$={Number(exchangeRates.SSP || 0).toLocaleString()}</span>
-            <span className="font-sans text-[10px] text-muted-foreground">ج.س</span>
-          </button>
+          {showSsp && (
+            <button
+              type="button"
+              onClick={() => openRateEditorFor("SSP")}
+              title={
+                sspDeviation.isExceeding10Percent
+                  ? `تنبيه: معامل الجنيه السوداني (${exchangeRates.SSP}) يختلف بـ ${sspDeviation.absDeviationPercent}% عن السعر الفعلي (${actualExchangeRates.SSP}) — اضغط للتعديل`
+                  : `معامل الدولار مقابل الجنيه السوداني (الفعلي: ${actualExchangeRates.SSP}) — اضغط للتعديل`
+              }
+              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer transition ${
+                sspDeviation.isExceeding10Percent
+                  ? "bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40"
+                  : "hover:bg-background text-foreground"
+              }`}
+            >
+              {sspDeviation.isExceeding10Percent ? (
+                <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+              ) : !showEgp ? (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+              ) : null}
+              <span>1$={Number(exchangeRates.SSP || 0).toLocaleString()}</span>
+              <span className="font-sans text-[10px] text-muted-foreground">ج.س</span>
+            </button>
+          )}
 
           <button
             type="button"
             disabled={isRefreshingLive}
-            onClick={() => handleRestoreLiveActual("ALL")}
+            onClick={() => handleRestoreLiveActual(showEgp ? "ALL" : "SSP")}
             title="تحديث تلقائي ومزامنة فورية مع سعر الصرف الفعلي اللحظي"
             className="p-1 rounded hover:bg-background text-emerald-600 dark:text-emerald-400 cursor-pointer shrink-0"
           >
@@ -387,7 +408,7 @@ export function CurrencySwitcher({
       </div>
 
       <div className="flex items-center gap-1">
-        {currencies.map((c) => {
+        {visibleCurrencies.map((c) => {
           const isActive = currency === c.code;
           return (
             <button
@@ -408,39 +429,43 @@ export function CurrencySwitcher({
       </div>
 
       <div className="inline-flex items-center gap-1.5 bg-muted/50 border border-border/80 px-2 py-1 rounded-xl text-xs font-mono font-black">
-        <button
-          type="button"
-          onClick={() => openRateEditorFor("EGP")}
-          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer ${
-            egpDeviation.isExceeding10Percent
-              ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
-              : "text-foreground"
-          }`}
-        >
-          {egpDeviation.isExceeding10Percent && (
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-          )}
-          <span>1$ = {Number(exchangeRates.EGP || 0).toLocaleString()} ج.م</span>
-        </button>
-        <span className="text-border">|</span>
-        <button
-          type="button"
-          onClick={() => openRateEditorFor("SSP")}
-          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer ${
-            sspDeviation.isExceeding10Percent
-              ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
-              : "text-foreground"
-          }`}
-        >
-          {sspDeviation.isExceeding10Percent && (
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-          )}
-          <span>1$ = {Number(exchangeRates.SSP || 0).toLocaleString()} ج.س</span>
-        </button>
+        {showEgp && (
+          <button
+            type="button"
+            onClick={() => openRateEditorFor("EGP")}
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer ${
+              egpDeviation.isExceeding10Percent
+                ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                : "text-foreground"
+            }`}
+          >
+            {egpDeviation.isExceeding10Percent && (
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            )}
+            <span>1$ = {Number(exchangeRates.EGP || 0).toLocaleString()} ج.م</span>
+          </button>
+        )}
+        {showEgp && showSsp && <span className="text-border">|</span>}
+        {showSsp && (
+          <button
+            type="button"
+            onClick={() => openRateEditorFor("SSP")}
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer ${
+              sspDeviation.isExceeding10Percent
+                ? "bg-amber-500/20 text-amber-800 dark:text-amber-300"
+                : "text-foreground"
+            }`}
+          >
+            {sspDeviation.isExceeding10Percent && (
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            )}
+            <span>1$ = {Number(exchangeRates.SSP || 0).toLocaleString()} ج.س</span>
+          </button>
+        )}
         <button
           type="button"
           disabled={isRefreshingLive}
-          onClick={() => handleRestoreLiveActual("ALL")}
+          onClick={() => handleRestoreLiveActual(showEgp ? "ALL" : "SSP")}
           title="مزامنة فورية مع سعر الصرف الفعلي اللحظي"
           className="p-1 rounded hover:bg-background text-emerald-600 cursor-pointer"
         >

@@ -558,9 +558,21 @@ export function CurrentReservationsPanel() {
                 {visibleReservations.map((res) => (
                   <tr key={res.id} className="hover:bg-muted/20 transition-colors">
                     <td className="py-3 px-3 align-top">
-                      <div className="font-mono font-bold text-teal-700 dark:text-teal-400">
-                        {res.reservation_number}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-mono font-bold text-teal-700 dark:text-teal-400">
+                          {res.reservation_number}
+                        </span>
+                        {res.reservation_type === "event" && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-violet-100 dark:bg-violet-950/60 text-violet-700 dark:text-violet-300 border border-violet-300 dark:border-violet-700 text-[10px] font-black">
+                            {isEn ? "Event / Party" : "إيفنت / حفلة"}
+                          </span>
+                        )}
                       </div>
+                      {res.linked_voucher_ref && (
+                        <div className="text-[10px] font-mono text-muted-foreground mt-0.5">
+                          {isEn ? "Voucher" : "سند قبض"}: #{res.linked_voucher_ref}
+                        </div>
+                      )}
                       <div className="font-black text-foreground mt-0.5">{res.customer_name}</div>
                       <div className="text-[11px] text-muted-foreground flex items-center gap-1 mt-0.5 font-mono">
                         <Phone className="h-3 w-3 shrink-0" />

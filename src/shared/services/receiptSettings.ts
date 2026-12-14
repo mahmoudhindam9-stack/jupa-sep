@@ -89,8 +89,8 @@ export interface ReceiptDesignSettings {
 
 export const DEFAULT_RECEIPT_SETTINGS: ReceiptDesignSettings = {
   // General Store Info
-  storeName: "مطعم ومقهى ريستوكاش",
-  storeNameEn: "Restocash Cafe & Mall Management",
+  storeName: "Dream Park Juba",
+  storeNameEn: "Dream Park Juba",
   storeSubtitle: "الفرع الرئيسي - المبيعات المباشرة",
   storeSubtitleEn: "Main Branch - Commercial Operations",
   logoUrl: "",

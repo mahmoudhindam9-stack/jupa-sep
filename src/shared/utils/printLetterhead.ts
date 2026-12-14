@@ -1,22 +1,20 @@
 /**
  * Default Official Print Letterhead Engine (BICL BAHGAT Investment Company Limited)
  *
- * Applies the official A4 letterhead image as the default paper background for all printed
- * documents, reports, vouchers, receipts, and contracts across the application.
- *
- * Key guarantees:
- * - Renders via a fixed full-page <img> in @media print so it prints on EVERY page even when
- *   browser "Background graphics" is unchecked.
- * - Reserves top (logo) and bottom (footer) safe zones on EVERY printed page using repeating
- *   <thead> / <tfoot> layout spacers so multi-page content never overlaps the letterhead header/footer.
- * - Caches a data: URI copy lazily so preview iframes, popups, and downloaded HTML reports work
- *   instantaneously and offline.
+ * Uses exact cropped header (BICL BAHGAT logo) and footer (Plot 64 Hai Malakal gold bar)
+ * image strips so every printed page has:
+ * - Clean, crisp header at the top and gold footer at the bottom on EVERY printed page
+ * - Pure uninterrupted paper body in the middle (never repeating footer/logo through tables)
+ * - Safe responsive widths so vouchers, cashier receipts, landscape reports, and contracts
+ *   never clip horizontally or break pagination.
  */
 
 export const DEFAULT_PRINT_LETTERHEAD_PATH = "/assets/aistudio/default_letterhead.jpg";
+export const DEFAULT_LETTERHEAD_HEADER_PATH = "/assets/aistudio/letterhead_header.jpg";
+export const DEFAULT_LETTERHEAD_FOOTER_PATH = "/assets/aistudio/letterhead_footer.jpg";
 
-let cachedLetterheadDataUrl: string | null = null;
-let preloadPromise: Promise<string | null> | null = null;
+const dataUrlCache: Record<string, string | undefined> = {};
+const preloadPromises: Record<string, Promise<string | null> | undefined> = {};
 
 function escapeAttr(value: string): string {
   return String(value || "")
@@ -27,16 +25,16 @@ function escapeAttr(value: string): string {
 }
 
 /**
- * Resolves the default letterhead image URL (prefers cached base64 data URI when ready,
+ * Resolves a letterhead asset URL (prefers cached base64 data URI when ready,
  * otherwise returns an absolute URL safe for about:blank preview iframes and popups).
  */
 export function resolveDefaultLetterheadUrl(
   customPath: string = DEFAULT_PRINT_LETTERHEAD_PATH,
 ): string {
-  if (customPath === DEFAULT_PRINT_LETTERHEAD_PATH && cachedLetterheadDataUrl) {
-    return cachedLetterheadDataUrl;
-  }
   const trimmed = String(customPath || DEFAULT_PRINT_LETTERHEAD_PATH).trim();
+  if (dataUrlCache[trimmed]) {
+    return dataUrlCache[trimmed];
+  }
   if (/^(data:|https?:|file:|blob:)/i.test(trimmed)) {
     return trimmed;
   }
@@ -55,27 +53,16 @@ export function resolveDefaultLetterheadUrl(
   return trimmed;
 }
 
-/**
- * Lazily fetches and caches the default letterhead image as a base64 data URI.
- * Safe to call repeatedly; silently ignores errors in test/offline environments.
- */
-export function preloadDefaultLetterheadDataUrl(): Promise<string | null> {
-  if (cachedLetterheadDataUrl) {
-    return Promise.resolve(cachedLetterheadDataUrl);
-  }
-  if (preloadPromise) {
-    return preloadPromise;
-  }
+function preloadAssetAsDataUrl(assetPath: string): Promise<string | null> {
+  if (dataUrlCache[assetPath]) return Promise.resolve(dataUrlCache[assetPath]);
+  if (preloadPromises[assetPath]) return preloadPromises[assetPath];
   if (typeof window === "undefined" || typeof fetch !== "function") {
     return Promise.resolve(null);
   }
 
-  const absoluteUrl = resolveDefaultLetterheadUrl(DEFAULT_PRINT_LETTERHEAD_PATH);
-  preloadPromise = fetch(absoluteUrl)
-    .then((res) => {
-      if (!res.ok) return null;
-      return res.blob();
-    })
+  const absoluteUrl = resolveDefaultLetterheadUrl(assetPath);
+  preloadPromises[assetPath] = fetch(absoluteUrl)
+    .then((res) => (res.ok ? res.blob() : null))
     .then((blob) => {
       if (!blob) return null;
       return new Promise<string | null>((resolve) => {
@@ -83,7 +70,7 @@ export function preloadDefaultLetterheadDataUrl(): Promise<string | null> {
         reader.onloadend = () => {
           const result = typeof reader.result === "string" ? reader.result : null;
           if (result && result.startsWith("data:image/")) {
-            cachedLetterheadDataUrl = result;
+            dataUrlCache[assetPath] = result;
             resolve(result);
           } else {
             resolve(null);
@@ -95,12 +82,23 @@ export function preloadDefaultLetterheadDataUrl(): Promise<string | null> {
     })
     .catch(() => null);
 
-  return preloadPromise;
+  return preloadPromises[assetPath];
+}
+
+/**
+ * Lazily fetches and caches the default letterhead assets as base64 data URIs.
+ */
+export function preloadDefaultLetterheadDataUrl(): Promise<string | null> {
+  void preloadAssetAsDataUrl(DEFAULT_LETTERHEAD_HEADER_PATH);
+  void preloadAssetAsDataUrl(DEFAULT_LETTERHEAD_FOOTER_PATH);
+  return preloadAssetAsDataUrl(DEFAULT_PRINT_LETTERHEAD_PATH);
 }
 
 export interface ApplyLetterheadOptions {
   enabled?: boolean;
   letterheadUrl?: string;
+  headerUrl?: string;
+  footerUrl?: string;
 }
 
 /**
@@ -154,7 +152,7 @@ export function applyDefaultLetterheadToHtml(
   if (!enabled) {
     if (!hasNativeLetterhead) return rawHtml;
     const disableCss = `<style id="erp-letterhead-disabled-override">
-.erp-letterhead-bg, .erp-letterhead-page-img { display: none !important; }
+.erp-letterhead-bg, .erp-letterhead-page-img, .erp-lh-print-header, .erp-lh-print-footer, .erp-lh-screen-header, .erp-lh-screen-footer { display: none !important; }
 .contract-page { background: #ffffff !important; background-image: none !important; }
 </style>`;
     if (/<\/head>/i.test(rawHtml)) {
@@ -163,171 +161,271 @@ export function applyDefaultLetterheadToHtml(
     return `${disableCss}\n${rawHtml}`;
   }
 
-  const letterheadUrl = escapeAttr(
+  const fullPageUrl = escapeAttr(
     options.letterheadUrl || resolveDefaultLetterheadUrl(DEFAULT_PRINT_LETTERHEAD_PATH),
   );
 
   // If the document natively renders per-page letterhead (e.g. 4-page official Rent Agreement),
-  // refresh its placeholder/relative src with the resolved (possibly data: URI) URL and return.
+  // refresh its relative src with the resolved (possibly data: URI) URL and return.
   if (hasNativeLetterhead) {
     return rawHtml.replace(
       new RegExp(
         `(${DEFAULT_PRINT_LETTERHEAD_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
         "g",
       ),
-      letterheadUrl,
+      fullPageUrl,
     );
   }
 
+  const headerUrl = escapeAttr(
+    options.headerUrl || resolveDefaultLetterheadUrl(DEFAULT_LETTERHEAD_HEADER_PATH),
+  );
+  const footerUrl = escapeAttr(
+    options.footerUrl || resolveDefaultLetterheadUrl(DEFAULT_LETTERHEAD_FOOTER_PATH),
+  );
+
   const isLandscape = /@page\s*\{[^}]*\blandscape\b/i.test(rawHtml);
   const pageWidthMm = isLandscape ? "297mm" : "210mm";
-  const pageHeightMm = isLandscape ? "210mm" : "297mm";
-  const topSafeMm = isLandscape ? "30mm" : "41mm";
-  const bottomSafeMm = isLandscape ? "18mm" : "24mm";
-  const sideSafeMm = isLandscape ? "12mm" : "13mm";
+  const pageMinHeightMm = isLandscape ? "210mm" : "297mm";
+  const printHeaderHeightMm = isLandscape ? "24mm" : "33mm";
+  const printFooterHeightMm = isLandscape ? "15mm" : "19.5mm";
+  const printTopSpacerMm = isLandscape ? "26mm" : "35.5mm";
+  const printBottomSpacerMm = isLandscape ? "17mm" : "21.5mm";
+  const sidePadMm = isLandscape ? "10mm" : "11mm";
 
   const letterheadStyle = `<style id="erp-default-letterhead-style">
 @page {
   size: A4 ${isLandscape ? "landscape" : "portrait"};
   margin: 0 !important;
 }
-html, body {
+html {
   margin: 0 !important;
   padding: 0 !important;
+  width: 100% !important;
   background: #e2e8f0 !important;
   -webkit-print-color-adjust: exact !important;
   print-color-adjust: exact !important;
 }
-.erp-letterhead-bg {
+body {
+  margin: 0 !important;
+  padding: 12px 0 !important;
+  width: 100% !important;
+  min-height: 100vh !important;
+  background: #e2e8f0 !important;
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+}
+.erp-lh-print-header,
+.erp-lh-print-footer {
   display: none;
 }
 .erp-letterhead-sheet {
   width: ${pageWidthMm};
-  max-width: 100%;
-  min-height: ${pageHeightMm};
-  margin: 0 auto;
-  position: relative;
-  background-color: #fffdf6;
-  background-image: url("${letterheadUrl}");
-  background-repeat: repeat-y;
-  background-position: top center;
-  background-size: 100% ${pageHeightMm};
+  max-width: calc(100% - 16px);
+  min-height: ${pageMinHeightMm};
+  margin: 0 auto !important;
+  background: #fffef9 !important;
   box-shadow: 0 10px 32px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+  box-sizing: border-box;
 }
-table.erp-letterhead-frame {
+.erp-lh-screen-header,
+.erp-lh-screen-footer {
+  width: 100%;
+  flex-shrink: 0;
+  line-height: 0;
+  background: #fffef9;
+}
+.erp-lh-screen-header img {
+  width: 100%;
+  height: auto;
+  max-height: ${isLandscape ? "30mm" : "40mm"};
+  object-fit: cover;
+  object-position: top right;
+  display: block;
+}
+.erp-lh-screen-footer img {
+  width: 100%;
+  height: auto;
+  max-height: ${isLandscape ? "18mm" : "23mm"};
+  object-fit: cover;
+  object-position: bottom left;
+  display: block;
+}
+body table.erp-letterhead-frame {
   width: 100% !important;
   border-collapse: collapse !important;
-  border: none !important;
+  border: 0 !important;
   margin: 0 !important;
   padding: 0 !important;
   background: transparent !important;
-  table-layout: fixed !important;
+  table-layout: auto !important;
+  flex: 1 0 auto;
 }
-table.erp-letterhead-frame > thead,
-table.erp-letterhead-frame > tbody,
-table.erp-letterhead-frame > tfoot,
-table.erp-letterhead-frame > thead > tr,
-table.erp-letterhead-frame > tbody > tr,
-table.erp-letterhead-frame > tfoot > tr {
-  border: none !important;
+body table.erp-letterhead-frame > thead,
+body table.erp-letterhead-frame > tbody,
+body table.erp-letterhead-frame > tfoot,
+body table.erp-letterhead-frame > thead > tr,
+body table.erp-letterhead-frame > tbody > tr,
+body table.erp-letterhead-frame > tfoot > tr {
+  border: 0 !important;
   background: transparent !important;
 }
-td.erp-lh-spacer-cell,
-td.erp-lh-body-cell {
-  border: none !important;
+body table.erp-letterhead-frame > thead > tr > td.erp-lh-spacer-cell,
+body table.erp-letterhead-frame > tfoot > tr > td.erp-lh-spacer-cell,
+body table.erp-letterhead-frame > tbody > tr > td.erp-lh-body-cell {
+  border: 0 !important;
   padding: 0 !important;
   margin: 0 !important;
   background: transparent !important;
   vertical-align: top !important;
 }
-.erp-lh-top-spacer {
-  height: ${topSafeMm} !important;
-  line-height: 0 !important;
-  font-size: 0 !important;
-}
+/* On screen preview, header and footer are normal flow blocks so spacers stay 0 */
+.erp-lh-top-spacer,
 .erp-lh-bottom-spacer {
-  height: ${bottomSafeMm} !important;
+  height: 0 !important;
   line-height: 0 !important;
   font-size: 0 !important;
 }
 .erp-lh-content {
-  padding: 0 ${sideSafeMm} !important;
-  position: relative !important;
-  z-index: 1 !important;
-  background: transparent !important;
+  padding: 4mm ${sidePadMm} 6mm ${sidePadMm} !important;
+  width: 100% !important;
+  max-width: 100% !important;
   box-sizing: border-box !important;
+  background: transparent !important;
 }
+/* Ensure Half-A4 vouchers, receipts, and fixed-width sheets never overflow right or clip */
 .erp-lh-content .half-a4-top-slot {
+  width: 100% !important;
+  max-width: 100% !important;
   height: auto !important;
+  max-height: none !important;
   min-height: 0 !important;
   padding: 0 !important;
+  margin: 0 !important;
+  overflow: visible !important;
 }
-.erp-lh-content .voucher-sheet {
+.erp-lh-content .voucher-sheet,
+.erp-lh-content .receipt-sheet {
+  width: 100% !important;
+  max-width: 100% !important;
   height: auto !important;
-  background: rgba(255, 255, 255, 0.9) !important;
+  max-height: none !important;
+  background: #ffffff !important;
 }
 .erp-lh-content .a4-grid {
   width: 100% !important;
+  max-width: 100% !important;
   height: auto !important;
-  min-height: 215mm !important;
+  min-height: 210mm !important;
   padding: 0 !important;
   background: transparent !important;
 }
+.erp-lh-content img {
+  max-width: 100%;
+}
 @media print {
   html, body {
-    background: transparent !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    min-height: 0 !important;
+    background: #fffef9 !important;
     background-image: none !important;
   }
-  .erp-letterhead-bg {
+  .erp-lh-screen-header,
+  .erp-lh-screen-footer {
+    display: none !important;
+  }
+  .erp-lh-print-header {
     display: block !important;
     position: fixed !important;
     top: 0 !important;
     left: 0 !important;
     right: 0 !important;
-    bottom: 0 !important;
-    width: 100vw !important;
-    height: 100vh !important;
-    z-index: -1 !important;
+    width: 100% !important;
+    height: ${printHeaderHeightMm} !important;
+    z-index: 9999 !important;
     pointer-events: none !important;
+    background: #fffef9 !important;
     overflow: hidden !important;
   }
-  .erp-letterhead-bg img {
+  .erp-lh-print-header img {
     width: 100% !important;
     height: 100% !important;
-    object-fit: fill !important;
+    object-fit: cover !important;
+    object-position: top right !important;
+    display: block !important;
+  }
+  .erp-lh-print-footer {
+    display: block !important;
+    position: fixed !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    width: 100% !important;
+    height: ${printFooterHeightMm} !important;
+    z-index: 9999 !important;
+    pointer-events: none !important;
+    background: #fffef9 !important;
+    overflow: hidden !important;
+  }
+  .erp-lh-print-footer img {
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: cover !important;
+    object-position: bottom left !important;
     display: block !important;
   }
   .erp-letterhead-sheet {
+    display: block !important;
     width: 100% !important;
     max-width: none !important;
     min-height: 0 !important;
     margin: 0 !important;
     background: transparent !important;
-    background-image: none !important;
     box-shadow: none !important;
+    overflow: visible !important;
+  }
+  .erp-lh-top-spacer {
+    height: ${printTopSpacerMm} !important;
+  }
+  .erp-lh-bottom-spacer {
+    height: ${printBottomSpacerMm} !important;
+  }
+  .erp-lh-content {
+    padding: 0 ${sidePadMm} !important;
   }
 }
 </style>`;
 
-  const bgMarkup = `<div class="erp-letterhead-bg" aria-hidden="true"><img src="${letterheadUrl}" alt="" /></div>`;
-  const wrapperOpen = `<div class="erp-letterhead-sheet"><table class="erp-letterhead-frame"><thead><tr><td class="erp-lh-spacer-cell"><div class="erp-lh-top-spacer"></div></td></tr></thead><tbody><tr><td class="erp-lh-body-cell"><div class="erp-lh-content">`;
-  const wrapperClose = `</div></td></tr></tbody><tfoot><tr><td class="erp-lh-spacer-cell"><div class="erp-lh-bottom-spacer"></div></td></tr></tfoot></table></div>`;
+  const fixedPrintMarkup =
+    `<div class="erp-lh-print-header" aria-hidden="true"><img src="${headerUrl}" alt="" /></div>` +
+    `<div class="erp-lh-print-footer" aria-hidden="true"><img src="${footerUrl}" alt="" /></div>`;
+  const sheetOpen =
+    `<div class="erp-letterhead-sheet">` +
+    `<div class="erp-lh-screen-header" aria-hidden="true"><img src="${headerUrl}" alt="" /></div>` +
+    `<table class="erp-letterhead-frame"><thead><tr><td class="erp-lh-spacer-cell"><div class="erp-lh-top-spacer"></div></td></tr></thead><tbody><tr><td class="erp-lh-body-cell"><div class="erp-lh-content">`;
+  const sheetClose =
+    `</div></td></tr></tbody><tfoot><tr><td class="erp-lh-spacer-cell"><div class="erp-lh-bottom-spacer"></div></td></tr></tfoot></table>` +
+    `<div class="erp-lh-screen-footer" aria-hidden="true"><img src="${footerUrl}" alt="" /></div>` +
+    `</div>`;
 
   let output = rawHtml;
 
-  // Mark document as letterhead-applied
   if (/<html([^>]*)>/i.test(output)) {
     output = output.replace(/<html([^>]*)>/i, `<html$1 data-erp-letterhead-applied="true">`);
   }
 
-  // Inject CSS at end of <head> so it cleanly overrides page/body margins
   if (/<\/head>/i.test(output)) {
     output = output.replace(/<\/head>/i, `${letterheadStyle}\n</head>`);
   } else {
     output = `${letterheadStyle}\n${output}`;
   }
 
-  // Wrap body contents inside the letterhead sheet + repeating margin table
   const bodyOpenMatch = output.match(/<body[^>]*>/i);
   const bodyCloseIdx = output.toLowerCase().lastIndexOf("</body>");
   if (bodyOpenMatch && bodyOpenMatch.index !== undefined && bodyCloseIdx !== -1) {
@@ -335,8 +433,8 @@ td.erp-lh-body-cell {
     const beforeBody = output.slice(0, bodyStart);
     const innerBody = output.slice(bodyStart, bodyCloseIdx);
     const afterBody = output.slice(bodyCloseIdx);
-    return `${beforeBody}\n${bgMarkup}\n${wrapperOpen}\n${innerBody}\n${wrapperClose}\n${afterBody}`;
+    return `${beforeBody}\n${fixedPrintMarkup}\n${sheetOpen}\n${innerBody}\n${sheetClose}\n${afterBody}`;
   }
 
-  return `${bgMarkup}\n${wrapperOpen}\n${output}\n${wrapperClose}`;
+  return `${fixedPrintMarkup}\n${sheetOpen}\n${output}\n${sheetClose}`;
 }

@@ -9,6 +9,7 @@ import {
   getDueMonthlyRentPeriods,
   isDateInFreeGracePeriod,
 } from "./mallContractService";
+import type { PosCashSettlementResult } from "../utils/posCashSettlement";
 export * from "./erpTypes";
 export * from "./erpDefaults";
 import {
@@ -1187,6 +1188,269 @@ export class ERPStore {
     return {
       employee: linkedMahmoud,
       productionResetEpoch: nextEpoch,
+    };
+  }
+
+  /**
+   * Purges all test / historical operational records strictly prior to `cutoffDateStr` (YYYY-MM-DD),
+   * while preserving master data (users, employees, chart of accounts, menu items, inventory catalog,
+   * mall shops/contracts, park ticket catalog, customers) and any records on/after `cutoffDateStr`.
+   */
+  purgeOperationsBeforeDate(
+    cutoffDateStr: string = "2026-12-04",
+    options?: { save?: boolean },
+  ) {
+    const save = options?.save !== false;
+    const normalizedCutoff = /^\d{4}-\d{2}-\d{2}$/.test(String(cutoffDateStr || "").trim())
+      ? String(cutoffDateStr).trim()
+      : "2026-12-04";
+    const cutoffTs = Date.parse(`${normalizedCutoff}T00:00:00.000Z`);
+
+    const isBeforeCutoff = (record: any, fields: string[]): boolean => {
+      if (!record || typeof record !== "object") return true;
+      for (const field of fields) {
+        const raw = record[field];
+        if (!raw) continue;
+        const str = String(raw).trim();
+        if (!str) continue;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+          return str < normalizedCutoff;
+        }
+        const parsed = Date.parse(str);
+        if (Number.isFinite(parsed)) {
+          return parsed < cutoffTs;
+        }
+        const datePrefix = str.slice(0, 10);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(datePrefix)) {
+          return datePrefix < normalizedCutoff;
+        }
+      }
+      // Legacy records without any date are treated as pre-cutoff test records
+      return true;
+    };
+
+    const filterArray = <T,>(arr: T[] | undefined, fields: string[]) => {
+      const list = Array.isArray(arr) ? arr : [];
+      const kept = list.filter((item) => !isBeforeCutoff(item, fields));
+      return { kept, removed: list.length - kept.length };
+    };
+
+    const removedCounts: Record<string, number> = {};
+
+    const rShifts = filterArray(this.state.restaurantShifts, ["start_at", "created_at", "end_at"]);
+    this.state.restaurantShifts = rShifts.kept;
+    removedCounts.restaurantShifts = rShifts.removed;
+    if (
+      this.state.restaurantActiveShift &&
+      isBeforeCutoff(this.state.restaurantActiveShift, ["start_at", "created_at", "end_at"])
+    ) {
+      this.state.restaurantActiveShift = null;
+    }
+
+    const rRefunds = filterArray(this.state.restaurantRefundRecords, ["created_at", "refund_at"]);
+    this.state.restaurantRefundRecords = rRefunds.kept;
+    removedCounts.restaurantRefundRecords = rRefunds.removed;
+
+    const pShifts = filterArray(this.state.parkShifts, ["start_at", "opened_at", "end_at"]);
+    this.state.parkShifts = pShifts.kept;
+    removedCounts.parkShifts = pShifts.removed;
+    if (
+      this.state.parkActiveShift &&
+      isBeforeCutoff(this.state.parkActiveShift, ["start_at", "opened_at", "end_at"])
+    ) {
+      this.state.parkActiveShift = null;
+    }
+
+    const pTxs = filterArray(this.state.parkTicketTransactions, [
+      "transaction_date",
+      "system_timestamp",
+    ]);
+    this.state.parkTicketTransactions = pTxs.kept;
+    removedCounts.parkTicketTransactions = pTxs.removed;
+
+    const trTxs = filterArray(this.state.treasuryTransactions, ["created_at", "date"]);
+    this.state.treasuryTransactions = trTxs.kept;
+    removedCounts.treasuryTransactions = trTxs.removed;
+
+    const jEntries = filterArray(this.state.journalEntries, ["date", "created_at"]);
+    this.state.journalEntries = jEntries.kept;
+    removedCounts.journalEntries = jEntries.removed;
+
+    if (Array.isArray((this.state as any).deletedJournalEntries)) {
+      const delJ = filterArray((this.state as any).deletedJournalEntries, ["date", "created_at"]);
+      (this.state as any).deletedJournalEntries = delJ.kept;
+    }
+
+    const vouchersRes = filterArray(this.state.vouchers, ["date", "created_at"]);
+    this.state.vouchers = vouchersRes.kept;
+    removedCounts.vouchers = vouchersRes.removed;
+
+    const revRes = filterArray(this.state.mallGardenRevenues, ["date", "created_at"]);
+    this.state.mallGardenRevenues = revRes.kept;
+    removedCounts.mallGardenRevenues = revRes.removed;
+
+    const expRes = filterArray(this.state.mallGardenExpenses, ["date", "created_at"]);
+    this.state.mallGardenExpenses = expRes.kept;
+    removedCounts.mallGardenExpenses = expRes.removed;
+
+    const payRes = filterArray(this.state.mallPayments, ["payment_date", "date", "created_at"]);
+    this.state.mallPayments = payRes.kept;
+    removedCounts.mallPayments = payRes.removed;
+
+    const poRes = filterArray(this.state.purchaseOrders, ["date", "created_at"]);
+    this.state.purchaseOrders = poRes.kept;
+    removedCounts.purchaseOrders = poRes.removed;
+
+    const invDocsRes = filterArray(this.state.inventoryDocuments, ["date", "created_at"]);
+    this.state.inventoryDocuments = invDocsRes.kept;
+    removedCounts.inventoryDocuments = invDocsRes.removed;
+
+    const reconRes = filterArray(this.state.reconciliations, ["date", "created_at"]);
+    this.state.reconciliations = reconRes.kept;
+    removedCounts.reconciliations = reconRes.removed;
+
+    const auditRes = filterArray(this.state.auditLogs, ["timestamp", "created_at"]);
+    this.state.auditLogs = auditRes.kept;
+    removedCounts.auditLogs = auditRes.removed;
+
+    const gateRes = filterArray(this.state.gateScanLogs, ["scanned_at", "created_at"]);
+    this.state.gateScanLogs = gateRes.kept;
+    removedCounts.gateScanLogs = gateRes.removed;
+
+    const salesInvRes = filterArray((this.state as any).sales_invoices, ["created_at", "date"]);
+    (this.state as any).sales_invoices = salesInvRes.kept;
+    removedCounts.salesInvoices = salesInvRes.removed;
+
+    const stateOrdersRes = filterArray((this.state as any).orders, ["created_at", "date"]);
+    (this.state as any).orders = stateOrdersRes.kept;
+    removedCounts.stateOrders = stateOrdersRes.removed;
+
+    // Recalculate operational Park cash drawers from surviving open shift transactions
+    const activeParkShiftId = this.state.parkActiveShift?.id || null;
+    if (Array.isArray(this.state.parkOperationalTreasuries)) {
+      this.state.parkOperationalTreasuries.forEach((op) => {
+        op.balance = 0;
+      });
+      if (activeParkShiftId) {
+        const survivingOpenTxs = (this.state.parkTicketTransactions || []).filter(
+          (tx) => tx.shift_id === activeParkShiftId && tx.status === "completed",
+        );
+        const usdCashOp = this.state.parkOperationalTreasuries.find(
+          (t) => t.payment_method === "cash" && t.currency === "USD",
+        );
+        const sspCashOp = this.state.parkOperationalTreasuries.find(
+          (t) => t.payment_method === "cash" && t.currency === "SSP",
+        );
+        for (const tx of survivingOpenTxs) {
+          if (tx.cash_settlement && tx.payment_method === "cash") {
+            if (usdCashOp) usdCashOp.balance = (usdCashOp.balance || 0) + tx.cash_settlement.netUsd;
+            if (sspCashOp) sspCashOp.balance = (sspCashOp.balance || 0) + tx.cash_settlement.netSsp;
+          } else {
+            const targetOp = this.state.parkOperationalTreasuries.find(
+              (t) => t.id === tx.operational_treasury_id,
+            );
+            if (targetOp) {
+              targetOp.balance = (targetOp.balance || 0) + Number(tx.total_paid_in_currency || 0);
+            }
+          }
+        }
+      }
+    }
+
+    // Recalculate main treasury balances from surviving treasury transactions
+    if (Array.isArray(this.state.treasuries)) {
+      this.state.treasuries.forEach((tr) => {
+        const baseOpening = Number(tr.opening_balance || 0);
+        let nextBal = baseOpening;
+        if (Array.isArray(tr.containers)) {
+          tr.containers.forEach((c) => {
+            c.balance = 0;
+          });
+        }
+        const survivingForTr = (this.state.treasuryTransactions || []).filter(
+          (tx) => tx.treasury_id === tr.id,
+        );
+        for (const tx of survivingForTr) {
+          const isInflow =
+            tx.type === "deposit" || tx.type === "sales" || tx.type === "transfer_in";
+          const sign = isInflow ? 1 : -1;
+          nextBal += sign * Number(tx.amount || 0);
+          const settlement = (tx as any).cash_settlement as PosCashSettlementResult | undefined;
+          if (settlement && Array.isArray(tr.containers)) {
+            const usdCnt = tr.containers.find((c) => c.id === "cnt-cash-usd");
+            const sspCnt = tr.containers.find((c) => c.id === "cnt-cash-ssp");
+            if (usdCnt) usdCnt.balance = (usdCnt.balance || 0) + sign * settlement.netUsd;
+            if (sspCnt) sspCnt.balance = (sspCnt.balance || 0) + sign * settlement.netSsp;
+          } else if (Array.isArray(tr.containers)) {
+            const matchedCnt =
+              tr.containers.find(
+                (c) =>
+                  c.currency === tx.currency &&
+                  ((tx.payment_method === "cash" && c.id.includes("cash")) ||
+                    (tx.payment_method === "card" && c.id.includes("card")) ||
+                    (tx.payment_method === "wallet" && c.id.includes("wallet"))),
+              ) || tr.containers.find((c) => c.currency === tx.currency);
+            if (matchedCnt) {
+              matchedCnt.balance = (matchedCnt.balance || 0) + sign * Number(tx.amount || 0);
+            }
+          }
+        }
+        tr.balance = Number(nextBal.toFixed(2));
+        tr.available_balance = tr.balance;
+      });
+    }
+
+    // Purge local shift audit logs strictly before cutoffDate + any legacy directory sync bloat
+    removedCounts.shiftAuditLogs = shiftAuditService.purgeLocalLogsBeforeDate(normalizedCutoff);
+
+    // Filter browser localStorage POS caches
+    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+      try {
+        const filterLocalList = (key: string, fields: string[]) => {
+          const raw = localStorage.getItem(key);
+          if (!raw) return 0;
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed)) return 0;
+          const kept = parsed.filter((item) => !isBeforeCutoff(item, fields));
+          localStorage.setItem(key, JSON.stringify(kept));
+          return parsed.length - kept.length;
+        };
+        removedCounts.localOrders = filterLocalList("pos_local_orders", ["created_at", "date"]);
+        filterLocalList("pos_held_orders", ["created_at", "date"]);
+        filterLocalList("restocash_table_orders_v1", ["created_at", "updated_at"]);
+        filterLocalList("customer_self_orders_history_v1", ["created_at", "date"]);
+        const prevCleared = Number(
+          localStorage.getItem("restocash_orders_cleared_before_ts_v1") || "0",
+        );
+        if (!Number.isFinite(prevCleared) || prevCleared < cutoffTs) {
+          localStorage.setItem("restocash_orders_cleared_before_ts_v1", String(cutoffTs));
+        }
+      } catch {}
+    }
+
+    if (normalizedCutoff >= "2026-12-04") {
+      this.state.pre_dec4_cleanup_2026_12_04 = true;
+    }
+
+    // Recalculate chart of accounts balances from surviving journal entries
+    if (Array.isArray(this.state.accounts)) {
+      this.state.accounts.forEach((a) => {
+        a.balance = Number(a.initial_balance || a.opening_balance || 0);
+      });
+    }
+    this.recalculateAccountBalances();
+
+    if (save) {
+      this.saveState();
+      this.saveToIDB(this.state);
+      this.notify();
+    }
+
+    const totalRemoved = Object.values(removedCounts).reduce((s, n) => s + Number(n || 0), 0);
+    return {
+      cutoffDate: normalizedCutoff,
+      removedCounts,
+      totalRemoved,
     };
   }
 
@@ -5156,9 +5420,10 @@ export class ERPStore {
     tax,
     paymentMethod = "cash",
     _branchId,
-    currency = "EGP",
+    currency = "USD",
     treasuryId = "tr-1",
     containerId,
+    cashSettlement?: PosCashSettlementResult,
   ) {
     const orderRef = `INV-${orderNumber}`;
     const alreadyExists = (this.state.treasuryTransactions || []).some(
@@ -5206,17 +5471,66 @@ export class ERPStore {
       }
     }
     try {
-      this.addTreasuryTransaction(
-        treasuryId,
-        "sales",
-        numericTotal,
-        currency,
-        `إيرادات مبيعات المطعم - طلب رقم #${orderNumber}`,
-        orderRef,
-        paymentMethod,
-        containerId,
-        true,
-      );
+      const noteBase = `إيرادات مبيعات المطعم - طلب رقم #${orderNumber}`;
+      const fullNote = cashSettlement?.summaryNoteAr
+        ? `${noteBase} | ${cashSettlement.summaryNoteAr}`
+        : noteBase;
+
+      const isMultiDrawerCash =
+        Boolean(cashSettlement) &&
+        paymentMethod === "cash" &&
+        (cashSettlement!.isSplit || cashSettlement!.hasCrossCurrencyChange);
+
+      if (isMultiDrawerCash && cashSettlement) {
+        // Record exact net USD/SSP movement across both physical cash drawers without double-counting total revenue
+        this.addTreasuryTransaction(
+          treasuryId,
+          "sales",
+          cashSettlement.totalUsd,
+          "USD",
+          fullNote,
+          orderRef,
+          "cash",
+          undefined,
+          true,
+        );
+        const tr = this.state.treasuries.find((t) => t.id === treasuryId);
+        if (tr && Array.isArray(tr.containers)) {
+          const usdCnt = tr.containers.find((c) => c.id === "cnt-cash-usd");
+          const sspCnt = tr.containers.find((c) => c.id === "cnt-cash-ssp");
+          if (usdCnt) usdCnt.balance = Number(((usdCnt.balance || 0) + cashSettlement.netUsd).toFixed(2));
+          if (sspCnt) sspCnt.balance = Math.round((sspCnt.balance || 0) + cashSettlement.netSsp);
+        }
+        const latestTx = (this.state.treasuryTransactions || []).find(
+          (tx) => tx.related_entity_id === orderRef && tx.treasury_id === treasuryId,
+        );
+        if (latestTx) {
+          (latestTx as any).cash_settlement = cashSettlement;
+        }
+        this.saveState();
+        this.notify();
+      } else {
+        this.addTreasuryTransaction(
+          treasuryId,
+          "sales",
+          numericTotal,
+          currency,
+          fullNote,
+          orderRef,
+          paymentMethod,
+          containerId,
+          true,
+        );
+        if (cashSettlement) {
+          const latestTx = (this.state.treasuryTransactions || []).find(
+            (tx) => tx.related_entity_id === orderRef && tx.treasury_id === treasuryId,
+          );
+          if (latestTx) {
+            (latestTx as any).cash_settlement = cashSettlement;
+            this.saveState();
+          }
+        }
+      }
     } catch (err) {
       console.error("Error adding treasury transaction for order:", err);
     }
@@ -5957,6 +6271,10 @@ export class ERPStore {
       "إيراد إيجارات المول": "43010100",
       "إيراد تذاكر وألعاب الحديقة": "43020100",
       "إيراد مبيعات المطعم": "43010000",
+      "حجز إيفنت / حفلة": "43020400",
+      "حجز إيفنت": "43020400",
+      "إيرادات الإيفنتات والحفلات": "43020400",
+      "إيراد إيفنتات وحفلات": "43020400",
       "إيراد تشغيل حفلات": "43020300",
       "إيرادات تشغيل بوفيهات وحفلات خارجية": "43020300",
       "إيرادات تشغيل بوفيهات خارجية": "43020300",
@@ -5970,7 +6288,11 @@ export class ERPStore {
       "صرف عهدة": "15010900",
       "إيرادات استثمارية وتمويلية": "41010100",
     };
-    return map[category] || (type === "payment" ? "31010110" : "41020100");
+    const resolved = map[category] || (type === "payment" ? "31010110" : "41020100");
+    if (resolved === "43020400") {
+      this.ensureEventsRevenueAccount();
+    }
+    return resolved;
   }
 
   private syncVoucherPurchaseItemsStock(
@@ -6059,6 +6381,11 @@ export class ERPStore {
       reference_number?: string;
       is_custody?: boolean;
       custody_id?: string;
+      is_event_reservation?: boolean;
+      linked_reservation_id?: string;
+      linked_reservation_number?: string;
+      event_start_datetime?: string;
+      event_end_datetime?: string;
       issued_lang?: "ar" | "en";
     },
   ) {
@@ -6199,6 +6526,17 @@ export class ERPStore {
       ...(normalizedPurchaseItems.length > 0 ? { purchase_items: normalizedPurchaseItems } : {}),
       ...(options?.is_custody ? { is_custody: true } : {}),
       ...(options?.custody_id ? { custody_id: options.custody_id } : {}),
+      ...(options?.is_event_reservation ? { is_event_reservation: true } : {}),
+      ...(options?.linked_reservation_id
+        ? { linked_reservation_id: options.linked_reservation_id }
+        : {}),
+      ...(options?.linked_reservation_number
+        ? { linked_reservation_number: options.linked_reservation_number }
+        : {}),
+      ...(options?.event_start_datetime
+        ? { event_start_datetime: options.event_start_datetime }
+        : {}),
+      ...(options?.event_end_datetime ? { event_end_datetime: options.event_end_datetime } : {}),
       ...(options?.issued_lang ? { issued_lang: options.issued_lang } : {}),
       audit_history: [
         {
@@ -6238,6 +6576,9 @@ export class ERPStore {
         category,
         accountCodeOverride,
       );
+      if (finalAccountCode === "43020400" || options?.is_event_reservation) {
+        this.ensureEventsRevenueAccount();
+      }
       voucher.account_code = finalAccountCode;
 
       const treasuryAccCode =
@@ -8494,6 +8835,29 @@ export class ERPStore {
     return "43010100";
   }
 
+  ensureEventsRevenueAccount(): string {
+    if (!Array.isArray(this.state.accounts)) {
+      this.state.accounts = [...DEFAULT_ACCOUNTS];
+    }
+    const existing = this.state.accounts.find((a) => a.code === "43020400");
+    if (existing) return existing.code;
+    this.state.accounts.push({
+      id: "acc-events-rev-43020400",
+      code: "43020400",
+      name_ar: "إيرادات الإيفنتات والحفلات",
+      name_en: "Events & Parties Revenue",
+      type: "revenue",
+      category: "revenues",
+      parent_code: "43020",
+      level: 4,
+      balance: 0,
+      initial_balance: 0,
+      currency: "USD",
+      status: "active",
+    });
+    return "43020400";
+  }
+
   ensureMallTenantReceivableAccount(): string {
     if (!Array.isArray(this.state.accounts)) {
       this.state.accounts = [...DEFAULT_ACCOUNTS];
@@ -10661,6 +11025,7 @@ export class ERPStore {
     transaction_date?: string;
     transaction_time?: string;
     notes?: string;
+    cash_settlement?: PosCashSettlementResult;
   }) {
     if (!saleData.items || saleData.items.length === 0) {
       throw new Error("سلة التذاكر فارغة!");
@@ -10674,19 +11039,20 @@ export class ERPStore {
       (sum, item) => sum + item.price_usd * item.quantity,
       0,
     );
-    const curr = saleData.currency || "USD";
+    const settlement = saleData.cash_settlement;
+    const rawCurr = settlement ? settlement.primaryCurrency : saleData.currency || "USD";
+    const curr: "USD" | "SSP" = rawCurr === "SSP" ? "SSP" : "USD";
     const actorIdentity = this.resolveCurrentActorIdentity();
     const canOverrideOrderRate = !actorIdentity.isCashier && actorIdentity.canCloseShifts;
-    const shiftDefaultRate =
-      curr === "SSP" ? this.getActiveParkShiftSspRate(shift) : this.getExchangeRate(curr);
-    const rate =
-      curr === "USD"
-        ? 1
-        : canOverrideOrderRate && Number(saleData.exchange_rate) > 0
-          ? Number(saleData.exchange_rate)
-          : shiftDefaultRate;
+    const shiftSspRate = this.getActiveParkShiftSspRate(shift);
+    const resolvedSspRate =
+      canOverrideOrderRate && Number(settlement?.sspRate || saleData.exchange_rate) > 0
+        ? Number(settlement?.sspRate || saleData.exchange_rate)
+        : shiftSspRate;
+    const rate = curr === "USD" ? (settlement ? resolvedSspRate : 1) : resolvedSspRate;
 
-    const totalPaidInCurrency = curr !== "USD" ? Math.round(subtotalUsd * rate) : subtotalUsd;
+    const totalPaidInCurrency =
+      curr === "SSP" ? Math.round(subtotalUsd * resolvedSspRate) : Number(subtotalUsd.toFixed(2));
 
     let customerName = "";
     if (saleData.payment_method === "credit") {
@@ -10722,18 +11088,32 @@ export class ERPStore {
     const txNum = candidateTxNum;
 
     const opTreasuries = this.getParkOperationalTreasuries();
+    const usdCashOp = opTreasuries.find((t) => t.payment_method === "cash" && t.currency === "USD");
+    const sspCashOp = opTreasuries.find((t) => t.payment_method === "cash" && t.currency === "SSP");
     const matchingOpTreasury =
       opTreasuries.find(
         (t) => t.payment_method === saleData.payment_method && t.currency === curr,
-      ) || opTreasuries[0];
+      ) ||
+      usdCashOp ||
+      opTreasuries[0];
 
-    matchingOpTreasury.balance = (matchingOpTreasury.balance || 0) + totalPaidInCurrency;
+    if (settlement && saleData.payment_method === "cash") {
+      if (usdCashOp && settlement.netUsd !== 0) {
+        usdCashOp.balance = Number(((usdCashOp.balance || 0) + settlement.netUsd).toFixed(2));
+      }
+      if (sspCashOp && settlement.netSsp !== 0) {
+        sspCashOp.balance = Math.round((sspCashOp.balance || 0) + settlement.netSsp);
+      }
+    } else {
+      matchingOpTreasury.balance = (matchingOpTreasury.balance || 0) + totalPaidInCurrency;
+    }
 
     const itemNotesArray = saleData.items
       .filter((i) => i.note && i.note.trim())
       .map((i) => `${i.name_ar} [ملاحظة: ${i.note.trim()}]`);
     const combinedNotes = itemNotesArray
       .concat(saleData.notes ? [saleData.notes.trim()] : [])
+      .concat(settlement?.summaryNoteAr ? [settlement.summaryNoteAr] : [])
       .filter(Boolean)
       .join(" | ");
 
@@ -10774,6 +11154,7 @@ export class ERPStore {
       journal_entry_ref: pendingJournalRef,
       created_by: shift.cashier_name || this.state.currentUser || "أمين الصندوق",
       notes: combinedNotes,
+      cash_settlement: settlement,
     };
 
     this.state.parkTicketTransactions = [txRecord, ...(this.state.parkTicketTransactions || [])];
@@ -10783,7 +11164,7 @@ export class ERPStore {
       year: parseInt(txDate.split("-")[0], 10),
       month: parseInt(txDate.split("-")[1], 10),
       category: "garden_ticket",
-      description: `تذاكر دخول الحديقة - ${txNum} (${methodArMap[saleData.payment_method]}) - Rate (المعامل): ${rate}`,
+      description: `تذاكر دخول الحديقة - ${txNum} (${methodArMap[saleData.payment_method]}) - Rate (المعامل): ${resolvedSspRate}`,
       amount: subtotalUsd,
       date: txDate,
       receipt_number: txNum,
@@ -10810,9 +11191,20 @@ export class ERPStore {
     if (!refundReason || !refundReason.trim()) throw new Error("يجب كتابة سبب الإرجاع!");
 
     const opTreasuries = this.getParkOperationalTreasuries();
-    const opTreasury = opTreasuries.find((t) => t.id === tx.operational_treasury_id);
-    if (opTreasury) {
-      opTreasury.balance = (opTreasury.balance || 0) - tx.total_paid_in_currency;
+    if (tx.cash_settlement && tx.payment_method === "cash") {
+      const usdCashOp = opTreasuries.find((t) => t.payment_method === "cash" && t.currency === "USD");
+      const sspCashOp = opTreasuries.find((t) => t.payment_method === "cash" && t.currency === "SSP");
+      if (usdCashOp) {
+        usdCashOp.balance = Number(((usdCashOp.balance || 0) - tx.cash_settlement.netUsd).toFixed(2));
+      }
+      if (sspCashOp) {
+        sspCashOp.balance = Math.round((sspCashOp.balance || 0) - tx.cash_settlement.netSsp);
+      }
+    } else {
+      const opTreasury = opTreasuries.find((t) => t.id === tx.operational_treasury_id);
+      if (opTreasury) {
+        opTreasury.balance = (opTreasury.balance || 0) - tx.total_paid_in_currency;
+      }
     }
 
     const now = new Date();
@@ -10893,12 +11285,29 @@ export class ERPStore {
     // Reverse operational treasury balance if the ticket wasn't already refunded
     if (tx.status !== "refunded") {
       const opTreasuries = this.getParkOperationalTreasuries();
-      const opTreasury = opTreasuries.find((t) => t.id === tx.operational_treasury_id);
-      if (opTreasury) {
-        opTreasury.balance = Math.max(
-          0,
-          (opTreasury.balance || 0) - Number(tx.total_paid_in_currency || 0),
+      if (tx.cash_settlement && tx.payment_method === "cash") {
+        const usdCashOp = opTreasuries.find(
+          (t) => t.payment_method === "cash" && t.currency === "USD",
         );
+        const sspCashOp = opTreasuries.find(
+          (t) => t.payment_method === "cash" && t.currency === "SSP",
+        );
+        if (usdCashOp) {
+          usdCashOp.balance = Number(
+            ((usdCashOp.balance || 0) - tx.cash_settlement.netUsd).toFixed(2),
+          );
+        }
+        if (sspCashOp) {
+          sspCashOp.balance = Math.round((sspCashOp.balance || 0) - tx.cash_settlement.netSsp);
+        }
+      } else {
+        const opTreasury = opTreasuries.find((t) => t.id === tx.operational_treasury_id);
+        if (opTreasury) {
+          opTreasury.balance = Math.max(
+            0,
+            (opTreasury.balance || 0) - Number(tx.total_paid_in_currency || 0),
+          );
+        }
       }
     }
 
@@ -12505,6 +12914,337 @@ export class ERPStore {
     return { voided: true, order_number: orderNum, shift_id: targetShift.id };
   }
 
+  canWaiveRestaurantOrder(orderOrShiftId: any): {
+    allowed: boolean;
+    reason?: string;
+    shift?: RestaurantShift;
+  } {
+    if (orderOrShiftId && typeof orderOrShiftId === "object") {
+      const ord = orderOrShiftId;
+      if (ord.status === "cancelled" || ord.status === "refunded") {
+        return {
+          allowed: false,
+          reason: "لا يمكن عمل ويف (إعفاء) لفاتورة تم إرجاعها أو إلغاؤها مسبقاً.",
+        };
+      }
+      if (
+        ord.is_waived === true ||
+        ord.waived === true ||
+        (typeof ord.notes === "string" && ord.notes.includes("[WAIVED]"))
+      ) {
+        return {
+          allowed: false,
+          reason: "تم عمل ويف (إعفاء) لهذه الفاتورة مسبقاً وقيمتها أصبحت صفراً.",
+        };
+      }
+    }
+
+    const shifts = this.state.restaurantShifts || [];
+    let matchedShift: RestaurantShift | undefined;
+
+    if (typeof orderOrShiftId === "string") {
+      matchedShift = shifts.find(
+        (s) => s.id === orderOrShiftId || s.shift_number === orderOrShiftId,
+      );
+    } else if (orderOrShiftId && typeof orderOrShiftId === "object") {
+      const ord = orderOrShiftId;
+      const ordRef = ord.order_number ? `INV-${ord.order_number}` : "";
+      if (ord.shift_id) {
+        matchedShift = shifts.find((s) => s.id === ord.shift_id);
+      }
+      if (!matchedShift && ord.shift_number) {
+        matchedShift = shifts.find((s) => s.shift_number === ord.shift_number);
+      }
+      if (!matchedShift && ordRef) {
+        matchedShift = shifts.find(
+          (s) =>
+            Array.isArray(s.generated_journal_refs) && s.generated_journal_refs.includes(ordRef),
+        );
+      }
+      if (!matchedShift && ord.created_at) {
+        const orderTime = new Date(ord.created_at).getTime();
+        matchedShift = shifts.find((s) => {
+          const start = new Date(s.start_at).getTime() - 60000;
+          const end = s.end_at ? new Date(s.end_at).getTime() + 60000 : Date.now() + 3600000;
+          return orderTime >= start && orderTime <= end;
+        });
+      }
+    }
+
+    // Only allow fallback to active open shift if the order has no conflicting shift/timestamp before open shift start
+    if (!matchedShift) {
+      const active = this.getActiveRestaurantShift();
+      if (active && active.status === "open") {
+        const ordCreatedAt =
+          orderOrShiftId && typeof orderOrShiftId === "object"
+            ? orderOrShiftId.created_at
+            : undefined;
+        if (
+          !ordCreatedAt ||
+          new Date(ordCreatedAt).getTime() >= new Date(active.start_at).getTime() - 60000
+        ) {
+          matchedShift = active;
+        }
+      }
+    }
+
+    if (!matchedShift || matchedShift.status !== "open") {
+      return {
+        allowed: false,
+        reason:
+          "لا يمكن عمل ويف (إعفاء) للفاتورة بعد إغلاق الوردية. يُسمح بالويف فقط خلال نفس الوردية المفتوحة.",
+      };
+    }
+
+    return { allowed: true, shift: matchedShift };
+  }
+
+  /**
+   * Waive (Comp / Zero-out) a restaurant invoice inside its currently OPEN shift ONLY.
+   * Sets monetary value to 0.00 and reverses treasury/shift sales figures while keeping
+   * all deducted inventory ingredients untouched.
+   */
+  waiveRestaurantOrder(payload: {
+    order_id?: string;
+    order_number: number;
+    amount?: number;
+    currency?: string;
+    payment_method?: string;
+    reason?: string;
+    shift_id?: string;
+    shift_number?: string;
+    created_at?: string;
+    order_snapshot?: any;
+  }) {
+    const check = this.canWaiveRestaurantOrder({
+      ...(payload.order_snapshot || {}),
+      id: payload.order_id || payload.order_snapshot?.id,
+      order_number: payload.order_number,
+      shift_id: payload.shift_id || payload.order_snapshot?.shift_id,
+      shift_number: payload.shift_number || payload.order_snapshot?.shift_number,
+      created_at: payload.created_at || payload.order_snapshot?.created_at,
+    });
+    if (!check.allowed || !check.shift) {
+      throw new Error(
+        check.reason ||
+          "لا يمكن عمل ويف (إعفاء) للفاتورة بعد إغلاق الوردية. يُسمح بالويف فقط خلال نفس الوردية المفتوحة.",
+      );
+    }
+
+    const targetShift = check.shift;
+    const orderNum = Number(payload.order_number || 0);
+    const orderRef = `INV-${orderNum}`;
+    const reason =
+      (payload.reason && payload.reason.trim()) ||
+      "ضيافة / إعفاء فاتورة (Waive) أثناء الوردية المفتوحة";
+    const actor = this.state.currentUser || targetShift.cashier_name || "POS";
+    const nowIso = new Date().toISOString();
+
+    // Find linked sales treasury transaction to reverse ONLY the monetary deposit
+    const salesTx = (this.state.treasuryTransactions || []).find(
+      (tx) =>
+        tx.related_entity_id === orderRef ||
+        (typeof tx.note === "string" && tx.note.includes(`طلب رقم #${orderNum}`)),
+    );
+
+    const waiveAmt = Math.max(0, Number(payload.amount ?? salesTx?.amount ?? 0));
+    const waiveCurrency = String(
+      payload.currency || salesTx?.currency || targetShift.currency || "USD",
+    ).toUpperCase();
+    const pmRaw = String(payload.payment_method || salesTx?.payment_method || "cash").toLowerCase();
+
+    // Reverse the sales treasury transaction and adjust treasury + container balance
+    if (salesTx) {
+      const tr = (this.state.treasuries || []).find((t) => t.id === salesTx.treasury_id);
+      if (tr) {
+        const txCurr = String(salesTx.currency || tr.currency || "USD").toUpperCase();
+        const trCurr = String(tr.currency || "USD").toUpperCase();
+        const rate = txCurr !== trCurr ? this.getExchangeRate(txCurr) || 1 : 1;
+        const deltaInTrCurr =
+          txCurr === trCurr
+            ? Number(salesTx.amount || 0)
+            : trCurr === "USD"
+              ? Number(salesTx.amount || 0) / rate
+              : Number(salesTx.amount || 0) * rate;
+        tr.balance = Math.max(0, Number(tr.balance || 0) - deltaInTrCurr);
+        if ((tr as any).available_balance !== undefined) {
+          (tr as any).available_balance = tr.balance;
+        }
+        if (Array.isArray(tr.containers)) {
+          const cnt =
+            tr.containers.find((c: any) => c.id === (salesTx as any).container_id) ||
+            tr.containers.find(
+              (c: any) =>
+                c.currency === txCurr &&
+                ((pmRaw.includes("card") && c.id.includes("card")) ||
+                  (pmRaw.includes("wallet") && c.id.includes("wallet")) ||
+                  (!pmRaw.includes("card") && !pmRaw.includes("wallet") && c.id.includes("cash"))),
+            ) ||
+            tr.containers.find((c: any) => c.currency === txCurr);
+          if (cnt) {
+            cnt.balance = Math.max(0, Number(cnt.balance || 0) - Number(salesTx.amount || 0));
+          }
+        }
+      }
+      this.state.treasuryTransactions = (this.state.treasuryTransactions || []).filter(
+        (tx) =>
+          tx.id !== salesTx.id &&
+          tx.related_entity_id !== orderRef &&
+          !(typeof tx.note === "string" && tx.note.includes(`طلب رقم #${orderNum}`)),
+      );
+    }
+
+    // Update open restaurant shift monetary totals (order stays recorded with value 0.00; inventory untouched)
+    targetShift.total_sales = Math.max(0, Number(targetShift.total_sales || 0) - waiveAmt);
+    targetShift.net_total = Math.max(
+      0,
+      Number(targetShift.total_sales || 0) - Number(targetShift.total_refunds || 0),
+    );
+    targetShift.waived_orders_count = Number(targetShift.waived_orders_count || 0) + 1;
+    targetShift.total_waived_amount = Number(
+      (Number(targetShift.total_waived_amount || 0) + waiveAmt).toFixed(2),
+    );
+    if (targetShift.payment_breakdown) {
+      if (pmRaw.includes("card")) {
+        targetShift.payment_breakdown.card = Math.max(
+          0,
+          Number(targetShift.payment_breakdown.card || 0) - waiveAmt,
+        );
+      } else if (pmRaw.includes("wallet")) {
+        targetShift.payment_breakdown.wallet = Math.max(
+          0,
+          Number(targetShift.payment_breakdown.wallet || 0) - waiveAmt,
+        );
+      } else {
+        targetShift.payment_breakdown.cash = Math.max(
+          0,
+          Number(targetShift.payment_breakdown.cash || 0) - waiveAmt,
+        );
+      }
+    }
+
+    const existingNotesRaw = String(payload.order_snapshot?.notes || "").trim();
+    const waiveNoteLine = `[WAIVED] ويف/إعفاء فاتورة (القيمة الأصلية: ${waiveAmt} ${waiveCurrency}) - السبب: ${reason} - بدون إرجاع المخزون`;
+    const updatedNotes = existingNotesRaw
+      ? `${existingNotesRaw} | ${waiveNoteLine}`
+      : waiveNoteLine;
+
+    // Update sales_invoices in store if present
+    if (Array.isArray((this.state as any).sales_invoices)) {
+      (this.state as any).sales_invoices = (this.state as any).sales_invoices.map((inv: any) =>
+        inv?.order_number === orderNum || (payload.order_id && inv?.id === payload.order_id)
+          ? {
+              ...inv,
+              total: 0,
+              subtotal: 0,
+              tax: 0,
+              payment_amount: 0,
+              is_waived: true,
+              waived_original_amount: waiveAmt,
+              waived_currency: waiveCurrency,
+              waived_reason: reason,
+              waived_at: nowIso,
+              waived_by: actor,
+              notes: updatedNotes,
+            }
+          : inv,
+      );
+    }
+
+    // Update pos_local_orders in localStorage so invoice remains visible with 0.00 value
+    let beforeOrderSnapshot: any = payload.order_snapshot || null;
+    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+      try {
+        const localOrders = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
+        if (Array.isArray(localOrders)) {
+          const updatedLocal = localOrders.map((o: any) => {
+            const matched =
+              (payload.order_id && o.id === payload.order_id) ||
+              (orderNum > 0 && Number(o.order_number) === orderNum);
+            if (!matched) return o;
+            beforeOrderSnapshot = o;
+            const localNotes = String(o.notes || "").trim();
+            const mergedNotes = localNotes.includes("[WAIVED]")
+              ? localNotes
+              : localNotes
+                ? `${localNotes} | ${waiveNoteLine}`
+                : waiveNoteLine;
+            return {
+              ...o,
+              total: 0,
+              subtotal: 0,
+              tax: 0,
+              payment_amount: 0,
+              is_waived: true,
+              waived_original_amount: waiveAmt,
+              waived_currency: waiveCurrency,
+              waived_reason: reason,
+              waived_at: nowIso,
+              waived_by: actor,
+              notes: mergedNotes,
+            };
+          });
+          localStorage.setItem("pos_local_orders", JSON.stringify(updatedLocal));
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    this.recalculateAccountBalances();
+    this.saveState();
+
+    shiftAuditService.logShiftAction({
+      shift_id: targetShift.id,
+      shift_type: "restaurant",
+      shift_number: targetShift.shift_number,
+      auto_shift_number: targetShift.auto_shift_number,
+      action: "UPDATE",
+      status_before: "open",
+      status_after: "open",
+      cashier_name: targetShift.cashier_name,
+      cashier_id: targetShift.cashier_id,
+      performed_by: actor,
+      details: `ويف / إعفاء فاتورة مطعم (Waive) رقم #${orderNum} وتصفير قيمتها من ${waiveAmt} ${waiveCurrency} إلى 0.00 أثناء الوردية المفتوحة (${targetShift.shift_number}) مع بقاء خصم المخزون كما هو - السبب: ${reason}`,
+      metadata: {
+        waived: true,
+        order_id: payload.order_id,
+        order_number: orderNum,
+        original_amount: waiveAmt,
+        currency: waiveCurrency,
+        inventory_restored: false,
+        reason,
+      },
+    });
+
+    this.logAction(
+      actor,
+      "ويف / إعفاء فاتورة مطعم (Waive)",
+      `تم تصفير القيمة المالية للفاتورة رقم #${orderNum} (Waive) من ${waiveAmt} ${waiveCurrency} إلى 0.00 خلال الوردية المفتوحة (${targetShift.shift_number}) مع بقاء المواد المسحوبة من المخزن كما هي. السبب: ${reason}`,
+      "UPDATE",
+      beforeOrderSnapshot || payload,
+      {
+        waived: true,
+        new_total: 0,
+        original_amount: waiveAmt,
+        currency: waiveCurrency,
+        inventory_restored: false,
+        shift_id: targetShift.id,
+        reason,
+      },
+    );
+
+    this.notify();
+    return {
+      waived: true,
+      order_number: orderNum,
+      shift_id: targetShift.id,
+      original_amount: waiveAmt,
+      currency: waiveCurrency,
+      updated_notes: updatedNotes,
+    };
+  }
+
   // ===========================================================================
   // Employee Custody (صرف وتسوية عهد الموظفين)
   // ===========================================================================
@@ -13088,7 +13828,7 @@ export class ERPStore {
 
   createReservation(payload: {
     customer_name: string;
-    customer_phone: string;
+    customer_phone?: string;
     currency: "USD" | "SSP" | "EGP" | string;
     exchange_rate?: number;
     treasury_id: string;
@@ -13101,9 +13841,16 @@ export class ERPStore {
     issued_lang?: "ar" | "en";
     qr_pass_code?: string;
     welcome_lines?: string[];
+    reservation_type?: "general" | "event";
+    linked_voucher_id?: string;
+    linked_voucher_ref?: string;
+    linked_journal_ref?: string;
+    skipFinancialPosting?: boolean;
   }): FinancialReservation {
     const cleanName = String(payload.customer_name || "").trim();
-    const cleanPhone = String(payload.customer_phone || "").trim();
+    const rawPhone = String(payload.customer_phone || "").trim();
+    const skipPosting = Boolean(payload.skipFinancialPosting);
+    const cleanPhone = rawPhone || (skipPosting ? "—" : "");
     if (!cleanName) throw new Error("يرجى إدخال اسم العميل.");
     if (!cleanPhone) throw new Error("يرجى إدخال رقم تليفون العميل.");
 
@@ -13147,64 +13894,71 @@ export class ERPStore {
 
     const nowIso = new Date().toISOString();
     const seq = this.state.reservations.length + 1;
-    const reservationNumber = `RES-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
-    const statement = String(payload.statement || "حجز مسبق (تذاكر حديقة / مطعم)").trim();
+    const isEventReservation = payload.reservation_type === "event";
+    const reservationNumber = `${isEventReservation ? "EVT" : "RES"}-${new Date().getFullYear()}-${String(seq).padStart(4, "0")}`;
+    const statement = String(
+      payload.statement || (isEventReservation ? "حجز إيفنت / حفلة" : "حجز مسبق (تذاكر حديقة / مطعم)"),
+    ).trim();
 
-    // Deposit reservation cash into the selected treasury ONCE right now
-    const { delta: treasuryDelta, txCurrency } = this.computeTreasuryPostingAmount(
-      totalAmount,
-      currency,
-      rate,
-      treasury,
-    );
-    this.addTreasuryTransaction(
-      treasury.id,
-      "deposit",
-      treasuryDelta,
-      txCurrency,
-      `استلام مبلغ حجز #${reservationNumber} - العميل: ${cleanName} (${cleanPhone}) - ${statement}`,
-      reservationNumber,
-      "cash",
-      undefined,
-      true,
-    );
-    const createdTx = (this.state.treasuryTransactions || []).find(
-      (tx) => tx.related_entity_id === reservationNumber && tx.treasury_id === treasury.id,
-    );
+    let createdTx: any = undefined;
+    let treasuryDelta: number | undefined = undefined;
+    let txCurrency: string | undefined = undefined;
+    let postedJeRef: string | undefined = payload.linked_journal_ref;
 
-    // Post balanced accounting Journal Entry: Debit Treasury / Credit Unearned Reservations Liability (21050)
-    const liabilityCode = this.ensureReservationLiabilityAccount();
-    const treasuryAccountCode = treasury.account_code || "101000";
-    const jeRef = `JE-${reservationNumber}`;
-    let postedJeRef: string | undefined = jeRef;
-    try {
-      const je = this.addJournalEntry(
-        `استلام حجز #${reservationNumber} - العميل: ${cleanName} - ${statement}`,
-        [
-          {
-            account_code: treasuryAccountCode,
-            debit: totalAmount,
-            credit: 0,
-            currency,
-            rate,
-            description: `إيداع مبلغ الحجز #${reservationNumber} في ${treasury.name_ar}`,
-          },
-          {
-            account_code: liabilityCode,
-            debit: 0,
-            credit: totalAmount,
-            currency,
-            rate,
-            description: `التزام حجز عميل #${reservationNumber} - ${cleanName} (حديقة: ${parkAmt} | مطعم: ${restAmt})`,
-          },
-        ],
-        jeRef,
-        currency,
-        nowIso.split("T")[0],
+    if (!skipPosting) {
+      // Deposit reservation cash into the selected treasury ONCE right now
+      const computed = this.computeTreasuryPostingAmount(totalAmount, currency, rate, treasury);
+      treasuryDelta = computed.delta;
+      txCurrency = computed.txCurrency;
+      this.addTreasuryTransaction(
+        treasury.id,
+        "deposit",
+        treasuryDelta,
+        txCurrency,
+        `استلام مبلغ حجز #${reservationNumber} - العميل: ${cleanName} (${cleanPhone}) - ${statement}`,
+        reservationNumber,
+        "cash",
+        undefined,
+        true,
       );
-      postedJeRef = je?.reference || jeRef;
-    } catch (err) {
-      console.warn("Could not post reservation journal entry:", err);
+      createdTx = (this.state.treasuryTransactions || []).find(
+        (tx) => tx.related_entity_id === reservationNumber && tx.treasury_id === treasury.id,
+      );
+
+      // Post balanced accounting Journal Entry: Debit Treasury / Credit Unearned Reservations Liability (21050)
+      const liabilityCode = this.ensureReservationLiabilityAccount();
+      const treasuryAccountCode = treasury.account_code || "101000";
+      const jeRef = `JE-${reservationNumber}`;
+      postedJeRef = jeRef;
+      try {
+        const je = this.addJournalEntry(
+          `استلام حجز #${reservationNumber} - العميل: ${cleanName} - ${statement}`,
+          [
+            {
+              account_code: treasuryAccountCode,
+              debit: totalAmount,
+              credit: 0,
+              currency,
+              rate,
+              description: `إيداع مبلغ الحجز #${reservationNumber} في ${treasury.name_ar}`,
+            },
+            {
+              account_code: liabilityCode,
+              debit: 0,
+              credit: totalAmount,
+              currency,
+              rate,
+              description: `التزام حجز عميل #${reservationNumber} - ${cleanName} (حديقة: ${parkAmt} | مطعم: ${restAmt})`,
+            },
+          ],
+          jeRef,
+          currency,
+          nowIso.split("T")[0],
+        );
+        postedJeRef = je?.reference || jeRef;
+      } catch (err) {
+        console.warn("Could not post reservation journal entry:", err);
+      }
     }
 
     const record: FinancialReservation = {
@@ -13240,6 +13994,9 @@ export class ERPStore {
       treasury_delta_posted: treasuryDelta,
       treasury_currency_posted: txCurrency,
       journal_entry_ref: postedJeRef,
+      reservation_type: isEventReservation ? "event" : "general",
+      linked_voucher_id: payload.linked_voucher_id,
+      linked_voucher_ref: payload.linked_voucher_ref,
       settlements: [],
       created_at: nowIso,
       created_by: this.state.currentUser || "admin",
@@ -13247,13 +14004,22 @@ export class ERPStore {
       updated_by: this.state.currentUser || "admin",
     };
 
+    // Link back to originating voucher when created from a Park Event Receipt Voucher
+    if (payload.linked_voucher_id && Array.isArray(this.state.vouchers)) {
+      const linkedVch = this.state.vouchers.find((v) => v.id === payload.linked_voucher_id);
+      if (linkedVch) {
+        linkedVch.linked_reservation_id = record.id;
+        linkedVch.linked_reservation_number = record.reservation_number;
+      }
+    }
+
     this.clearEntityDeletion("reservations", record.id);
     this.state.reservations.unshift(record);
     this.saveState();
     this.logAction(
       this.state.currentUser || "admin",
-      "إنشاء حجز مالي",
-      `تم تسجيل حجز رقم ${reservationNumber} للعميل ${cleanName} بمبلغ ${totalAmount} ${currency} وإيداعه في ${treasury.name_ar}`,
+      isEventReservation ? "إنشاء حجز إيفنت / حفلة" : "إنشاء حجز مالي",
+      `تم تسجيل ${isEventReservation ? "حجز إيفنت" : "حجز"} رقم ${reservationNumber} للعميل ${cleanName} بمبلغ ${totalAmount} ${currency}${payload.linked_voucher_ref ? ` (مرتبط بسند #${payload.linked_voucher_ref})` : ` وإيداعه في ${treasury.name_ar}`}`,
       "CREATE",
       null,
       record,

@@ -398,15 +398,20 @@ function AdminLayout({ children }: { children?: ReactNode }) {
     role?: string;
     permissions?: Record<string, any>;
     permissionsManaged?: boolean;
-  } | null>(() => getInitialCachedAdminUser());
-  const [authChecking, setAuthChecking] = useState(() => !getInitialCachedAdminUser());
+  } | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isMounted, setIsMounted] = useState(() => typeof window !== "undefined");
+  const [isMounted, setIsMounted] = useState(false);
   // TEMP_ROLE_PREVIEW: Triggers re-evaluation of effectiveUser when switching preview role
   const [tempPreviewTick, setTempPreviewTick] = useState(0);
 
   useEffect(() => {
     setIsMounted(true);
+    const immediateCached = getInitialCachedAdminUser();
+    if (immediateCached) {
+      setUser(immediateCached);
+      setAuthChecking(false);
+    }
   }, []);
 
   useEffect(() => {

@@ -40,14 +40,20 @@ export function ParkCashierTreasuryModal({ isOpen, onClose, onOpenCloseShift }: 
 
   const totalUsd = useMemo(() => {
     return shiftTransactions
-      .filter((tx) => tx.currency === "USD" && tx.status !== "refunded")
-      .reduce((sum, tx) => sum + tx.total_paid_in_currency, 0);
+      .filter((tx) => tx.status !== "refunded")
+      .reduce((sum, tx) => {
+        if (tx.cash_settlement) return sum + Number(tx.cash_settlement.netUsd || 0);
+        return tx.currency === "USD" ? sum + tx.total_paid_in_currency : sum;
+      }, 0);
   }, [shiftTransactions]);
 
   const totalSsp = useMemo(() => {
     return shiftTransactions
-      .filter((tx) => tx.currency === "SSP" && tx.status !== "refunded")
-      .reduce((sum, tx) => sum + tx.total_paid_in_currency, 0);
+      .filter((tx) => tx.status !== "refunded")
+      .reduce((sum, tx) => {
+        if (tx.cash_settlement) return sum + Number(tx.cash_settlement.netSsp || 0);
+        return tx.currency === "SSP" ? sum + tx.total_paid_in_currency : sum;
+      }, 0);
   }, [shiftTransactions]);
 
   const handlePrintReport = () => {

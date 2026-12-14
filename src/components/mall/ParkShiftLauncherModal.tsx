@@ -103,7 +103,7 @@ export function ParkShiftLauncherModal({
         `وردية حديقة #${shiftIndex} - ${new Date().toLocaleDateString("ar-EG")}`,
       );
       setOpeningBalance("0");
-      setShiftExchangeRate("");
+      setShiftExchangeRate(referenceSspRate > 0 ? String(referenceSspRate) : "");
       setShiftNotes("");
 
       if (isCashier) {

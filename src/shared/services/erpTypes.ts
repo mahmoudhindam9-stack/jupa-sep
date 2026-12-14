@@ -1,3 +1,5 @@
+import type { PosCashSettlementResult } from "../utils/posCashSettlement";
+
 export interface Branch {
   id: string;
   name: string;
@@ -231,6 +233,11 @@ export interface Voucher {
   deleted_reason?: string;
   is_custody?: boolean;
   custody_id?: string;
+  is_event_reservation?: boolean;
+  linked_reservation_id?: string;
+  linked_reservation_number?: string;
+  event_start_datetime?: string;
+  event_end_datetime?: string;
   issued_lang?: "ar" | "en";
 }
 
@@ -860,6 +867,7 @@ export interface ParkTicketTransaction {
   journal_entry_ref?: string;
   created_by?: string;
   notes?: string;
+  cash_settlement?: PosCashSettlementResult;
 }
 
 export interface ParkShift {
@@ -944,6 +952,8 @@ export interface RestaurantShift {
   reservation_settlement_customer?: string;
   grand_total_amount?: number;
   cash_variance?: number;
+  waived_orders_count?: number;
+  total_waived_amount?: number;
 }
 
 export interface RestaurantRefundRecord {
@@ -1081,6 +1091,9 @@ export interface FinancialReservation {
   treasury_delta_posted?: number;
   treasury_currency_posted?: string;
   journal_entry_ref?: string;
+  reservation_type?: "general" | "event";
+  linked_voucher_id?: string;
+  linked_voucher_ref?: string;
   settlements: ReservationSettlementRecord[];
   created_at: string;
   created_by: string;
@@ -1154,4 +1167,5 @@ export interface ERPStoreState {
   deletedEmployeeIds?: string[];
   production_golive_reset_2026_12_06?: boolean;
   productionResetEpoch?: number;
+  pre_dec4_cleanup_2026_12_04?: boolean;
 }

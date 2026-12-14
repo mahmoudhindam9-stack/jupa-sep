@@ -129,6 +129,23 @@ class ShiftAuditService {
   }
 
   /**
+   * Purge local shift audit logs older than cutoffDate (YYYY-MM-DD) plus any internal sync bloat rows
+   */
+  purgeLocalLogsBeforeDate(cutoffDateStr: string): number {
+    this.initLocalLogs();
+    const cutoffTs = Date.parse(`${cutoffDateStr.slice(0, 10)}T00:00:00.000Z`);
+    const before = this.localLogs.length;
+    this.localLogs = this.localLogs.filter((entry) => {
+      if (isInternalSyncShiftRecord(entry)) return false;
+      const entryTs = Date.parse(entry.client_timestamp || entry.created_at || "");
+      if (!Number.isFinite(entryTs)) return false;
+      return entryTs >= cutoffTs;
+    });
+    this.saveLocalLogs();
+    return Math.max(0, before - this.localLogs.length);
+  }
+
+  /**
    * Log a shift action to Supabase and persistent local storage
    */
   async logShiftAction(payload: LogShiftActionPayload): Promise<ShiftAuditLogEntry> {
@@ -158,6 +175,11 @@ class ShiftAuditService {
       created_at: nowIso,
       synced_to_supabase: false,
     };
+
+    // Never persist internal directory sync / reset markers into shift_audit_logs
+    if (isInternalSyncShiftRecord(logEntry)) {
+      return logEntry;
+    }
 
     // Prepend to local memory and persistent storage immediately
     this.localLogs.unshift(logEntry);

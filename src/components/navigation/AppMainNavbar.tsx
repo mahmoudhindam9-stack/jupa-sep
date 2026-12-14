@@ -22,7 +22,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { CurrencySwitcher } from "@/components/CurrencySwitcher";
 import { CURRENT_VERSION } from "@/shared/config/version";
-import { useSettings } from "@/hooks/use-settings";
+import { useSettings, type Currency } from "@/hooks/use-settings";
 import { useToast } from "@/hooks/use-toast";
 import {
   getAppSyncStatus,
@@ -58,6 +58,7 @@ interface AppMainNavbarProps {
   pendingQrCount?: number;
   onQrBadgeClick?: () => void;
   extraActions?: React.ReactNode;
+  allowedCurrencies?: Currency[];
 }
 
 export function AppMainNavbar({
@@ -70,6 +71,7 @@ export function AppMainNavbar({
   pendingQrCount = 0,
   onQrBadgeClick,
   extraActions,
+  allowedCurrencies,
 }: AppMainNavbarProps) {
   const { lang } = useSettings();
   const { toast } = useToast();
@@ -281,7 +283,7 @@ export function AppMainNavbar({
         )}
 
         <LanguageSwitcher compact />
-        <CurrencySwitcher compact />
+        <CurrencySwitcher compact allowedCurrencies={allowedCurrencies} />
         <ThemeToggle />
         <PWAInstallButton />
 

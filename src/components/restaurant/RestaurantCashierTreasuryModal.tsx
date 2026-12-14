@@ -2,7 +2,8 @@ import React, { useMemo, useState } from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Wallet, DollarSign, Coins, Lock, Printer, X, Trash2 } from "lucide-react";
+import { Wallet, DollarSign, Coins, Lock, Printer, X, Trash2, BadgePercent } from "lucide-react";
+import { Input } from "@/components/ui/input";
 import { erpStore, RestaurantShift } from "@/shared/services/erpStore";
 import { canCurrentUserCloseShift } from "@/shared/services/userAuthorization";
 import { useSettings } from "@/hooks/use-settings";
@@ -12,6 +13,7 @@ import { printRawHtml } from "@/shared/utils/printAccountingDocument";
 import {
   getOrderCurrency,
   getOrderOriginalAmount,
+  isOrderWaived,
 } from "@/components/treasury/CashierTreasuryModals";
 
 interface RestaurantCashierTreasuryModalProps {
@@ -30,6 +32,10 @@ export function RestaurantCashierTreasuryModal({
   const { exchangeRates } = useSettings();
   const { toast } = useToast();
   const [refreshTick, setRefreshTick] = useState(0);
+  const [waiveTargetOrder, setWaiveTargetOrder] = useState<any | null>(null);
+  const [waiveReason, setWaiveReason] = useState(
+    "ضيافة / إعفاء فاتورة (Waive) أثناء الوردية المفتوحة",
+  );
   const erpState = erpStore.getState();
   const activeShift: RestaurantShift | null =
     erpStore.getActiveRestaurantShift() ||
@@ -78,6 +84,66 @@ export function RestaurantCashierTreasuryModal({
         variant: "destructive",
         title: "تعذر حذف الفاتورة (Void)",
         description: err.message || "حدث خطأ أثناء حذف الفاتورة",
+      });
+    }
+  };
+
+  const handleConfirmWaiveActiveShiftOrder = async () => {
+    const order = waiveTargetOrder;
+    if (!order) return;
+    if (!activeShift || activeShift.status !== "open") {
+      toast({
+        variant: "destructive",
+        title: "تعذر عمل ويف للفاتورة (Waive)",
+        description:
+          "لا يمكن عمل ويف للفاتورة بعد إغلاق الوردية. يُسمح بالويف فقط خلال نفس الوردية المفتوحة.",
+      });
+      return;
+    }
+    try {
+      const orderCurr = getOrderCurrency(order, erpState.treasuryTransactions) || "USD";
+      const orderAmt = getOrderOriginalAmount(
+        order,
+        exchangeRates,
+        erpState.treasuryTransactions,
+      );
+      const res = erpStore.waiveRestaurantOrder({
+        order_id: order.id,
+        order_number: order.order_number,
+        shift_id: activeShift.id,
+        shift_number: activeShift.shift_number,
+        amount: orderAmt,
+        currency: orderCurr,
+        payment_method: order.payment_method || "cash",
+        reason: waiveReason.trim() || "ضيافة / إعفاء فاتورة (Waive) أثناء الوردية المفتوحة",
+        created_at: order.created_at,
+        order_snapshot: order,
+      });
+      // Sync zeroed monetary value to Supabase without restoring inventory
+      try {
+        await supabase
+          .from("orders")
+          .update({
+            total: 0,
+            subtotal: 0,
+            tax: 0,
+            notes: res.updated_notes,
+          })
+          .eq("id", order.id);
+      } catch {
+        // local storage already updated
+      }
+      setWaiveTargetOrder(null);
+      setRefreshTick((t) => t + 1);
+      toast({
+        title: "تم عمل ويف للفاتورة (0.00) ✓",
+        description: `تم تصفير قيمة الفاتورة #${order.order_number || order.id} مع بقاء خصم المخزون كما هو.`,
+      });
+    } catch (err: any) {
+      toast({
+        variant: "destructive",
+        title: "تعذر عمل ويف للفاتورة (Waive)",
+        description: err.message || "حدث خطأ أثناء تصفير قيمة الفاتورة",
       });
     }
   };
@@ -187,7 +253,7 @@ export function RestaurantCashierTreasuryModal({
                   <td>${o.created_at ? new Date(o.created_at).toLocaleTimeString("ar-EG") : "-"}</td>
                   <td>${o.payment_method === "card" ? "بطاقة بنكية" : o.payment_method === "wallet" ? "محفظة إلكترونية" : "نقدي"}</td>
                   <td>${Number(amt || 0).toLocaleString()} ${curr}</td>
-                  <td>${o.status === "cancelled" ? "مرتجع" : "مكتمل"}</td>
+                  <td>${o.status === "cancelled" ? "مرتجع" : isOrderWaived(o) ? "ويف / معفاة (0.00)" : "مكتمل"}</td>
                 </tr>`;
               })
               .join("")}
@@ -321,6 +387,7 @@ export function RestaurantCashierTreasuryModal({
                   shiftOrders.map((order: any) => {
                     const isCancelled =
                       order.status === "cancelled" || order.status === "refunded";
+                    const isWaived = isOrderWaived(order);
                     const orderCurr = getOrderCurrency(order, erpState.treasuryTransactions);
                     const orderAmt = getOrderOriginalAmount(
                       order,
@@ -333,7 +400,7 @@ export function RestaurantCashierTreasuryModal({
                         key={order.id}
                         className="px-4 py-3 flex items-center justify-between hover:bg-muted/40 transition text-xs"
                       >
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2.5 flex-wrap">
                           <span className="font-mono font-black text-primary">
                             #{order.order_number || order.id}
                           </span>
@@ -355,13 +422,20 @@ export function RestaurantCashierTreasuryModal({
                               مرتجع
                             </Badge>
                           )}
+                          {isWaived && (
+                            <Badge className="bg-violet-600 text-white text-[10px]">
+                              ويف (0.00)
+                            </Badge>
+                          )}
                         </div>
-                        <div className="flex items-center gap-3">
+                        <div className="flex items-center gap-2 flex-wrap justify-end">
                           <span
                             className={`font-black font-mono ${
                               isCancelled
                                 ? "line-through text-muted-foreground"
-                                : "text-emerald-600 dark:text-emerald-400"
+                                : isWaived
+                                  ? "text-violet-600 dark:text-violet-400"
+                                  : "text-emerald-600 dark:text-emerald-400"
                             }`}
                           >
                             {Number(orderAmt || 0).toLocaleString()} {orderCurr}
@@ -374,17 +448,34 @@ export function RestaurantCashierTreasuryModal({
                                 })
                               : ""}
                           </span>
-                          {!isCancelled && activeShift?.status === "open" && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => void handleVoidActiveShiftOrder(order)}
-                              className="h-6 px-2 rounded-lg text-[10px] font-black gap-1 border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 cursor-pointer"
-                              title="حذف الفاتورة (Void) مع بقاء العملية مسجلة في سجل العمليات"
-                            >
-                              <Trash2 size={11} />
-                              <span>حذف Void</span>
-                            </Button>
+                          {!isCancelled && !isWaived && activeShift?.status === "open" && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setWaiveReason(
+                                    "ضيافة / إعفاء فاتورة (Waive) أثناء الوردية المفتوحة",
+                                  );
+                                  setWaiveTargetOrder(order);
+                                }}
+                                className="h-6 px-2 rounded-lg text-[10px] font-black gap-1 border-violet-500/45 bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-300 cursor-pointer"
+                                title="ويف الفاتورة (تصفير القيمة المالية إلى 0.00 مع بقاء خصم المخزون كما هو — متاح فقط أثناء الوردية المفتوحة)"
+                              >
+                                <BadgePercent size={11} />
+                                <span>ويف Waive</span>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => void handleVoidActiveShiftOrder(order)}
+                                className="h-6 px-2 rounded-lg text-[10px] font-black gap-1 border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 cursor-pointer"
+                                title="حذف الفاتورة (Void) مع بقاء العملية مسجلة في سجل العمليات"
+                              >
+                                <Trash2 size={11} />
+                                <span>حذف Void</span>
+                              </Button>
+                            </>
                           )}
                         </div>
                       </div>
@@ -394,6 +485,42 @@ export function RestaurantCashierTreasuryModal({
               </div>
             </div>
           </div>
+
+          {waiveTargetOrder && (
+            <div className="p-3 rounded-2xl border-2 border-violet-500/40 bg-violet-500/10 space-y-2 text-xs">
+              <div className="font-black text-violet-800 dark:text-violet-300 flex items-center gap-1.5">
+                <BadgePercent size={14} />
+                <span>
+                  تأكيد ويف الفاتورة #{waiveTargetOrder.order_number || waiveTargetOrder.id} (تصفير
+                  القيمة إلى 0.00 دون إرجاع المخزون)
+                </span>
+              </div>
+              <Input
+                value={waiveReason}
+                onChange={(e) => setWaiveReason(e.target.value)}
+                placeholder="سبب الويف / الإعفاء..."
+                className="h-8 text-xs font-bold bg-background rounded-xl"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setWaiveTargetOrder(null)}
+                  className="h-7 px-3 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  إلغاء
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={!waiveReason.trim()}
+                  onClick={() => void handleConfirmWaiveActiveShiftOrder()}
+                  className="h-7 px-3 rounded-xl text-xs font-black bg-violet-600 hover:bg-violet-700 text-white cursor-pointer"
+                >
+                  تأكيد ويف الفاتورة (0.00)
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>

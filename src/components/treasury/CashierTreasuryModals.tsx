@@ -32,12 +32,21 @@ export function getOrderCurrency(order: any, erpTransactions?: any[]): string {
   return "EGP";
 }
 
+export function isOrderWaived(order: any): boolean {
+  if (!order) return false;
+  if (order.is_waived === true || order.waived === true) return true;
+  if (typeof order.notes === "string" && order.notes.includes("[WAIVED]")) return true;
+  return false;
+}
+
 export function getOrderOriginalAmount(
   order: any,
   _rates?: Record<string, number>,
   erpTransactions?: any[],
 ): number {
-  if (!order || order.total === undefined || order.total === null) return 0;
+  if (!order) return 0;
+  if (isOrderWaived(order)) return 0;
+  if (order.total === undefined || order.total === null) return 0;
   if (Number(order.payment_amount) > 0) {
     return Number(order.payment_amount);
   }

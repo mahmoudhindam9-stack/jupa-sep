@@ -199,6 +199,7 @@ const DEPARTMENT_PRESETS: Record<VoucherDepartmentKey, DepartmentPreset> = {
     ],
     defaultReceiptCategories: [
       { name: "إيراد تذاكر وألعاب الحديقة", account_code: "43020100" },
+      { name: "حجز إيفنت / حفلة", account_code: "43020400" },
       { name: "إيرادات تشغيل بوفيهات وحفلات خارجية", account_code: "43020300" },
       { name: "تسوية عهد وأمانات", account_code: "41010110" },
     ],
@@ -235,6 +236,25 @@ const isGoodsPurchaseCategory = (cat: string) => {
     normalized.includes("شراء خامات") ||
     normalized.includes("شراء بضاعة")
   );
+};
+
+const isParkEventCategory = (cat: string) => {
+  const normalized = String(cat || "").trim();
+  return (
+    normalized === "حجز إيفنت / حفلة" ||
+    normalized === "حجز إيفنت" ||
+    normalized === "إيرادات الإيفنتات والحفلات" ||
+    normalized.includes("إيفنت")
+  );
+};
+
+const getDefaultEventDateRange = () => {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const fmt = (d: Date) =>
+    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const start = new Date();
+  const end = new Date(start.getTime() + 4 * 60 * 60 * 1000);
+  return { start: fmt(start), end: fmt(end) };
 };
 
 interface VouchersLedgerSectionProps {
@@ -331,6 +351,16 @@ export function VouchersLedgerSection({
 
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("");
   const [isCustodyDisbursement, setIsCustodyDisbursement] = useState<boolean>(false);
+
+  // Park Event Reservation State (حجز إيفنت / حفلة في سندات قبض الحديقة -> مربع الحجوزات)
+  const [isEventReservation, setIsEventReservation] = useState<boolean>(false);
+  const [eventTitle, setEventTitle] = useState<string>("");
+  const [eventStartDatetime, setEventStartDatetime] = useState<string>(
+    () => getDefaultEventDateRange().start,
+  );
+  const [eventEndDatetime, setEventEndDatetime] = useState<string>(
+    () => getDefaultEventDateRange().end,
+  );
 
   // Counterparty Account Statement Modal State (Supplier or Customer)
   const [statementTarget, setStatementTarget] = useState<{
@@ -579,6 +609,11 @@ export function VouchersLedgerSection({
     setIsAddingCustomer(false);
     setSelectedEmployeeId("");
     setIsCustodyDisbursement(false);
+    setIsEventReservation(false);
+    setEventTitle("");
+    const defEvRange = getDefaultEventDateRange();
+    setEventStartDatetime(defEvRange.start);
+    setEventEndDatetime(defEvRange.end);
     setPurchaseItems([]);
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
@@ -601,6 +636,11 @@ export function VouchersLedgerSection({
     setSelectedSupplierId("");
     setSelectedCustomerId("");
     setSelectedEmployeeId("");
+    setIsEventReservation(false);
+    setEventTitle("");
+    const defEvRange = getDefaultEventDateRange();
+    setEventStartDatetime(defEvRange.start);
+    setEventEndDatetime(defEvRange.end);
     setPurchaseItems([]);
     setWizardStep("select_dept");
   };
@@ -618,6 +658,9 @@ export function VouchersLedgerSection({
     };
     setFormCategory(firstCat.name);
     setFormAccountCode(firstCat.account_code);
+    setIsEventReservation(
+      formType === "receipt" && chosenDept === "park" && isParkEventCategory(firstCat.name),
+    );
 
     const defTr = resolveDefaultTreasuryForDepartment(chosenDept);
     if (defTr) {
@@ -765,6 +808,16 @@ export function VouchersLedgerSection({
           (v.is_custody || v.category === "صرف عهدة موظف" || v.account_code === "15010900"),
       ),
     );
+    const isEvt = Boolean(
+      vType === "receipt" &&
+        vDept === "park" &&
+        (v.is_event_reservation || isParkEventCategory(v.category) || v.account_code === "43020400"),
+    );
+    setIsEventReservation(isEvt);
+    setEventTitle(isEvt ? v.notes || "" : "");
+    const defEvRange = getDefaultEventDateRange();
+    setEventStartDatetime(v.event_start_datetime || defEvRange.start);
+    setEventEndDatetime(v.event_end_datetime || defEvRange.end);
     setPurchaseItems(
       Array.isArray(v.purchase_items)
         ? v.purchase_items.map((it) => ({ ...it }))
@@ -819,6 +872,14 @@ export function VouchersLedgerSection({
         setIsCustodyDisbursement(true);
       } else if (isCustodyDisbursement) {
         setIsCustodyDisbursement(false);
+      }
+    }
+    if (formType === "receipt" && formDepartment === "park") {
+      if (isParkEventCategory(catName)) {
+        erpStore.ensureEventsRevenueAccount();
+        setIsEventReservation(true);
+      } else if (isEventReservation) {
+        setIsEventReservation(false);
       }
     }
     const matched = availableCategories.find((c) => c.name === catName);
@@ -1495,6 +1556,15 @@ export function VouchersLedgerSection({
           setIsAddModalOpen(false);
         }
       } else {
+        const shouldBookEventReservation =
+          formType === "receipt" &&
+          formDepartment === "park" &&
+          (isEventReservation || isParkEventCategory(formCategory) || formAccountCode === "43020400");
+
+        const resolvedAccountCodeForSave = shouldBookEventReservation
+          ? erpStore.ensureEventsRevenueAccount()
+          : formAccountCode;
+
         const created = erpStore.createVoucher(
           formType,
           formCategory.trim(),
@@ -1505,7 +1575,7 @@ export function VouchersLedgerSection({
           formAttachment.trim() || undefined,
           formCurrency,
           rateNum,
-          formAccountCode,
+          resolvedAccountCodeForSave,
           {
             department: formDepartment,
             beneficiary:
@@ -1517,7 +1587,7 @@ export function VouchersLedgerSection({
             beneficiary_phone: effectivePhone,
             employee_id: selectedEmployeeId || undefined,
             employee_name: employeeObj?.name || undefined,
-            notes: formNotes.trim() || undefined,
+            notes: formNotes.trim() || eventTitle.trim() || undefined,
             supplier_id: selectedSupplierId || undefined,
             supplier_name: supplierObj?.name_ar || undefined,
             supplier_account_code: supplierObj?.account_code || undefined,
@@ -1530,6 +1600,9 @@ export function VouchersLedgerSection({
             purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
             is_custody:
               formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
+            is_event_reservation: shouldBookEventReservation || undefined,
+            event_start_datetime: shouldBookEventReservation ? eventStartDatetime : undefined,
+            event_end_datetime: shouldBookEventReservation ? eventEndDatetime : undefined,
             issued_lang: activeVoucherLang,
           },
         );
@@ -1555,6 +1628,43 @@ export function VouchersLedgerSection({
           });
         }
 
+        let createdEventReservation: any = null;
+        if (shouldBookEventReservation) {
+          const eventCustomerName =
+            customerObj?.name_ar ||
+            formBeneficiary.trim() ||
+            eventTitle.trim() ||
+            "عميل حجز إيفنت";
+          const eventStatement =
+            eventTitle.trim() ||
+            formDescription.trim() ||
+            formNotes.trim() ||
+            "حجز إيفنت / حفلة - حديقة جوبا";
+          try {
+            createdEventReservation = erpStore.createReservation({
+              customer_name: eventCustomerName,
+              customer_phone: effectivePhone || customerObj?.phone || "—",
+              currency: formCurrency,
+              exchange_rate: rateNum,
+              treasury_id: formTreasuryId,
+              park_tickets_amount: paidAmt,
+              restaurant_amount: 0,
+              total_amount: paidAmt,
+              start_datetime: eventStartDatetime || getDefaultEventDateRange().start,
+              end_datetime: eventEndDatetime || getDefaultEventDateRange().end,
+              statement: eventStatement,
+              issued_lang: activeVoucherLang,
+              reservation_type: "event",
+              linked_voucher_id: created.id,
+              linked_voucher_ref: created.reference_number,
+              linked_journal_ref: created.journal_reference,
+              skipFinancialPosting: true,
+            });
+          } catch (resErr) {
+            console.warn("Could not auto-create event reservation:", resErr);
+          }
+        }
+
         if (activeDraftId) {
           saveVoucherDraftsList(voucherDrafts.filter((d) => d.id !== activeDraftId));
           setActiveDraftId(null);
@@ -1563,11 +1673,15 @@ export function VouchersLedgerSection({
         toast.success(
           createdCustody
             ? `تم صرف العهدة #${createdCustody.custody_number} للموظف ${employeeObj?.name} وترحيل سند الصرف #${created.reference_number} بنجاح`
-            : `تم حفظ وترحيل ${formType === "receipt" ? "سند القبض" : "سند الصرف"} #${created.reference_number} بنجاح`,
+            : createdEventReservation
+              ? `تم حفظ سند القبض #${created.reference_number} وتسجيل حجز الإيفنت #${createdEventReservation.reservation_number} تلقائياً في مربع الحجوزات`
+              : `تم حفظ وترحيل ${formType === "receipt" ? "سند القبض" : "سند الصرف"} #${created.reference_number} بنجاح`,
         );
         triggerVoucherWhatsApp(created);
         setConfirmAction(null);
         setIsCustodyDisbursement(false);
+        setIsEventReservation(false);
+        setEventTitle("");
         loadData();
         if (shouldPrintAfterSave) {
           setPrintedVoucherAfterPost(created);
@@ -3072,6 +3186,100 @@ export function VouchersLedgerSection({
                       />
                     </div>
                   </div>
+
+                  {/* PARK EVENT RESERVATION CARD (خانة حجز إيفنت في سندات قبض الحديقة) */}
+                  {formType === "receipt" && formDepartment === "park" && (
+                    <div
+                      className={`rounded-2xl border-2 p-3 transition-all ${
+                        isEventReservation
+                          ? "border-violet-500 bg-violet-50/70 dark:bg-violet-950/25"
+                          : "border-violet-300/60 bg-violet-50/30 dark:bg-violet-950/10 hover:border-violet-400"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2.5 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={isEventReservation}
+                            onChange={(e) => {
+                              const next = e.target.checked;
+                              setIsEventReservation(next);
+                              if (next) {
+                                const code = erpStore.ensureEventsRevenueAccount();
+                                setFormCategory("حجز إيفنت / حفلة");
+                                setFormAccountCode(code);
+                                if (!eventStartDatetime || !eventEndDatetime) {
+                                  const defRange = getDefaultEventDateRange();
+                                  setEventStartDatetime(defRange.start);
+                                  setEventEndDatetime(defRange.end);
+                                }
+                              } else if (isParkEventCategory(formCategory)) {
+                                const defParkCat = DEPARTMENT_PRESETS.park.defaultReceiptCategories[0];
+                                if (defParkCat) {
+                                  setFormCategory(defParkCat.name);
+                                  setFormAccountCode(defParkCat.account_code);
+                                }
+                              }
+                            }}
+                            className="h-4 w-4 rounded accent-violet-600 cursor-pointer shrink-0"
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <Sparkles className="w-4 h-4 text-violet-600 shrink-0" />
+                            <span className="text-xs font-black text-violet-900 dark:text-violet-200">
+                              حجز إيفنت / حفلة (يُضاف تلقائياً إلى مربع الحجوزات الحالية)
+                            </span>
+                          </div>
+                        </label>
+                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-violet-100 dark:bg-violet-900/50 text-violet-700 dark:text-violet-300">
+                          حساب الإيراد: #43020400 (الإيفنتات والحفلات)
+                        </span>
+                      </div>
+
+                      {isEventReservation && (
+                        <div className="mt-3 pt-3 border-t border-violet-200 dark:border-violet-800/60 grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                          <div className="sm:col-span-4 space-y-1">
+                            <label className="text-[11px] font-black text-violet-900 dark:text-violet-200 block">
+                              اسم / نوع الإيفنت أو الحفلة
+                            </label>
+                            <input
+                              type="text"
+                              value={eventTitle}
+                              onChange={(e) => setEventTitle(e.target.value)}
+                              placeholder="مثال: حفلة عيد ميلاد / تخرج / فعالية شركة"
+                              className="w-full h-9 px-2.5 bg-background border border-violet-300 dark:border-violet-700 rounded-xl text-xs font-bold text-foreground"
+                            />
+                          </div>
+                          <div className="sm:col-span-4 space-y-1">
+                            <label className="text-[11px] font-black text-violet-900 dark:text-violet-200 block">
+                              موعد بداية الإيفنت
+                            </label>
+                            <input
+                              type="datetime-local"
+                              value={eventStartDatetime}
+                              onChange={(e) => setEventStartDatetime(e.target.value)}
+                              dir="ltr"
+                              className="w-full h-9 px-2.5 bg-background border border-violet-300 dark:border-violet-700 rounded-xl text-xs font-mono font-bold text-foreground"
+                            />
+                          </div>
+                          <div className="sm:col-span-4 space-y-1">
+                            <label className="text-[11px] font-black text-violet-900 dark:text-violet-200 block">
+                              موعد نهاية الإيفنت
+                            </label>
+                            <input
+                              type="datetime-local"
+                              value={eventEndDatetime}
+                              onChange={(e) => setEventEndDatetime(e.target.value)}
+                              dir="ltr"
+                              className="w-full h-9 px-2.5 bg-background border border-violet-300 dark:border-violet-700 rounded-xl text-xs font-mono font-bold text-foreground"
+                            />
+                          </div>
+                          <p className="sm:col-span-12 text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+                            عند الحفظ سيتم ترحيل سند القبض تلقائياً إلى إيرادات الإيفنتات والحفلات (مصدر دخل مستقل في التقارير المالية) وإظهار الحجز فوراً في مربع الحجوزات الحالية مع إمكانية إصدار باركود الدخول.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* ROW 3: الموظف | صرف عهدة (Check Mark) | المورد | العميل */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">

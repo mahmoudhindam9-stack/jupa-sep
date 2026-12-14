@@ -2750,4 +2750,12 @@ export const ORACLE_MIGRATION_ACCOUNTS = [
     level: 4,
     parent_code: "43020",
   },
+  {
+    code: "43020400",
+    name_ar: "إيرادات الإيفنتات والحفلات",
+    name_en: "Events & Parties Revenue",
+    type: "revenue",
+    level: 4,
+    parent_code: "43020",
+  },
 ];

@@ -627,12 +627,107 @@ export function AdvancedFinancialReportsSuite({
     const netCashFlow = totalCashIn - totalCashOut;
     const endingCashBalance = cashAccounts.reduce((s, d) => s + d.closingSigned, 0);
 
+    // Income Sources Classification (separating Events & Parties clearly from other revenue streams)
+    const sourceBuckets: Record<
+      "events" | "restaurant" | "mall" | "park" | "other",
+      {
+        key: "events" | "restaurant" | "mall" | "park" | "other";
+        labelAr: string;
+        labelEn: string;
+        amount: number;
+        accountsCount: number;
+        accentColor: string;
+      }
+    > = {
+      events: {
+        key: "events",
+        labelAr: "إيرادات الإيفنتات والحفلات",
+        labelEn: "Events & Parties",
+        amount: 0,
+        accountsCount: 0,
+        accentColor: "#7c3aed",
+      },
+      park: {
+        key: "park",
+        labelAr: "إيرادات تذاكر وألعاب الحديقة",
+        labelEn: "Park Tickets & Rides",
+        amount: 0,
+        accountsCount: 0,
+        accentColor: "#059669",
+      },
+      mall: {
+        key: "mall",
+        labelAr: "إيرادات إيجارات المول",
+        labelEn: "Mall Rentals",
+        amount: 0,
+        accountsCount: 0,
+        accentColor: "#4f46e5",
+      },
+      restaurant: {
+        key: "restaurant",
+        labelAr: "إيرادات المطعم والمبيعات",
+        labelEn: "Restaurant & POS Sales",
+        amount: 0,
+        accountsCount: 0,
+        accentColor: "#d97706",
+      },
+      other: {
+        key: "other",
+        labelAr: "إيرادات أخرى",
+        labelEn: "Other Revenues",
+        amount: 0,
+        accountsCount: 0,
+        accentColor: "#475569",
+      },
+    };
+
+    revenues.forEach((rev) => {
+      const val = rev.closingSide === "Cr" ? rev.closingBalanceAbs : -rev.closingBalanceAbs;
+      const code = String(rev.code || "").trim();
+      const name = String(rev.name || "");
+      let bucketKey: keyof typeof sourceBuckets = "other";
+
+      if (
+        code === "43020400" ||
+        code === "43020300" ||
+        /إيفنت|ايفنت|حفل|حفلات|بوفيهات|event|part(y|ies)/i.test(name)
+      ) {
+        bucketKey = "events";
+      } else if (
+        code === "43010100" ||
+        /إيجار|ايجار|مول|محلات|mall|rent|lease/i.test(name)
+      ) {
+        bucketKey = "mall";
+      } else if (
+        code === "43020100" ||
+        code === "43020200" ||
+        /تذاكر|حديقة|ملاهي|ألعاب|park|ticket/i.test(name)
+      ) {
+        bucketKey = "park";
+      } else if (
+        code === "43010000" ||
+        code.startsWith("4101") ||
+        /مطعم|مبيعات|أغذية|مشروبات|restaurant|cafe|pos/i.test(name)
+      ) {
+        bucketKey = "restaurant";
+      }
+
+      sourceBuckets[bucketKey].amount += val;
+      sourceBuckets[bucketKey].accountsCount += 1;
+    });
+
+    const incomeSourcesBreakdown = Object.values(sourceBuckets).map((src) => ({
+      ...src,
+      sharePct: totalRevenue > 0 ? Number(((src.amount / totalRevenue) * 100).toFixed(1)) : 0,
+    }));
+
     return {
       assets,
       liabilities,
       equity,
       revenues,
       expenses,
+      incomeSourcesBreakdown,
       totalAssets,
       totalLiabilities,
       totalEquityBase,
@@ -1042,7 +1137,32 @@ export function AdvancedFinancialReportsSuite({
         <h2 style="margin:0 0 6px;font-size:16px;color:#0f172a;border-bottom:2px solid #10b981;padding-bottom:6px;">
           1. قائمة الدخل الشاملة (الأرباح والخسائر - Income Statement)
         </h2>
-        <h3 style="font-size:13px;color:#047857;margin:10px 0 6px;">أولاً: الإيرادات والمبيعات التشغيلية</h3>
+        <h3 style="font-size:13px;color:#5b21b6;margin:10px 0 6px;">تحليل مصادر الدخل (Income Sources Breakdown)</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>مصدر الدخل</th>
+              <th style="text-align:center;">عدد الحسابات</th>
+              <th style="text-align:center;">النسبة</th>
+              <th>الإجمالي (USD)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${statementsData.incomeSourcesBreakdown
+              .map(
+                (src) => `
+              <tr style="${src.key === "events" ? "background:#f5f3ff;font-weight:800;" : ""}">
+                <td style="color:${src.accentColor};font-weight:bold;">${src.labelAr} (${src.labelEn})</td>
+                <td style="text-align:center;font-family:monospace;">${src.accountsCount}</td>
+                <td style="text-align:center;font-family:monospace;">${src.sharePct}%</td>
+                <td style="font-weight:bold;font-family:monospace;color:${src.accentColor};">$${fmtNum(src.amount)}</td>
+              </tr>`,
+              )
+              .join("")}
+          </tbody>
+        </table>
+
+        <h3 style="font-size:13px;color:#047857;margin:14px 0 6px;">أولاً: الإيرادات والمبيعات التشغيلية (التفصيلي)</h3>
         <table>
           <thead><tr><th>كود الحساب</th><th>اسم حساب الإيراد</th><th>المبلغ (USD)</th></tr></thead>
           <tbody>
@@ -2606,7 +2726,15 @@ export function AdvancedFinancialReportsSuite({
                           "المبلغ (USD)": Number(statementsData.netIncome.toFixed(2)),
                         },
                       ];
+                      const incomeSourcesRows = statementsData.incomeSourcesBreakdown.map((src) => ({
+                        "مصدر الدخل": src.labelAr,
+                        "Income Source": src.labelEn,
+                        "عدد الحسابات": src.accountsCount,
+                        "نسبة المساهمة %": src.sharePct,
+                        "الإجمالي (USD)": Number(src.amount.toFixed(2)),
+                      }));
                       exportSheetsToXlsx(`قائمة_الدخل_${dateFrom || "all"}_${dateTo || "all"}`, [
+                        { name: "مصادر الدخل", rows: incomeSourcesRows },
                         { name: "قائمة الدخل", rows },
                       ]);
                     }}
@@ -2724,9 +2852,42 @@ export function AdvancedFinancialReportsSuite({
                 </Button>
               </CardHeader>
               <CardContent className="pt-4 space-y-4">
+                {/* Separate Income Sources Breakdown (Highlighting Events & Parties independently) */}
+                <div className="space-y-2 rounded-xl border border-violet-200 dark:border-violet-800/60 bg-violet-50/40 dark:bg-violet-950/15 p-3">
+                  <div className="flex items-center justify-between text-xs font-black text-violet-900 dark:text-violet-200">
+                    <span>مصادر الدخل (مفصّلة حسب النشاط)</span>
+                    <span className="font-mono">${fmtNum(statementsData.totalRevenue)}</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                    {statementsData.incomeSourcesBreakdown.map((src) => (
+                      <div
+                        key={src.key}
+                        className={`rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 ${
+                          src.key === "events"
+                            ? "border-violet-400 bg-violet-100/70 dark:bg-violet-900/30 dark:border-violet-700"
+                            : "border-border bg-card"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-black text-foreground truncate">{src.labelAr}</div>
+                          <div className="text-[10px] text-muted-foreground font-mono">
+                            {src.sharePct}% • {src.accountsCount} حساب
+                          </div>
+                        </div>
+                        <span
+                          className="font-mono font-black shrink-0"
+                          style={{ color: src.accentColor }}
+                        >
+                          ${fmtNum(src.amount)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="space-y-2">
                   <div className="flex items-center justify-between text-xs font-black text-emerald-700 dark:text-emerald-400">
-                    <span>1. الإيرادات التشغيلية والمبيعات</span>
+                    <span>1. الإيرادات التشغيلية والمبيعات (تفصيل الحسابات)</span>
                     <span className="font-mono">${fmtNum(statementsData.totalRevenue)}</span>
                   </div>
                   <div className="rounded-xl border divide-y max-h-52 overflow-y-auto text-xs">
