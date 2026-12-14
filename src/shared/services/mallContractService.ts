@@ -1,4 +1,8 @@
 // Official South Sudan Commercial Shop Rent Agreement template & grace-period accrual engine
+import {
+  DEFAULT_PRINT_LETTERHEAD_PATH,
+  resolveDefaultLetterheadUrl,
+} from "@/shared/utils/printLetterhead";
 
 export interface MallLessorDefaults {
   lessor_company_name: string;
@@ -554,15 +558,18 @@ export function buildOfficialMallLeaseContractHtml(
     !extraTermsClean.startsWith("1. يسري هذا العقد") &&
     !extraTermsClean.startsWith("1. This contract is valid");
 
+  const letterheadSrc = escapeHtml(resolveDefaultLetterheadUrl(DEFAULT_PRINT_LETTERHEAD_PATH));
+  const letterheadPageImg = `<img class="erp-letterhead-page-img" src="${letterheadSrc}" alt="" aria-hidden="true" />`;
+
   return `<!DOCTYPE html>
-<html lang="en" dir="ltr">
+<html lang="en" dir="ltr" data-erp-letterhead-applied="true">
 <head>
   <meta charset="utf-8" />
   <title>RENT AGREEMENT OF SHOP - ${shopNumber}</title>
   <style>
     @page {
       size: A4 portrait;
-      margin: 10mm;
+      margin: 0;
     }
     * {
       box-sizing: border-box;
@@ -570,28 +577,53 @@ export function buildOfficialMallLeaseContractHtml(
     html, body {
       margin: 0;
       padding: 0;
-      background: #ffffff;
+      background: #e2e8f0;
       color: #000000;
       font-family: "Times New Roman", "Georgia", "Arial", serif;
-      font-size: 13.5px;
-      line-height: 1.55;
+      font-size: 12px;
+      line-height: 1.42;
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
     .contract-page {
-      width: 190mm;
-      min-height: 274mm;
+      width: 210mm;
+      min-height: 297mm;
       margin: 0 auto 8mm auto;
-      padding: 14mm 14mm 12mm 14mm;
-      border: 4.5px double #111111;
-      outline: 1px solid #111111;
-      outline-offset: -6px;
-      background: #ffffff;
+      padding: 43mm 16mm 27mm 16mm;
+      background: #fffdf6;
       page-break-after: always;
       break-after: page;
       position: relative;
       display: flex;
       flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+    }
+    .contract-page::before {
+      content: "";
+      position: absolute;
+      top: 39.5mm;
+      left: 11mm;
+      right: 11mm;
+      bottom: 23.5mm;
+      border: 4px double #111111;
+      outline: 1px solid #111111;
+      outline-offset: -5px;
+      pointer-events: none;
+      z-index: 1;
+    }
+    .erp-letterhead-page-img {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: fill;
+      z-index: 0;
+      pointer-events: none;
+    }
+    .contract-page > *:not(.erp-letterhead-page-img) {
+      position: relative;
+      z-index: 2;
     }
     .contract-page:last-child {
       page-break-after: auto;
@@ -600,12 +632,12 @@ export function buildOfficialMallLeaseContractHtml(
     }
     .header-block {
       text-align: center;
-      margin-top: 8mm;
-      margin-bottom: 8mm;
+      margin-top: 2mm;
+      margin-bottom: 5mm;
     }
     .header-block h1,
     .header-block h2 {
-      margin: 2px 0;
+      margin: 1px 0;
       font-family: "Arial", "Helvetica", sans-serif;
       font-weight: 800;
       text-decoration: underline;
@@ -614,42 +646,42 @@ export function buildOfficialMallLeaseContractHtml(
       color: #000000;
     }
     .header-block h1 {
-      font-size: 17px;
-    }
-    .header-block h2 {
       font-size: 15.5px;
     }
+    .header-block h2 {
+      font-size: 14px;
+    }
     p {
-      margin: 0 0 10px 0;
+      margin: 0 0 7px 0;
       text-align: justify;
     }
     .party-tag {
       text-align: right;
       font-family: "Arial", sans-serif;
       font-weight: 700;
-      font-size: 12.5px;
-      padding-right: 18mm;
-      margin: 6px 0 8px 0;
+      font-size: 11.5px;
+      padding-right: 14mm;
+      margin: 4px 0 6px 0;
     }
     .and-divider {
       text-align: center;
       font-family: "Arial", sans-serif;
       font-weight: 800;
-      font-size: 13.5px;
-      margin: 12px 0;
+      font-size: 12.5px;
+      margin: 8px 0;
     }
     .whereas-p {
-      margin-bottom: 11px;
-      font-size: 13px;
+      margin-bottom: 7px;
+      font-size: 11.8px;
     }
     .section-block {
-      margin-bottom: 13px;
+      margin-bottom: 8px;
     }
     .section-title {
       font-family: "Arial", sans-serif;
       font-weight: 800;
-      font-size: 13.5px;
-      margin: 0 0 6px 0;
+      font-size: 12.5px;
+      margin: 0 0 4px 0;
     }
     .section-title span.underline {
       text-decoration: underline;
@@ -726,10 +758,14 @@ export function buildOfficialMallLeaseContractHtml(
       margin-left: 8px;
     }
     @media print {
-      body { margin: 0; }
+      html, body {
+        margin: 0;
+        background: #ffffff;
+      }
       .contract-page {
         margin: 0 auto;
-        min-height: 274mm;
+        min-height: 297mm;
+        box-shadow: none;
       }
     }
   </style>
@@ -737,6 +773,7 @@ export function buildOfficialMallLeaseContractHtml(
 <body>
   <!-- ======================== PAGE 1 ======================== -->
   <div class="contract-page">
+    ${letterheadPageImg}
     <div class="header-block">
       <h1>THE REPUBLIC OF SOUTH SUDAN</h1>
       <h2>IN THE MATTER</h2>
@@ -809,6 +846,7 @@ export function buildOfficialMallLeaseContractHtml(
 
   <!-- ======================== PAGE 2 ======================== -->
   <div class="contract-page">
+    ${letterheadPageImg}
     <div class="section-block" style="margin-top: 6mm;">
       <div class="section-title">A. &nbsp;<span class="underline">PERIOD OF THE RENT:</span></div>
       <ol class="legal-list">
@@ -930,6 +968,7 @@ export function buildOfficialMallLeaseContractHtml(
 
   <!-- ======================== PAGE 3 ======================== -->
   <div class="contract-page">
+    ${letterheadPageImg}
     <div class="section-block" style="margin-top: 4mm;">
       <ol class="legal-list" start="9">
         <li>
@@ -1032,6 +1071,7 @@ export function buildOfficialMallLeaseContractHtml(
 
   <!-- ======================== PAGE 4 ======================== -->
   <div class="contract-page">
+    ${letterheadPageImg}
     <div class="section-block" style="margin-top: 6mm;">
       <p class="section-indent">
         the force majeure in question prevails or continues for a period in excess of three months,

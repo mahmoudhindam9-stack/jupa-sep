@@ -67,8 +67,13 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
 
     headers.set("apikey", supabaseKey);
 
+    // Fail fast when browser explicitly reports offline so requests never stall waiting on a timeout
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      throw new Error("Supabase offline: browser is currently offline");
+    }
+
     // Prevent any Supabase request from hanging indefinitely when offline or unreachable
-    const TIMEOUT_MS = 8_000;
+    const TIMEOUT_MS = 10_000;
     const controller = new AbortController();
     const existingSignal = init?.signal;
     if (existingSignal) {
@@ -81,7 +86,7 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
       }
     }
     const timer = globalThis.setTimeout(() => {
-      controller.abort(new Error("Supabase request timed out after 8000ms"));
+      controller.abort(new Error(`Supabase request timed out after ${TIMEOUT_MS}ms`));
     }, TIMEOUT_MS);
 
     try {

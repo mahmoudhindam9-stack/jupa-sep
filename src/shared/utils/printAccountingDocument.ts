@@ -1,5 +1,14 @@
 import { translator, type AppLanguage } from "@/shared/services/translationService";
 import { isSafeImageSrc } from "@/shared/utils/imageUpload";
+import {
+  applyDefaultLetterheadToHtml,
+  preloadDefaultLetterheadDataUrl,
+  waitForDocumentImages,
+} from "@/shared/utils/printLetterhead";
+
+if (typeof window !== "undefined") {
+  void preloadDefaultLetterheadDataUrl();
+}
 
 export type PrintColumn = { key: string; label: string; align?: "left" | "center" | "right" };
 
@@ -1016,19 +1025,29 @@ export function printEmployeeCustodyDocument(custody: {
 
 export function printRawHtml(
   htmlContent: string,
-  titleOrOptions?: string | { title?: string; forceLang?: AppLanguage },
+  titleOrOptions?:
+    | string
+    | { title?: string; forceLang?: AppLanguage; disableLetterhead?: boolean },
 ): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
 
   try {
     const customTitle = typeof titleOrOptions === "string" ? titleOrOptions : titleOrOptions?.title;
     const forceLang = typeof titleOrOptions === "object" ? titleOrOptions?.forceLang : undefined;
+    const disableLetterhead =
+      typeof titleOrOptions === "object" ? Boolean(titleOrOptions?.disableLetterhead) : false;
     const effectiveLang: AppLanguage = forceLang || translator.getLanguage() || "ar";
     const isEn = effectiveLang === "en";
 
-    const localizedHtml = isEn
+    const localizedBaseHtml = isEn
       ? translator.translateHtmlDocument(htmlContent, "en")
       : htmlContent;
+
+    let letterheadEnabled = !disableLetterhead;
+    const buildRenderedHtml = () =>
+      applyDefaultLetterheadToHtml(localizedBaseHtml, { enabled: letterheadEnabled });
+
+    let renderedHtml = buildRenderedHtml();
 
     // Remove any existing preview overlay
     const existingOverlay = document.getElementById("erp-print-preview-overlay");
@@ -1037,9 +1056,11 @@ export function printRawHtml(
     }
 
     // Extract title from HTML if available
-    const titleMatch = localizedHtml.match(/<title>(.*?)<\/title>/i);
+    const titleMatch = localizedBaseHtml.match(/<title>(.*?)<\/title>/i);
     const rawDocTitle =
-      customTitle || titleMatch?.[1]?.trim() || (isEn ? "Document Print Preview" : "معاينة وطباعة المستند المالي");
+      customTitle ||
+      titleMatch?.[1]?.trim() ||
+      (isEn ? "Document Print Preview" : "معاينة وطباعة المستند المالي");
     const docTitle = isEn ? translator.t(rawDocTitle, "en") : rawDocTitle;
 
     const overlay = document.createElement("div");
@@ -1062,8 +1083,8 @@ export function printRawHtml(
         <div style="font-size:14px;font-weight:800;color:#fff;">${escapeHtml(docTitle)}</div>
         <div style="font-size:11px;color:#94a3b8;">${
           isEn
-            ? "Live Document Preview — Ready to Print or Save as PDF"
-            : "معاينة حية للتقرير قبل الطباعة — جاهز للطباعة المباشرة أو الحفظ كملف PDF"
+            ? "Live Document Preview — Official BICL BAHGAT Letterhead Ready"
+            : "معاينة حية قبل الطباعة — الورقة الرسمية الافتراضية مفعّلة وجاهزة للطباعة أو الحفظ PDF"
         }</div>
       </div>
     `;
@@ -1073,6 +1094,22 @@ export function printRawHtml(
 
     const btnStyleBase =
       "display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:10px;font-size:12px;font-weight:800;cursor:pointer;border:none;transition:all 0.15s ease;font-family:inherit;";
+
+    const letterheadBtn = document.createElement("button");
+    letterheadBtn.type = "button";
+    const syncLetterheadBtn = () => {
+      letterheadBtn.style.cssText = letterheadEnabled
+        ? `${btnStyleBase}background:#b45309;color:#ffffff;border:1px solid #f59e0b;`
+        : `${btnStyleBase}background:#1e293b;color:#cbd5e1;border:1px solid #475569;`;
+      letterheadBtn.innerHTML = letterheadEnabled
+        ? isEn
+          ? "📄 Official Paper: ON"
+          : "📄 الورقة الرسمية: مفعّلة"
+        : isEn
+          ? "📄 Official Paper: OFF"
+          : "📄 الورقة الرسمية: معطّلة";
+    };
+    syncLetterheadBtn();
 
     const printBtn = document.createElement("button");
     printBtn.type = "button";
@@ -1094,6 +1131,7 @@ export function printRawHtml(
     closeBtn.style.cssText = `${btnStyleBase}background:#e11d48;color:#ffffff;`;
     closeBtn.innerHTML = isEn ? "✕ Close Preview" : "✕ إغلاق المعاينة";
 
+    actionsWrap.appendChild(letterheadBtn);
     actionsWrap.appendChild(printBtn);
     actionsWrap.appendChild(popupBtn);
     actionsWrap.appendChild(downloadBtn);
@@ -1101,9 +1139,6 @@ export function printRawHtml(
 
     toolbar.appendChild(titleWrap);
     toolbar.appendChild(actionsWrap);
-
-    // Use localizedHtml for iframe, popup, and download
-    htmlContent = localizedHtml;
 
     // Preview container & iframe
     const previewContainer = document.createElement("div");
@@ -1137,16 +1172,30 @@ export function printRawHtml(
       if (e.target === previewContainer) closeOverlay();
     };
 
-    // Write HTML into the preview iframe
-    const doc = iframe.contentWindow?.document || iframe.contentDocument;
-    if (doc) {
-      doc.open();
-      doc.write(htmlContent);
-      doc.close();
-    }
+    const writeIframeContent = () => {
+      renderedHtml = buildRenderedHtml();
+      const doc = iframe.contentWindow?.document || iframe.contentDocument;
+      if (doc) {
+        doc.open();
+        doc.write(renderedHtml);
+        doc.close();
+      }
+      return doc;
+    };
 
-    const triggerIframePrint = () => {
+    // Write HTML into the preview iframe
+    const initialDoc = writeIframeContent();
+
+    letterheadBtn.onclick = () => {
+      letterheadEnabled = !letterheadEnabled;
+      syncLetterheadBtn();
+      writeIframeContent();
+    };
+
+    const triggerIframePrint = async () => {
       try {
+        const doc = iframe.contentWindow?.document || iframe.contentDocument;
+        await waitForDocumentImages(doc, 900);
         if (iframe.contentWindow) {
           iframe.contentWindow.focus();
           iframe.contentWindow.print();
@@ -1158,29 +1207,31 @@ export function printRawHtml(
       // Fallback if iframe print is restricted
       const w = window.open("", "_blank", "width=1100,height=850");
       if (w) {
-        w.document.write(htmlContent);
+        w.document.write(renderedHtml);
         w.document.close();
         w.focus();
-        setTimeout(() => w.print(), 300);
+        void waitForDocumentImages(w.document, 900).then(() => w.print());
       }
     };
 
-    printBtn.onclick = triggerIframePrint;
+    printBtn.onclick = () => {
+      void triggerIframePrint();
+    };
 
     popupBtn.onclick = () => {
       const w = window.open("", "_blank", "width=1100,height=850");
       if (w) {
-        w.document.write(htmlContent);
+        w.document.write(renderedHtml);
         w.document.close();
         w.focus();
-        setTimeout(() => w.print(), 350);
+        void waitForDocumentImages(w.document, 900).then(() => w.print());
       } else {
-        triggerIframePrint();
+        void triggerIframePrint();
       }
     };
 
     downloadBtn.onclick = () => {
-      const blob = new Blob([htmlContent], { type: "text/html;charset=utf-8" });
+      const blob = new Blob([renderedHtml], { type: "text/html;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -1192,15 +1243,18 @@ export function printRawHtml(
       setTimeout(() => URL.revokeObjectURL(url), 2000);
     };
 
-    // Automatically trigger browser print dialog once the iframe finishes rendering
-    setTimeout(() => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } catch {
-        // User still sees the full interactive preview modal and can click Print/Download
-      }
-    }, 350);
+    // Automatically trigger browser print dialog once the letterhead image finishes rendering
+    void waitForDocumentImages(initialDoc, 900).then(() => {
+      setTimeout(() => {
+        try {
+          if (!document.body.contains(overlay)) return;
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } catch {
+          // User still sees the full interactive preview modal and can click Print/Download
+        }
+      }, 220);
+    });
 
     return true;
   } catch (err) {

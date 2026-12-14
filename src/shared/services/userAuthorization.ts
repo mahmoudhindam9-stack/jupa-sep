@@ -809,30 +809,35 @@ export async function currentUserHasPermission(keys: string[]): Promise<boolean>
         return hasAnyRequestedPermission(cached.activeUser.permissions, keys);
       }
 
-      const profile: any = await authService.getProfile(session.user.id);
-      if (!profile?.id || !profile?.username) return false;
-
-      const username = String(profile.username).trim().toLowerCase();
-      const role = String(profile.role || "cashier").trim().toLowerCase();
-      const permissions = (profile.permissions || {}) as Record<string, boolean>;
-      erpStore.updateUserPermission(username, permissions);
-      setCachedSupabaseAuthValidation({
-        session,
-        activeUser: {
-          id: profile.id,
-          email: session.user.email || profile.email || username,
-          username,
-          full_name: profile.full_name || username,
-          role,
-          permissions,
-          permissionsManaged: true,
-        },
-        profile,
-      });
-      return hasAnyRequestedPermission(permissions, keys);
+      const profile: any = await Promise.race([
+        authService.getProfile(session.user.id),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+      ]);
+      if (!profile?.id || !profile?.username) {
+        // Fall through to local cached user permissions if Supabase profile lookup timed out or is unavailable
+      } else {
+        const username = String(profile.username).trim().toLowerCase();
+        const role = String(profile.role || "cashier").trim().toLowerCase();
+        const permissions = (profile.permissions || {}) as Record<string, boolean>;
+        erpStore.updateUserPermission(username, permissions);
+        setCachedSupabaseAuthValidation({
+          session,
+          activeUser: {
+            id: profile.id,
+            email: session.user.email || profile.email || username,
+            username,
+            full_name: profile.full_name || username,
+            role,
+            permissions,
+            permissionsManaged: true,
+          },
+          profile,
+        });
+        return hasAnyRequestedPermission(permissions, keys);
+      }
     }
   } catch (error) {
-    console.warn("Supabase session permission check failed:", error);
+    console.debug("Supabase session permission check fell back to local permissions:", error);
   }
 
   // 2. If strictly hosted deployment with no Supabase session and no local session, fail closed

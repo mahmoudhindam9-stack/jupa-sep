@@ -2,6 +2,10 @@
 import { toast } from "sonner";
 import { getReceiptDesignSettings } from "./receiptSettings";
 import { printRawHtml } from "@/shared/utils/printAccountingDocument";
+import {
+  applyDefaultLetterheadToHtml,
+  waitForDocumentImages,
+} from "@/shared/utils/printLetterhead";
 import { translator } from "./translationService";
 
 export interface PrintableReceiptData {
@@ -468,9 +472,10 @@ class ThermalPrinterService {
    */
   public printHtmlWindow(data: PrintableReceiptData) {
     if (typeof window === "undefined") return;
-    const html = this.buildHalfA4ReceiptHtml(data);
+    const rawHtml = this.buildHalfA4ReceiptHtml(data);
+    const html = applyDefaultLetterheadToHtml(rawHtml);
 
-    // Print via hidden Half-A4 iframe with a single immediate print trigger
+    // Print via hidden A4 iframe with a single print trigger once letterhead image is ready
     let iframe = document.getElementById("thermal-print-iframe") as HTMLIFrameElement;
     if (!iframe) {
       iframe = document.createElement("iframe");
@@ -479,7 +484,7 @@ class ThermalPrinterService {
       iframe.style.right = "0";
       iframe.style.bottom = "0";
       iframe.style.width = "210mm";
-      iframe.style.height = "148mm";
+      iframe.style.height = "297mm";
       iframe.style.zIndex = "-9999";
       iframe.style.opacity = "0";
       iframe.style.pointerEvents = "none";
@@ -491,12 +496,15 @@ class ThermalPrinterService {
     const triggerSinglePrint = () => {
       if (printed) return;
       printed = true;
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } catch {
-        printRawHtml(html);
-      }
+      const targetDoc = iframe.contentWindow?.document || iframe.contentDocument;
+      void waitForDocumentImages(targetDoc, 800).then(() => {
+        try {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+        } catch {
+          printRawHtml(rawHtml);
+        }
+      });
     };
 
     iframe.onload = triggerSinglePrint;
@@ -505,9 +513,9 @@ class ThermalPrinterService {
       doc.open();
       doc.write(html);
       doc.close();
-      setTimeout(triggerSinglePrint, 30);
+      setTimeout(triggerSinglePrint, 60);
     } else {
-      printRawHtml(html);
+      printRawHtml(rawHtml);
     }
   }
 

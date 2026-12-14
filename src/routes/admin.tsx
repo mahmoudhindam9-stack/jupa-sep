@@ -418,6 +418,46 @@ function AdminLayout({ children }: { children?: ReactNode }) {
       if (!session?.user?.id) {
         return false;
       }
+      const isTransientNetworkError = (err: unknown): boolean => {
+        const raw =
+          err instanceof Error
+            ? `${err.name} ${err.message}`
+            : typeof err === "object" && err !== null
+              ? `${String((err as any).message || "")} ${String((err as any).details || "")} ${String((err as any).code || "")}`
+              : String(err || "");
+        const lower = raw.toLowerCase();
+        return (
+          lower.includes("timed out") ||
+          lower.includes("timeout") ||
+          lower.includes("abort") ||
+          lower.includes("failed to fetch") ||
+          lower.includes("network") ||
+          lower.includes("offline") ||
+          lower.includes("load failed")
+        );
+      };
+
+      const applySessionMetadataFallback = () => {
+        const storedLocal =
+          localStorage.getItem("restocash_auth_user") ||
+          sessionStorage.getItem("restocash_auth_user");
+        const fallbackCandidate = storedLocal
+          ? readLocalUser(storedLocal)
+          : readLocalUser(
+              session.user.email || String(session.user.user_metadata?.username || ""),
+            );
+        if (!fallbackCandidate) return false;
+        setCachedSupabaseAuthValidation({
+          session,
+          activeUser: fallbackCandidate,
+          profile: null,
+        });
+        if (mounted) {
+          setUser((prev) => prev || fallbackCandidate);
+        }
+        return true;
+      };
+
       try {
         const profile: any = await authService.getProfile(session.user.id);
         if (!profile?.id || !profile?.username) {
@@ -466,8 +506,14 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         setUser(activeUser);
         return true;
       } catch (error) {
-        console.error("Hosted account profile check failed.", error);
-        return false;
+        if (isTransientNetworkError(error)) {
+          // Offline or slow Supabase reachability is expected in local/desktop/preview modes:
+          // silently fall back to verified local/cached session without surfacing an App Error.
+          console.debug("Hosted profile check timed out or offline; using local session fallback.");
+          return applySessionMetadataFallback();
+        }
+        console.warn("Hosted account profile check failed; falling back to local profile.", error);
+        return applySessionMetadataFallback();
       }
     };
 
@@ -671,6 +717,17 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         const existingValid = getCachedSupabaseAuthValidation(session);
         if (existingValid) {
           setUser(existingValid.activeUser);
+          return;
+        }
+        // Avoid redundant background Supabase profile round-trips on INITIAL_SESSION when the local session is already active.
+        if (
+          event === "INITIAL_SESSION" &&
+          currentStoredLocalUser &&
+          peekValidAuthSessionCache({
+            requiresSupabaseSession: false,
+            currentLocalAuthKey: currentStoredLocalUser,
+          })
+        ) {
           return;
         }
         void Promise.resolve().then(() => loadHostedProfile(session));
