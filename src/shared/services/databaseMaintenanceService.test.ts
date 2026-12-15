@@ -36,6 +36,9 @@ describe("databaseMaintenanceService & egress compaction", () => {
 
     expect(sql).toContain("GLOBAL_USERS_DIRECTORY_SYNC_V1");
     expect(sql).toContain("created_at < '2026-12-04T00:00:00Z'");
+    expect(sql).toContain("WHERE journal_entry_id IN");
+    expect(sql).not.toContain("WHERE entry_id IN");
+    expect(sql).toContain("ORDER BY published_at DESC NULLS LAST");
     expect(sql).toContain("DELETE FROM public.erp_store_state WHERE id = 'default'");
     expect(sql).toContain("VACUUM (FULL, ANALYZE) public.shift_audit_logs");
     expect(sql).toContain("VACUUM (FULL, ANALYZE) public.erp_store_state");

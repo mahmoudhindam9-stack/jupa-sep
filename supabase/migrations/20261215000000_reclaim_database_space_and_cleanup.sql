@@ -1,36 +1,41 @@
 -- ============================================================================
 -- 2026-12-15: Reclaim Supabase Database Disk Space & Install Admin Cleanup RPCs
 -- ============================================================================
--- Run this script in Supabase SQL Editor to:
---   1. Delete bloated legacy directory-sync rows from `public.shift_audit_logs`
---   2. Delete old/unwanted test data prior to 2026-12-04 across operational tables
---   3. Remove redundant `default` snapshot row in `public.erp_store_state`
---   4. Install secure admin-only RPCs for live storage inspection & batched cleanup
---   5. Run VACUUM (FULL, ANALYZE) to immediately reclaim physical disk space
---      (reducing Database Size from >0.5 GB back down well below free tier limits)
+-- 1. Deletes bloated legacy directory-sync rows from `public.shift_audit_logs`
+-- 2. Deletes old/unwanted test data prior to 2026-12-04 across operational tables
+-- 3. Removes redundant `default` snapshot row in `public.erp_store_state`
+-- 4. Installs secure admin-only RPCs for live storage inspection & cleanup
 -- ============================================================================
 
 -- STEP 1: Delete unwanted sync bloat & pre-2026-12-04 old test data
-DELETE FROM public.shift_audit_logs
-WHERE shift_id = 'GLOBAL_USERS_DIRECTORY_SYNC_V1'
-   OR shift_number = 'USERS_DIRECTORY_SYNC'
-   OR cashier_name = 'UsersDirectorySync'
-   OR (metadata IS NOT NULL AND metadata ? 'users')
-   OR created_at < '2026-12-04T00:00:00Z';
-
-DELETE FROM public.orders
-WHERE created_at < '2026-12-04T00:00:00Z';
-
-DELETE FROM public.inventory_transactions
-WHERE created_at < '2026-12-04T00:00:00Z';
-
 DO $$
 BEGIN
-  IF to_regclass('public.journal_lines') IS NOT NULL AND to_regclass('public.journal_entries') IS NOT NULL THEN
-    DELETE FROM public.journal_lines
-    WHERE entry_id IN (
-      SELECT id FROM public.journal_entries WHERE created_at < '2026-12-04T00:00:00Z'
-    );
+  IF to_regclass('public.shift_audit_logs') IS NOT NULL THEN
+    DELETE FROM public.shift_audit_logs
+    WHERE shift_id = 'GLOBAL_USERS_DIRECTORY_SYNC_V1'
+       OR shift_number = 'USERS_DIRECTORY_SYNC'
+       OR cashier_name = 'UsersDirectorySync'
+       OR (metadata IS NOT NULL AND metadata ? 'users')
+       OR created_at < '2026-12-04T00:00:00Z';
+  END IF;
+
+  IF to_regclass('public.orders') IS NOT NULL THEN
+    DELETE FROM public.orders
+    WHERE created_at < '2026-12-04T00:00:00Z';
+  END IF;
+
+  IF to_regclass('public.inventory_transactions') IS NOT NULL THEN
+    DELETE FROM public.inventory_transactions
+    WHERE created_at < '2026-12-04T00:00:00Z';
+  END IF;
+
+  IF to_regclass('public.journal_entries') IS NOT NULL THEN
+    IF to_regclass('public.journal_lines') IS NOT NULL THEN
+      DELETE FROM public.journal_lines
+      WHERE journal_entry_id IN (
+        SELECT id FROM public.journal_entries WHERE created_at < '2026-12-04T00:00:00Z'
+      );
+    END IF;
     DELETE FROM public.journal_entries
     WHERE created_at < '2026-12-04T00:00:00Z';
   END IF;
@@ -45,12 +50,12 @@ BEGIN
     WHERE created_at < '2026-12-04T00:00:00Z';
   END IF;
 
-  -- Keep only the latest 10 studio_history snapshots
+  -- Keep only the latest 10 studio_history snapshots (ordered by published_at / id)
   IF to_regclass('public.studio_history') IS NOT NULL THEN
     DELETE FROM public.studio_history
     WHERE id NOT IN (
       SELECT id FROM public.studio_history
-      ORDER BY created_at DESC NULLS LAST
+      ORDER BY published_at DESC NULLS LAST, id DESC
       LIMIT 10
     );
   END IF;
@@ -206,7 +211,8 @@ BEGIN
 
   IF to_regclass('public.shift_audit_logs') IS NOT NULL THEN
     IF p_purge_all_shift_logs THEN
-      DELETE FROM public.shift_audit_logs;
+      SELECT COUNT(*) INTO v_deleted_shift_logs FROM public.shift_audit_logs;
+      TRUNCATE TABLE public.shift_audit_logs;
     ELSE
       DELETE FROM public.shift_audit_logs
       WHERE shift_id = 'GLOBAL_USERS_DIRECTORY_SYNC_V1'
@@ -214,8 +220,8 @@ BEGIN
          OR cashier_name = 'UsersDirectorySync'
          OR (metadata IS NOT NULL AND metadata ? 'users')
          OR created_at < p_cutoff;
+      GET DIAGNOSTICS v_deleted_shift_logs = ROW_COUNT;
     END IF;
-    GET DIAGNOSTICS v_deleted_shift_logs = ROW_COUNT;
   END IF;
 
   IF p_purge_orders AND to_regclass('public.orders') IS NOT NULL THEN
@@ -236,7 +242,7 @@ BEGIN
   IF p_purge_journals AND to_regclass('public.journal_entries') IS NOT NULL THEN
     IF to_regclass('public.journal_lines') IS NOT NULL THEN
       DELETE FROM public.journal_lines
-      WHERE entry_id IN (
+      WHERE journal_entry_id IN (
         SELECT id FROM public.journal_entries WHERE created_at < p_cutoff
       );
     END IF;
@@ -248,7 +254,7 @@ BEGIN
     DELETE FROM public.studio_history
     WHERE id NOT IN (
       SELECT id FROM public.studio_history
-      ORDER BY created_at DESC NULLS LAST
+      ORDER BY published_at DESC NULLS LAST, id DESC
       LIMIT 10
     );
     GET DIAGNOSTICS v_deleted_studio = ROW_COUNT;
@@ -287,8 +293,7 @@ END $$;
 REVOKE ALL ON FUNCTION public.admin_purge_old_database_data(timestamptz, boolean, boolean, boolean, boolean, boolean, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.admin_purge_old_database_data(timestamptz, boolean, boolean, boolean, boolean, boolean, boolean) TO authenticated;
 
--- STEP 5: Reclaim physical disk space immediately (MUST run outside transaction)
-VACUUM (FULL, ANALYZE) public.shift_audit_logs;
-VACUUM (FULL, ANALYZE) public.erp_store_state;
-VACUUM (FULL, ANALYZE) public.orders;
-VACUUM (FULL, ANALYZE) public.inventory_transactions;
+-- STEP 5: Refresh planner statistics (transaction-safe for Supabase migrations)
+-- Note: To physically shrink dead tuples on disk immediately, run VACUUM (FULL, ANALYZE)
+-- as a standalone command in Supabase SQL Editor.
+ANALYZE;

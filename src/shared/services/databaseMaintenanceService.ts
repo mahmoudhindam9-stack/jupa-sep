@@ -624,7 +624,7 @@ export async function executeDatabaseMaintenanceCleanup(
 
     if (options.purgeOldStudioHistory) {
       const res = await deleteRowsInBatches("studio_history", (q) =>
-        q.lt("created_at", cutoffIso),
+        q.lt("published_at", cutoffIso),
       );
       cloudDeletedByTable.studio_history = res.deleted;
       if (res.error && !res.error.toLowerCase().includes("does not exist")) {
@@ -726,7 +726,7 @@ export function generateReclaimSpaceSql(options: {
   if (options.purgeOldJournals !== false) {
     lines.push(
       `  IF to_regclass('public.journal_lines') IS NOT NULL AND to_regclass('public.journal_entries') IS NOT NULL THEN`,
-      `    DELETE FROM public.journal_lines WHERE entry_id IN (SELECT id FROM public.journal_entries WHERE created_at < '${cutoffIso}');`,
+      `    DELETE FROM public.journal_lines WHERE journal_entry_id IN (SELECT id FROM public.journal_entries WHERE created_at < '${cutoffIso}');`,
       `    DELETE FROM public.journal_entries WHERE created_at < '${cutoffIso}';`,
       `  END IF;`,
     );
@@ -735,7 +735,7 @@ export function generateReclaimSpaceSql(options: {
   if (options.purgeOldStudioHistory !== false) {
     lines.push(
       `  IF to_regclass('public.studio_history') IS NOT NULL THEN`,
-      `    DELETE FROM public.studio_history WHERE id NOT IN (SELECT id FROM public.studio_history ORDER BY created_at DESC NULLS LAST LIMIT 10);`,
+      `    DELETE FROM public.studio_history WHERE id NOT IN (SELECT id FROM public.studio_history ORDER BY published_at DESC NULLS LAST, id DESC LIMIT 10);`,
       `  END IF;`,
     );
   }
