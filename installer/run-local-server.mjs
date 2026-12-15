@@ -10,17 +10,23 @@ import { fileURLToPath } from "node:url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, "..");
-const DIST_DIR = path.join(ROOT_DIR, "dist");
-const PUBLIC_DIR = path.join(ROOT_DIR, "public");
-const CONFIG_DIR = path.join(ROOT_DIR, "config");
-const COMMIT_MARKER_FILE = path.join(CONFIG_DIR, ".restocash-commit-sha");
-const UPDATER_LOG_FILE = path.join(__dirname, "updater.log");
+const IS_PACKAGED = process.env.RESTOCASH_PACKAGED === "1";
+const BASE_APP_DIR = process.env.RESTOCASH_APP_ROOT
+  ? path.resolve(process.env.RESTOCASH_APP_ROOT)
+  : process.env.RESTOCASH_RESOURCES_DIR
+    ? path.resolve(process.env.RESTOCASH_RESOURCES_DIR)
+    : ROOT_DIR;
+const DIST_DIR = path.join(BASE_APP_DIR, "dist");
+const PUBLIC_DIR = path.join(BASE_APP_DIR, "public");
 
-// Persistent User Data Vault stored OUTSIDE ROOT_DIR so code updates can NEVER touch or erase it
+// Persistent User Data Vault stored OUTSIDE app installation folder so updates/uninstall NEVER erase it
 const VAULT_DIR = path.join(os.homedir(), ".restocash-erp-data");
 const VAULT_FILE = path.join(VAULT_DIR, "vault-snapshot.json");
 const VAULT_PREV_FILE = path.join(VAULT_DIR, "vault-snapshot.prev.json");
 const LAN_CONFIG_FILE = path.join(VAULT_DIR, "lan-config.json");
+const CONFIG_DIR = IS_PACKAGED ? VAULT_DIR : path.join(ROOT_DIR, "config");
+const COMMIT_MARKER_FILE = path.join(CONFIG_DIR, ".restocash-commit-sha");
+const UPDATER_LOG_FILE = IS_PACKAGED ? path.join(VAULT_DIR, "updater.log") : path.join(__dirname, "updater.log");
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.RESTOCASH_PORT || 4173);
@@ -192,6 +198,9 @@ function stopLanServer() {
 function appendUpdaterLog(message) {
   const line = `[${new Date().toISOString()}] ${message}\n`;
   try {
+    if (IS_PACKAGED) {
+      ensureVaultDir();
+    }
     fs.appendFileSync(UPDATER_LOG_FILE, line, "utf8");
   } catch {
     // ignore log write errors
@@ -199,13 +208,18 @@ function appendUpdaterLog(message) {
 }
 
 function readLocalPackageJson() {
-  try {
-    const pkgPath = path.join(ROOT_DIR, "package.json");
-    if (fs.existsSync(pkgPath)) {
-      return JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+  const candidates = [
+    path.join(BASE_APP_DIR, "package.json"),
+    path.join(ROOT_DIR, "package.json"),
+  ];
+  for (const pkgPath of candidates) {
+    try {
+      if (fs.existsSync(pkgPath)) {
+        return JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      }
+    } catch {
+      // ignore
     }
-  } catch {
-    // ignore
   }
   return {};
 }
@@ -547,6 +561,20 @@ async function checkAndApplyGitHubUpdates(options = {}) {
     const localVersion = readLocalVersion();
     const versionMismatch =
       Boolean(remotePkgVersion) && Boolean(localVersion) && remotePkgVersion !== localVersion;
+
+    if (IS_PACKAGED) {
+      lastUpdateStatus = versionMismatch ? "update_available" : "up_to_date";
+      return {
+        updated: false,
+        packaged: true,
+        hasNewRelease: versionMismatch,
+        reason: versionMismatch ? "packaged_exe_release_available" : "up_to_date",
+        commitSha: remoteSha,
+        localVersion,
+        remoteVersion: remotePkgVersion || localVersion,
+        releaseUrl: `https://github.com/${GITHUB_REPO}/releases`,
+      };
+    }
 
     if (!force && currentCommitSha && currentCommitSha === remoteSha && !versionMismatch) {
       lastUpdateStatus = "up_to_date";
@@ -1004,7 +1032,8 @@ function handleHttpRequest(req, res) {
       JSON.stringify({
         ok: true,
         app: "Restocash ERP",
-        mode: "offline-desktop",
+        mode: IS_PACKAGED ? "windows-exe" : "offline-desktop",
+        packaged: IS_PACKAGED,
         port: PORT,
         version: readLocalVersion(),
         buildId: currentBuildId,

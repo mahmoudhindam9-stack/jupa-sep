@@ -75,31 +75,48 @@ export interface OfficialMallContractPrintInput {
 
 const LESSOR_DEFAULTS_STORAGE_KEY = "dream_park_mall_lessor_defaults_v1";
 
-export const EMPTY_MALL_LESSOR_DEFAULTS: MallLessorDefaults = {
-  lessor_company_name: "",
-  lessor_reg_no: "",
-  lessor_rep_name: "",
-  lessor_rep_nationality: "",
-  lessor_rep_id: "",
+export const DEFAULT_MALL_LESSOR_DEFAULTS: MallLessorDefaults = {
+  lessor_company_name: "(BICL) BAHGAT INVESTMENT CO. LTD",
+  lessor_reg_no: "10090",
+  lessor_rep_name: "Mr. Gamal Mohamed Ali Attaala",
+  lessor_rep_nationality: "Egyptian",
+  lessor_rep_id: "A43371534",
   lessor_rep_capacity: "General Manager",
   mall_name: "Juba Mall",
   mall_address: "Hai Jalaba, Juba, South Sudan",
 };
 
+export const EMPTY_MALL_LESSOR_DEFAULTS: MallLessorDefaults = DEFAULT_MALL_LESSOR_DEFAULTS;
+
+const LEGACY_REPLACED_LESSOR_NAMES = new Set([
+  "mr. ahmed hossam ibrahim",
+  "ahmed hossam ibrahim",
+]);
+const LEGACY_REPLACED_LESSOR_IDS = new Set(["a36986589"]);
+
 export function loadSavedMallLessorDefaults(): MallLessorDefaults {
   try {
     if (typeof window === "undefined" || !window.localStorage) {
-      return { ...EMPTY_MALL_LESSOR_DEFAULTS };
+      return { ...DEFAULT_MALL_LESSOR_DEFAULTS };
     }
     const raw = window.localStorage.getItem(LESSOR_DEFAULTS_STORAGE_KEY);
-    if (!raw) return { ...EMPTY_MALL_LESSOR_DEFAULTS };
+    if (!raw) return { ...DEFAULT_MALL_LESSOR_DEFAULTS };
     const parsed = JSON.parse(raw);
-    return {
-      ...EMPTY_MALL_LESSOR_DEFAULTS,
-      ...(parsed && typeof parsed === "object" ? parsed : {}),
-    };
+    if (!parsed || typeof parsed !== "object") {
+      return { ...DEFAULT_MALL_LESSOR_DEFAULTS };
+    }
+    const merged: MallLessorDefaults = { ...DEFAULT_MALL_LESSOR_DEFAULTS };
+    (Object.keys(DEFAULT_MALL_LESSOR_DEFAULTS) as Array<keyof MallLessorDefaults>).forEach((key) => {
+      const val = (parsed as Record<string, unknown>)[key];
+      if (typeof val !== "string" || val.trim().length === 0) return;
+      const lower = val.trim().toLowerCase();
+      if (key === "lessor_rep_name" && LEGACY_REPLACED_LESSOR_NAMES.has(lower)) return;
+      if (key === "lessor_rep_id" && LEGACY_REPLACED_LESSOR_IDS.has(lower)) return;
+      merged[key] = val;
+    });
+    return merged;
   } catch {
-    return { ...EMPTY_MALL_LESSOR_DEFAULTS };
+    return { ...DEFAULT_MALL_LESSOR_DEFAULTS };
   }
 }
 
@@ -757,6 +774,70 @@ export function buildOfficialMallLeaseContractHtml(
       min-width: 140px;
       margin-left: 8px;
     }
+    /* Enlarged typography specifically for Page 1 & Page 4 while keeping middle pages intact */
+    .contract-page-first {
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    .contract-page-first .header-block {
+      margin-top: 2mm;
+      margin-bottom: 5.5mm;
+    }
+    .contract-page-first .header-block h1 {
+      font-size: 18px;
+    }
+    .contract-page-first .header-block h2 {
+      font-size: 16px;
+    }
+    .contract-page-first p {
+      margin: 0 0 9px 0;
+    }
+    .contract-page-first .party-tag {
+      font-size: 13.5px;
+      margin: 5px 0 7px 0;
+    }
+    .contract-page-first .and-divider {
+      font-size: 15px;
+      margin: 9px 0;
+    }
+    .contract-page-first .whereas-p {
+      font-size: 13.8px;
+      margin-bottom: 8.5px;
+    }
+    .contract-page-last {
+      font-size: 14.5px;
+      line-height: 1.52;
+    }
+    .contract-page-last .section-block {
+      margin-bottom: 13px;
+    }
+    .contract-page-last .section-title {
+      font-size: 15px;
+      margin: 0 0 6px 0;
+    }
+    .contract-page-last p {
+      margin: 0 0 10px 0;
+    }
+    .contract-page-last .sig-grid {
+      margin-top: 24px;
+      gap: 28px;
+      font-size: 14px;
+    }
+    .contract-page-last .sig-col h4 {
+      font-size: 14.5px;
+      margin: 0 0 24px 0;
+    }
+    .contract-page-last .sig-col p {
+      margin: 4px 0;
+    }
+    .contract-page-last .witnesses-title {
+      font-size: 16.5px;
+      margin: 26px 0 18px 0;
+    }
+    .contract-page-last .witness-grid {
+      font-size: 15.5px;
+      line-height: 2;
+    }
     @media print {
       html, body {
         margin: 0;
@@ -772,7 +853,7 @@ export function buildOfficialMallLeaseContractHtml(
 </head>
 <body>
   <!-- ======================== PAGE 1 ======================== -->
-  <div class="contract-page">
+  <div class="contract-page contract-page-first">
     ${letterheadPageImg}
     <div class="header-block">
       <h1>THE REPUBLIC OF SOUTH SUDAN</h1>
@@ -1070,7 +1151,7 @@ export function buildOfficialMallLeaseContractHtml(
   </div>
 
   <!-- ======================== PAGE 4 ======================== -->
-  <div class="contract-page">
+  <div class="contract-page contract-page-last">
     ${letterheadPageImg}
     <div class="section-block" style="margin-top: 6mm;">
       <p class="section-indent">

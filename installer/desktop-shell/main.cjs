@@ -1,11 +1,15 @@
-const { app, BrowserWindow, session, shell } = require("electron");
+const { app, BrowserWindow, dialog, session, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const http = require("node:http");
 const { spawn } = require("node:child_process");
 
-const INSTALLER_DIR = path.resolve(__dirname, "..");
-const ROOT_DIR = path.resolve(INSTALLER_DIR, "..");
+const isPackaged = Boolean(app && app.isPackaged);
+const RESOURCES_DIR = isPackaged ? process.resourcesPath : path.resolve(__dirname, "..", "..");
+const INSTALLER_DIR = isPackaged
+  ? path.join(RESOURCES_DIR, "installer")
+  : path.resolve(__dirname, "..");
+const ROOT_DIR = isPackaged ? RESOURCES_DIR : path.resolve(INSTALLER_DIR, "..");
 const SERVER_SCRIPT = path.join(INSTALLER_DIR, "run-local-server.mjs");
 const ICON_PATH = path.join(
   INSTALLER_DIR,
@@ -23,13 +27,25 @@ if (process.platform === "linux") {
   app.commandLine.appendSwitch("ozone-platform-hint", "auto");
 }
 
-// Store Electron userData OUTSIDE project root so auto-updates never touch local session/storage
-const SAFE_USER_DATA_DIR = path.join(app.getPath("home"), ".restocash-erp-data", "desktop-profile");
+// Store Electron userData OUTSIDE app folder so updates/uninstall never erase local session/storage
+const VAULT_ROOT_DIR = path.join(app.getPath("home"), ".restocash-erp-data");
+const SAFE_USER_DATA_DIR = path.join(VAULT_ROOT_DIR, "desktop-profile");
+const MAIN_LOG_FILE = path.join(VAULT_ROOT_DIR, "desktop-main.log");
+
 try {
   fs.mkdirSync(SAFE_USER_DATA_DIR, { recursive: true });
   app.setPath("userData", SAFE_USER_DATA_DIR);
 } catch {
   // fallback to default Electron userData
+}
+
+function appendMainLog(message) {
+  try {
+    fs.mkdirSync(VAULT_ROOT_DIR, { recursive: true });
+    fs.appendFileSync(MAIN_LOG_FILE, `[${new Date().toISOString()}] ${message}\n`, "utf8");
+  } catch {
+    // ignore log write errors
+  }
 }
 
 let mainWindow = null;
@@ -49,24 +65,56 @@ function checkHealth() {
   });
 }
 
+function spawnLocalServerProcess() {
+  if (!fs.existsSync(SERVER_SCRIPT)) {
+    appendMainLog(`Server script not found at: ${SERVER_SCRIPT}`);
+    return null;
+  }
+
+  // In packaged .exe mode, ALWAYS use the bundled Electron runtime as Node (requires ZERO system Node.js)
+  // Also allow falling back to ELECTRON_RUN_AS_NODE if system node is missing in unpacked mode
+  const spawnEnv = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: "1",
+    RESTOCASH_PACKAGED: isPackaged ? "1" : "0",
+    RESTOCASH_RESOURCES_DIR: RESOURCES_DIR,
+    RESTOCASH_APP_ROOT: ROOT_DIR,
+    RESTOCASH_PORT: String(PORT),
+  };
+
+  const child = spawn(process.execPath, [SERVER_SCRIPT], {
+    cwd: ROOT_DIR,
+    detached: !isPackaged,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    env: spawnEnv,
+  });
+
+  if (child.stderr) {
+    child.stderr.on("data", (chunk) => {
+      appendMainLog(`[server:stderr] ${String(chunk).trim()}`);
+    });
+  }
+  child.on("error", (err) => {
+    appendMainLog(`Failed to spawn local server: ${err?.message || err}`);
+  });
+
+  if (!isPackaged) {
+    child.unref();
+  }
+  return child;
+}
+
 async function ensureLocalServerRunning() {
   const alreadyRunning = await checkHealth();
   if (alreadyRunning) {
-    // Trigger background GitHub update check without blocking window open
     const req = http.get(`${APP_URL}/api/check-update`, { timeout: 4000 }, (res) => res.resume());
     req.on("error", () => {});
     return true;
   }
 
-  const nodeBin = process.platform === "win32" ? "node.exe" : "node";
-  serverProc = spawn(nodeBin, [SERVER_SCRIPT], {
-    cwd: ROOT_DIR,
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-    env: { ...process.env, RESTOCASH_PORT: String(PORT) },
-  });
-  serverProc.unref();
+  serverProc = spawnLocalServerProcess();
+  if (!serverProc) return false;
 
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 250));
@@ -77,9 +125,20 @@ async function ensureLocalServerRunning() {
   return false;
 }
 
+function stopManagedServer() {
+  if (isPackaged && serverProc && !serverProc.killed) {
+    try {
+      serverProc.kill();
+    } catch {
+      // ignore
+    }
+    serverProc = null;
+  }
+}
+
 function createMainWindow() {
   mainWindow = new BrowserWindow({
-    title: "Restocash ERP — Standalone Desktop",
+    title: "Restocash ERP",
     width: 1366,
     height: 860,
     minWidth: 1024,
@@ -104,7 +163,13 @@ function createMainWindow() {
 
   // Handle print preview & external links cleanly without requiring an external browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url || url === "about:blank" || url.startsWith(APP_URL) || url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
+    if (
+      !url ||
+      url === "about:blank" ||
+      url.startsWith(APP_URL) ||
+      url.startsWith("http://127.0.0.1") ||
+      url.startsWith("http://localhost")
+    ) {
       return {
         action: "allow",
         overrideBrowserWindowOptions: {
@@ -146,19 +211,36 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(async () => {
     // Allow camera/media access for Gate Security QR Scanner inside local/LAN origins
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-      if (permission === "media" || permission === "clipboard-read" || permission === "clipboard-sanitized-write") {
+      if (
+        permission === "media" ||
+        permission === "clipboard-read" ||
+        permission === "clipboard-sanitized-write"
+      ) {
         callback(true);
         return;
       }
       callback(false);
     });
 
-    await ensureLocalServerRunning();
+    const serverReady = await ensureLocalServerRunning();
+    if (!serverReady) {
+      dialog.showErrorBox(
+        "Restocash ERP — Startup Error",
+        `Could not start local application server on port ${PORT}.\nSee log: ${MAIN_LOG_FILE}`,
+      );
+      app.quit();
+      return;
+    }
     createMainWindow();
+  });
+
+  app.on("before-quit", () => {
+    stopManagedServer();
   });
 
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin") {
+      stopManagedServer();
       app.quit();
     }
   });

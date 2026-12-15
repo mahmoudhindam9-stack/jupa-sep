@@ -42,3 +42,8 @@ dist-ssr
 supabase/.temp/
 bun.lock
 tsc_errors.log
+release/
+installer/updater.log
+installer/install-windows.log
+installer/install-linux.log
+

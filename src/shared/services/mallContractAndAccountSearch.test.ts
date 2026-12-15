@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   buildOfficialMallLeaseContractHtml,
   computeRentStartDate,
+  DEFAULT_MALL_LESSOR_DEFAULTS,
   getDueMonthlyRentPeriods,
   isDateInFreeGracePeriod,
+  loadSavedMallLessorDefaults,
   numberToEnglishWords,
+  saveMallLessorDefaults,
 } from "./mallContractService";
 import { matchesAccountSearchQuery } from "@/components/AccountSearchSelect";
 import type { Account } from "./erpTypes";
@@ -80,6 +83,12 @@ describe("Mall Official Lease Contract, Grace Period & Advance Rent Accrual", ()
     expect(html).toContain("WARRANTIES AND FURTHER RESPONSIBILITY");
     expect(html).toContain("Witnesses");
 
+    expect(html).toContain('class="contract-page contract-page-first"');
+    expect(html).toContain('class="contract-page contract-page-last"');
+    expect(html).toContain(".contract-page-first {");
+    expect(html).toContain(".contract-page-last {");
+    expect(html.match(/class="contract-page"/g)?.length).toBe(2);
+
     // Must NOT leak any sample names/IDs from the attached reference contract
     expect(html).not.toContain("BAHGAT");
     expect(html).not.toContain("Rhumba House");
@@ -87,6 +96,35 @@ describe("Mall Official Lease Contract, Grace Period & Advance Rent Accrual", ()
     expect(html).not.toContain("A36986589");
 
     expect(numberToEnglishWords(18000)).toBe("Eighteen Thousand");
+  });
+
+  it("pre-fills default lessor details only and migrates empty or legacy Ahmed lessor values", () => {
+    window.localStorage.setItem(
+      "dream_park_mall_lessor_defaults_v1",
+      JSON.stringify({
+        lessor_company_name: "",
+        lessor_reg_no: "",
+        lessor_rep_name: "Mr. Ahmed Hossam Ibrahim",
+        lessor_rep_nationality: "",
+        lessor_rep_id: "A36986589",
+        lessor_rep_capacity: "General Manager",
+      }),
+    );
+
+    const defaults = loadSavedMallLessorDefaults();
+    expect(defaults).toEqual(DEFAULT_MALL_LESSOR_DEFAULTS);
+    expect(defaults.lessor_company_name).toBe("(BICL) BAHGAT INVESTMENT CO. LTD");
+    expect(defaults.lessor_reg_no).toBe("10090");
+    expect(defaults.lessor_rep_name).toBe("Mr. Gamal Mohamed Ali Attaala");
+    expect(defaults.lessor_rep_nationality).toBe("Egyptian");
+    expect(defaults.lessor_rep_id).toBe("A43371534");
+    expect(defaults.lessor_rep_capacity).toBe("General Manager");
+    expect(defaults.mall_name).toBe("Juba Mall");
+
+    // Saving a custom non-empty override still persists
+    saveMallLessorDefaults({ lessor_rep_name: "Custom Rep Name" });
+    expect(loadSavedMallLessorDefaults().lessor_rep_name).toBe("Custom Rep Name");
+    window.localStorage.removeItem("dream_park_mall_lessor_defaults_v1");
   });
 
   it("accrues monthly rent strictly after grace period, auto-deducts from advance payment, posts balanced journals, and stays idempotent", async () => {

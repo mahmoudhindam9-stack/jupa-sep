@@ -1380,17 +1380,19 @@ function MallManagementPage() {
   };
 
   const printContractContent = (form: any, shopNum: string) => {
+    const lessorDefaults = loadSavedMallLessorDefaults();
     const htmlDoc = buildOfficialMallLeaseContractHtml(
       {
         agreement_date: form.agreement_date || form.start_date,
-        lessor_company_name: form.lessor_company_name,
-        lessor_reg_no: form.lessor_reg_no,
-        lessor_rep_name: form.lessor_rep_name,
-        lessor_rep_nationality: form.lessor_rep_nationality,
-        lessor_rep_id: form.lessor_rep_id,
-        lessor_rep_capacity: form.lessor_rep_capacity,
-        mall_name: form.mall_name,
-        mall_address: form.mall_address,
+        lessor_company_name: form.lessor_company_name || lessorDefaults.lessor_company_name,
+        lessor_reg_no: form.lessor_reg_no || lessorDefaults.lessor_reg_no,
+        lessor_rep_name: form.lessor_rep_name || lessorDefaults.lessor_rep_name,
+        lessor_rep_nationality:
+          form.lessor_rep_nationality || lessorDefaults.lessor_rep_nationality,
+        lessor_rep_id: form.lessor_rep_id || lessorDefaults.lessor_rep_id,
+        lessor_rep_capacity: form.lessor_rep_capacity || lessorDefaults.lessor_rep_capacity,
+        mall_name: form.mall_name || lessorDefaults.mall_name,
+        mall_address: form.mall_address || lessorDefaults.mall_address,
         tenant_name: form.tenant_name,
         tenant_reg_no: form.tenant_reg_no || form.id_number,
         id_number: form.id_number,

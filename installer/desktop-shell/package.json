@@ -1,10 +1,88 @@
 {
-  "name": "restocash-desktop-shell",
-  "version": "1.0.0",
+  "name": "restocash-erp",
+  "version": "1.3.2",
   "private": true,
-  "description": "Standalone browserless desktop shell for Restocash ERP on Windows and Linux / FydeOS",
+  "description": "Restocash ERP — Standalone Windows & Desktop Suite",
+  "author": "Restocash ERP",
   "main": "main.cjs",
-  "dependencies": {
-    "electron": "^35.0.0"
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --win --dir",
+    "dist:win": "electron-builder --win nsis portable"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.dreampark.restocash.erp",
+    "productName": "Restocash ERP",
+    "copyright": "Copyright © Restocash ERP",
+    "asar": true,
+    "directories": {
+      "buildResources": "../assets",
+      "output": "../../release"
+    },
+    "files": [
+      "main.cjs",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "extraResources": [
+      {
+        "from": "../../dist",
+        "to": "dist"
+      },
+      {
+        "from": "../../public",
+        "to": "public"
+      },
+      {
+        "from": "../run-local-server.mjs",
+        "to": "installer/run-local-server.mjs"
+      },
+      {
+        "from": "../assets",
+        "to": "installer/assets"
+      },
+      {
+        "from": "../../package.json",
+        "to": "package.json"
+      }
+    ],
+    "win": {
+      "icon": "../assets/restocash.ico",
+      "requestedExecutionLevel": "asInvoker",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Restocash ERP",
+      "artifactName": "Restocash-ERP-Setup-${version}.${ext}",
+      "installerIcon": "../assets/restocash.ico",
+      "uninstallerIcon": "../assets/restocash.ico",
+      "installerHeaderIcon": "../assets/restocash.ico",
+      "runAfterFinish": true
+    },
+    "portable": {
+      "artifactName": "Restocash-ERP-Portable-${version}.${ext}"
+    }
   }
 }

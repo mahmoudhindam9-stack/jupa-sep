@@ -20,7 +20,8 @@
     "verify:cleanup": "node scripts/verify-cleanup.cjs",
     "verify:restaurant-flow": "node scripts/verify-restaurant-flow.cjs",
     "format": "prettier --config config/.prettierrc --ignore-path config/.prettierignore --write .",
-    "test": "vitest --config config/vitest.config.ts"
+    "test": "vitest --config config/vitest.config.ts",
+    "build:win-exe": "node installer/build-windows-exe.mjs"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",

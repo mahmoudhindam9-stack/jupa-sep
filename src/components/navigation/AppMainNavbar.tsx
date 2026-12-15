@@ -41,7 +41,6 @@ import {
   getActiveDepartment,
   type NavDepartment,
 } from "./navigationRegistry";
-import { PWAInstallButton } from "@/components/PWAInstallButton";
 
 interface AppMainNavbarProps {
   user?: {
@@ -285,7 +284,6 @@ export function AppMainNavbar({
         <LanguageSwitcher compact />
         <CurrencySwitcher compact allowedCurrencies={allowedCurrencies} />
         <ThemeToggle />
-        <PWAInstallButton />
 
         {showSystemVersionLink && (
           <button
