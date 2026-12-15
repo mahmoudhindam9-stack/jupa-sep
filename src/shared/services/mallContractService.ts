@@ -137,6 +137,92 @@ export function saveMallLessorDefaults(defaults: Partial<MallLessorDefaults>): v
 }
 
 // ============================================================================
+// Persistent Mall Lease Contract Drafts (حفظ العقود كمسودة قبل التوقيع والمسح)
+// ============================================================================
+
+const MALL_CONTRACT_DRAFTS_STORAGE_KEY = "dream_park_mall_contract_drafts_v1";
+
+export interface MallContractDraft {
+  id: string;
+  saved_at: string;
+  shop_id: string;
+  shop_number?: string;
+  shop_name?: string;
+  tenant_name: string;
+  monthly_rent: number;
+  currency: string;
+  data: Record<string, any>;
+}
+
+export function loadMallContractDrafts(): MallContractDraft[] {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(MALL_CONTRACT_DRAFTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveMallContractDraft(
+  draftInput: Omit<MallContractDraft, "id" | "saved_at"> & { id?: string },
+): { draft: MallContractDraft; drafts: MallContractDraft[] } {
+  const existing = loadMallContractDrafts();
+  const id =
+    draftInput.id || `mcdraft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const draft: MallContractDraft = {
+    id,
+    saved_at: new Date().toISOString(),
+    shop_id: draftInput.shop_id || "",
+    shop_number: draftInput.shop_number || "",
+    shop_name: draftInput.shop_name || "",
+    tenant_name: draftInput.tenant_name || "",
+    monthly_rent: Number(draftInput.monthly_rent) || 0,
+    currency: draftInput.currency || "USD",
+    data: { ...(draftInput.data || {}) },
+  };
+
+  const withoutSame = existing.filter((d) => d.id !== id);
+  const next = [draft, ...withoutSame].slice(0, 30);
+
+  if (typeof window !== "undefined" && window.localStorage) {
+    try {
+      window.localStorage.setItem(MALL_CONTRACT_DRAFTS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // If attached base64 images exceed localStorage quota, store draft data without heavy scans
+      const compactDraft: MallContractDraft = {
+        ...draft,
+        data: { ...draft.data, contract_image: "", id_image: "" },
+      };
+      const compactNext = [compactDraft, ...withoutSame].slice(0, 30);
+      try {
+        window.localStorage.setItem(MALL_CONTRACT_DRAFTS_STORAGE_KEY, JSON.stringify(compactNext));
+        return { draft: compactDraft, drafts: compactNext };
+      } catch {
+        // Ignore if storage is completely unavailable
+      }
+    }
+  }
+
+  return { draft, drafts: next };
+}
+
+export function deleteMallContractDraft(draftId: string): MallContractDraft[] {
+  const existing = loadMallContractDrafts();
+  const next = existing.filter((d) => d.id !== draftId);
+  if (typeof window !== "undefined" && window.localStorage) {
+    try {
+      window.localStorage.setItem(MALL_CONTRACT_DRAFTS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return next;
+}
+
+// ============================================================================
 // Date & Grace Period Accrual Calculations (Pure & Deterministic)
 // ============================================================================
 

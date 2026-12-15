@@ -15,6 +15,10 @@ import {
   computeRentStartDate,
   loadSavedMallLessorDefaults,
   saveMallLessorDefaults,
+  loadMallContractDrafts,
+  saveMallContractDraft,
+  deleteMallContractDraft,
+  type MallContractDraft,
   numberToEnglishWords,
   formatCurrencyNameEn,
 } from "@/shared/services/mallContractService";
@@ -354,6 +358,10 @@ function MallManagementPage() {
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   });
   const [viewingContractShop, setViewingContractShop] = useState<MallShop | null>(null);
+  const [contractDrafts, setContractDrafts] = useState<MallContractDraft[]>(() =>
+    loadMallContractDrafts(),
+  );
+  const [activeContractDraftId, setActiveContractDraftId] = useState<string | null>(null);
   const [contractForm, setContractForm] = useState(() => {
     const lessorDefaults = loadSavedMallLessorDefaults();
     const todayIso = new Date().toISOString().split("T")[0];
@@ -742,7 +750,76 @@ function MallManagementPage() {
       toast.success("تم حفظ العقد الرسمي وربطه بالمحل بنجاح");
     }
 
+    if (activeContractDraftId) {
+      setContractDrafts(deleteMallContractDraft(activeContractDraftId));
+      setActiveContractDraftId(null);
+    }
+
     setIsContractModalOpen(false);
+  };
+
+  const handleSaveContractDraft = () => {
+    if (!contractForm.shop_id && !contractForm.tenant_name.trim()) {
+      toast.error("يرجى اختيار المحل أو إدخال اسم المستأجر على الأقل لحفظ المسودة");
+      return;
+    }
+
+    saveMallLessorDefaults({
+      lessor_company_name: contractForm.lessor_company_name,
+      lessor_reg_no: contractForm.lessor_reg_no,
+      lessor_rep_name: contractForm.lessor_rep_name,
+      lessor_rep_nationality: contractForm.lessor_rep_nationality,
+      lessor_rep_id: contractForm.lessor_rep_id,
+      lessor_rep_capacity: contractForm.lessor_rep_capacity,
+      mall_name: contractForm.mall_name,
+      mall_address: contractForm.mall_address,
+    });
+
+    const matchedShop = shops.find((s) => s.id === contractForm.shop_id);
+    const { draft, drafts } = saveMallContractDraft({
+      id: activeContractDraftId || undefined,
+      shop_id: contractForm.shop_id,
+      shop_number: matchedShop?.shop_number || "",
+      shop_name: contractForm.custom_shop_name || matchedShop?.name_ar || "",
+      tenant_name: contractForm.tenant_name.trim(),
+      monthly_rent: Number(contractForm.monthly_rent) || 0,
+      currency: contractForm.currency || "USD",
+      data: { ...contractForm },
+    });
+
+    setContractDrafts(drafts);
+    setActiveContractDraftId(draft.id);
+    toast.success("تم حفظ العقد كمسودة بنجاح — يمكنك استكماله لاحقاً وإرفاق النسخة الموقعة");
+  };
+
+  const handleResumeContractDraft = (draft: MallContractDraft) => {
+    const lessorDefaults = loadSavedMallLessorDefaults();
+    setContractForm((prev) => ({
+      ...prev,
+      ...draft.data,
+      lessor_company_name:
+        draft.data?.lessor_company_name || lessorDefaults.lessor_company_name,
+      lessor_reg_no: draft.data?.lessor_reg_no || lessorDefaults.lessor_reg_no,
+      lessor_rep_name: draft.data?.lessor_rep_name || lessorDefaults.lessor_rep_name,
+      lessor_rep_nationality:
+        draft.data?.lessor_rep_nationality || lessorDefaults.lessor_rep_nationality,
+      lessor_rep_id: draft.data?.lessor_rep_id || lessorDefaults.lessor_rep_id,
+      lessor_rep_capacity:
+        draft.data?.lessor_rep_capacity || lessorDefaults.lessor_rep_capacity,
+      mall_name: draft.data?.mall_name || lessorDefaults.mall_name,
+      mall_address: draft.data?.mall_address || lessorDefaults.mall_address,
+    }));
+    setActiveContractDraftId(draft.id);
+    setIsContractModalOpen(true);
+    toast.success("تم استرجاع مسودة العقد لاستكمالها");
+  };
+
+  const handleDeleteContractDraft = (draftId: string) => {
+    setContractDrafts(deleteMallContractDraft(draftId));
+    if (activeContractDraftId === draftId) {
+      setActiveContractDraftId(null);
+    }
+    toast.success("تم حذف مسودة العقد");
   };
 
   // Modal states for Payment
@@ -1866,9 +1943,16 @@ function MallManagementPage() {
                     عمل عقد إيجار جديد أو تجديد عقد
                   </h3>
                 </div>
-                <Badge variant="outline" className="font-bold">
-                  إبرام عقد
-                </Badge>
+                <div className="flex items-center gap-2 shrink-0">
+                  {contractDrafts.length > 0 && (
+                    <Badge className="font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 hover:bg-amber-500/20">
+                      {contractDrafts.length} مسودة
+                    </Badge>
+                  )}
+                  <Badge variant="outline" className="font-bold">
+                    إبرام عقد
+                  </Badge>
+                </div>
               </Card>
             )}
 
@@ -2769,6 +2853,97 @@ function MallManagementPage() {
           </DialogHeader>
 
           <div className="space-y-6 py-4">
+            {/* Saved Contract Drafts Bar */}
+            {contractDrafts.length > 0 && (
+              <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-amber-800 dark:text-amber-200 font-black text-xs">
+                    <FileText size={15} />
+                    <span>مسودات العقود المحفوظة ({contractDrafts.length})</span>
+                  </div>
+                  {activeContractDraftId && (
+                    <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                      تعمل حالياً على مسودة محفوظة
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-40 overflow-y-auto">
+                  {contractDrafts.map((draft) => {
+                    const isActive = activeContractDraftId === draft.id;
+                    return (
+                      <div
+                        key={draft.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 bg-card text-xs ${
+                          isActive
+                            ? "border-amber-500 ring-1 ring-amber-500/40"
+                            : "border-border/80"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-black text-foreground truncate">
+                            {draft.shop_number ? `محل #${draft.shop_number} — ` : ""}
+                            {draft.tenant_name || "مستأجر بدون اسم"}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground flex items-center gap-2 flex-wrap">
+                            <span>
+                              {Number(draft.monthly_rent || 0).toLocaleString()} {draft.currency}
+                            </span>
+                            <span>•</span>
+                            <span>
+                              {new Date(draft.saved_at).toLocaleString("ar-EG", {
+                                month: "short",
+                                day: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => handleResumeContractDraft(draft)}
+                            className="h-7 px-2 text-[11px] font-bold rounded-lg cursor-pointer"
+                          >
+                            استكمال
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            title="طباعة المسودة"
+                            onClick={() =>
+                              printContractContent(
+                                draft.data,
+                                draft.shop_number ||
+                                  shops.find((s) => s.id === draft.shop_id)?.shop_number ||
+                                  "---",
+                              )
+                            }
+                            className="h-7 w-7 p-0 rounded-lg cursor-pointer"
+                          >
+                            <Printer size={13} />
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            title="حذف المسودة"
+                            onClick={() => handleDeleteContractDraft(draft.id)}
+                            className="h-7 w-7 p-0 text-destructive hover:text-destructive rounded-lg cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* 1. Shop Selection & Language */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-muted/30 p-4 rounded-2xl border border-border">
               <div className="space-y-1.5 md:col-span-2">
@@ -3596,7 +3771,7 @@ function MallManagementPage() {
             </div>
           </div>
 
-          <DialogFooter className="gap-2 sm:gap-0 pt-2 border-t border-border">
+          <DialogFooter className="gap-2 pt-2 border-t border-border flex-wrap sm:justify-between">
             <Button
               variant="close"
               className="rounded-xl font-bold"
@@ -3604,19 +3779,31 @@ function MallManagementPage() {
             >
               إلغاء
             </Button>
-            <Button
-              variant="save"
-              disabled={
-                !contractForm.shop_id ||
-                !contractForm.tenant_name ||
-                !contractForm.contract_image ||
-                !contractForm.id_image
-              }
-              onClick={handleSaveContract}
-              className="rounded-xl font-bold cursor-pointer"
-            >
-              حفظ العقد وربطه بالمحل والاحتفاظ بالمرفقات
-            </Button>
+            <div className="flex items-center gap-2 flex-wrap">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={!contractForm.shop_id && !contractForm.tenant_name.trim()}
+                onClick={handleSaveContractDraft}
+                className="rounded-xl font-black gap-1.5 border-amber-500/50 bg-amber-500/10 text-amber-800 dark:text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+              >
+                <FileText size={15} />
+                حفظ كمسودة
+              </Button>
+              <Button
+                variant="save"
+                disabled={
+                  !contractForm.shop_id ||
+                  !contractForm.tenant_name ||
+                  !contractForm.contract_image ||
+                  !contractForm.id_image
+                }
+                onClick={handleSaveContract}
+                className="rounded-xl font-bold cursor-pointer"
+              >
+                حفظ العقد وربطه بالمحل والاحتفاظ بالمرفقات
+              </Button>
+            </div>
           </DialogFooter>
         </DialogContent>
       </Dialog>

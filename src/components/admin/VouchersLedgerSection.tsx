@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   erpStore,
   Voucher,
@@ -326,6 +326,9 @@ export function VouchersLedgerSection({
   const [formCurrency, setFormCurrency] = useState("EGP");
   const [formExchangeRate, setFormExchangeRate] = useState("50");
   const [formTreasuryId, setFormTreasuryId] = useState("");
+  const initializedTreasuryRef = useRef(false);
+  const userLockedCurrencyRef = useRef(false);
+  const userEditedExchangeRateRef = useRef(false);
   const [formDescription, setFormDescription] = useState("");
   const [formBeneficiary, setFormBeneficiary] = useState("");
   const [formBeneficiaryPhone, setFormBeneficiaryPhone] = useState("");
@@ -456,12 +459,15 @@ export function VouchersLedgerSection({
     };
     setExchangeRates(rates);
 
-    if (!formTreasuryId && activeTreasuries.length > 0) {
+    if (!initializedTreasuryRef.current && activeTreasuries.length > 0) {
+      initializedTreasuryRef.current = true;
       const defTr = activeTreasuries[0];
-      setFormTreasuryId(defTr.id);
-      const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
-      setFormCurrency(curr);
-      setFormExchangeRate(String(rates[curr as keyof typeof rates] || 1));
+      setFormTreasuryId((prev) => prev || defTr.id);
+      if (!userLockedCurrencyRef.current) {
+        const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
+        setFormCurrency(curr);
+        setFormExchangeRate(String(rates[curr as keyof typeof rates] || 1));
+      }
     }
   };
 
@@ -479,7 +485,7 @@ export function VouchersLedgerSection({
       };
       setExchangeRates(updatedRates);
       setFormCurrency((curr) => {
-        if (!editingVoucher && curr && curr !== "USD") {
+        if (!editingVoucher && !userEditedExchangeRateRef.current && curr && curr !== "USD") {
           const nextRate = updatedRates[curr as keyof typeof updatedRates];
           if (nextRate) {
             setFormExchangeRate(String(nextRate));
@@ -594,6 +600,8 @@ export function VouchersLedgerSection({
     setActiveDraftId(null);
     setConfirmAction(null);
     setPrintedVoucherAfterPost(null);
+    userLockedCurrencyRef.current = false;
+    userEditedExchangeRateRef.current = false;
     setFormAmount("");
     setFormInvoiceTotal("");
     setUserEditedPaidAmount(false);
@@ -623,6 +631,8 @@ export function VouchersLedgerSection({
   const handleSelectWizardType = (chosenType: "receipt" | "payment") => {
     setEditingVoucher(null);
     setActiveDraftId(null);
+    userLockedCurrencyRef.current = false;
+    userEditedExchangeRateRef.current = false;
     setFormType(chosenType);
     setFormAmount("");
     setFormInvoiceTotal("");
@@ -665,9 +675,11 @@ export function VouchersLedgerSection({
     const defTr = resolveDefaultTreasuryForDepartment(chosenDept);
     if (defTr) {
       setFormTreasuryId(defTr.id);
-      const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
-      setFormCurrency(curr);
-      setFormExchangeRate(String(exchangeRates[curr] || 1));
+      if (!userLockedCurrencyRef.current) {
+        const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
+        setFormCurrency(curr);
+        setFormExchangeRate(String(exchangeRates[curr] || 1));
+      }
     }
     setWizardStep("entry_form");
   };
@@ -675,6 +687,8 @@ export function VouchersLedgerSection({
   const handleLoadVoucherDraft = (draft: (typeof voucherDrafts)[number]) => {
     setEditingVoucher(null);
     setActiveDraftId(draft.id);
+    userLockedCurrencyRef.current = true;
+    userEditedExchangeRateRef.current = true;
     setFormType(draft.type);
     setFormDepartment(draft.department);
     setFormCategory(draft.category);
@@ -710,6 +724,8 @@ export function VouchersLedgerSection({
   ) => {
     setEditingVoucher(null);
     setActiveDraftId(null);
+    userLockedCurrencyRef.current = false;
+    userEditedExchangeRateRef.current = false;
     setFormType(defaultType);
     setFormDepartment(defaultDept);
 
@@ -790,6 +806,8 @@ export function VouchersLedgerSection({
     setFormAmount(String(paidVal ?? ""));
     setFormInvoiceTotal(String(invTotalVal ?? ""));
     setUserEditedPaidAmount(invTotalVal !== paidVal);
+    userLockedCurrencyRef.current = true;
+    userEditedExchangeRateRef.current = true;
     setFormCurrency(v.currency || "EGP");
     setFormExchangeRate(String(v.exchange_rate || exchangeRates[v.currency] || 1));
     setFormTreasuryId(v.treasury_id || treasuries[0]?.id || "");
@@ -858,9 +876,11 @@ export function VouchersLedgerSection({
       const defTr = resolveDefaultTreasuryForDepartment(newDept);
       if (defTr) {
         setFormTreasuryId(defTr.id);
-        const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
-        setFormCurrency(curr);
-        setFormExchangeRate(String(exchangeRates[curr] || 1));
+        if (!userLockedCurrencyRef.current) {
+          const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
+          setFormCurrency(curr);
+          setFormExchangeRate(String(exchangeRates[curr] || 1));
+        }
       }
     }
   };
@@ -890,14 +910,11 @@ export function VouchersLedgerSection({
 
   const handleTreasuryChange = (trId: string) => {
     setFormTreasuryId(trId);
-    const tr = treasuries.find((t) => t.id === trId);
-    if (tr && tr.currency && tr.currency !== "MULTI") {
-      setFormCurrency(tr.currency);
-      setFormExchangeRate(String(exchangeRates[tr.currency] || 1));
-    }
   };
 
   const handleCurrencyChange = (curr: string) => {
+    userLockedCurrencyRef.current = true;
+    userEditedExchangeRateRef.current = false;
     setFormCurrency(curr);
     setFormExchangeRate(String(exchangeRates[curr] || 1));
   };
@@ -3030,6 +3047,7 @@ export function VouchersLedgerSection({
                         min="0"
                         step="0.01"
                         value={formAmount}
+                        onWheel={(e) => e.currentTarget.blur()}
                         onChange={(e) => {
                           setUserEditedPaidAmount(true);
                           setFormAmount(e.target.value);
@@ -3047,7 +3065,11 @@ export function VouchersLedgerSection({
                       </label>
                       <select
                         value={formCurrency}
-                        onChange={(e) => handleCurrencyChange(e.target.value)}
+                        onWheel={(e) => e.currentTarget.blur()}
+                        onChange={(e) => {
+                          handleCurrencyChange(e.target.value);
+                          e.currentTarget.blur();
+                        }}
                         aria-label="العملة"
                         className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-mono font-black text-foreground"
                       >
@@ -3067,7 +3089,11 @@ export function VouchersLedgerSection({
                         step="0.01"
                         value={formExchangeRate}
                         disabled={formCurrency === "USD"}
-                        onChange={(e) => setFormExchangeRate(e.target.value)}
+                        onWheel={(e) => e.currentTarget.blur()}
+                        onChange={(e) => {
+                          userEditedExchangeRateRef.current = true;
+                          setFormExchangeRate(e.target.value);
+                        }}
                         aria-label="المعامل"
                         dir="ltr"
                         className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-black font-mono text-center text-foreground disabled:opacity-60"
@@ -3080,7 +3106,11 @@ export function VouchersLedgerSection({
                       </label>
                       <select
                         value={formTreasuryId}
-                        onChange={(e) => handleTreasuryChange(e.target.value)}
+                        onWheel={(e) => e.currentTarget.blur()}
+                        onChange={(e) => {
+                          handleTreasuryChange(e.target.value);
+                          e.currentTarget.blur();
+                        }}
                         aria-label="الخزنة"
                         className="w-full h-9 px-2.5 bg-background border border-input rounded-xl text-xs font-bold text-foreground"
                       >

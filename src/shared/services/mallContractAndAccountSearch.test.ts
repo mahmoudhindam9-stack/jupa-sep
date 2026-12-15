@@ -3,10 +3,13 @@ import {
   buildOfficialMallLeaseContractHtml,
   computeRentStartDate,
   DEFAULT_MALL_LESSOR_DEFAULTS,
+  deleteMallContractDraft,
   getDueMonthlyRentPeriods,
   isDateInFreeGracePeriod,
+  loadMallContractDrafts,
   loadSavedMallLessorDefaults,
   numberToEnglishWords,
+  saveMallContractDraft,
   saveMallLessorDefaults,
 } from "./mallContractService";
 import { matchesAccountSearchQuery } from "@/components/AccountSearchSelect";
@@ -125,6 +128,52 @@ describe("Mall Official Lease Contract, Grace Period & Advance Rent Accrual", ()
     saveMallLessorDefaults({ lessor_rep_name: "Custom Rep Name" });
     expect(loadSavedMallLessorDefaults().lessor_rep_name).toBe("Custom Rep Name");
     window.localStorage.removeItem("dream_park_mall_lessor_defaults_v1");
+  });
+
+  it("saves, updates, resumes, and deletes mall lease contract drafts without requiring scanned attachments", () => {
+    window.localStorage.removeItem("dream_park_mall_contract_drafts_v1");
+    expect(loadMallContractDrafts()).toHaveLength(0);
+
+    const first = saveMallContractDraft({
+      shop_id: "shop-b1",
+      shop_number: "B1",
+      shop_name: "Restaurant Unit",
+      tenant_name: "Nile Hospitality Ltd",
+      monthly_rent: 1500,
+      currency: "USD",
+      data: {
+        shop_id: "shop-b1",
+        tenant_name: "Nile Hospitality Ltd",
+        grace_period_days: 30,
+        contract_image: "",
+        id_image: "",
+      },
+    });
+    expect(first.drafts).toHaveLength(1);
+    expect(loadMallContractDrafts()[0].tenant_name).toBe("Nile Hospitality Ltd");
+
+    // Updating the same draft ID updates in-place instead of duplicating
+    const updated = saveMallContractDraft({
+      id: first.draft.id,
+      shop_id: "shop-b1",
+      shop_number: "B1",
+      shop_name: "Restaurant Unit",
+      tenant_name: "Nile Hospitality Group",
+      monthly_rent: 1800,
+      currency: "USD",
+      data: {
+        shop_id: "shop-b1",
+        tenant_name: "Nile Hospitality Group",
+        grace_period_days: 45,
+      },
+    });
+    expect(updated.drafts).toHaveLength(1);
+    expect(loadMallContractDrafts()[0].monthly_rent).toBe(1800);
+
+    // Deleting removes the draft cleanly
+    const afterDelete = deleteMallContractDraft(first.draft.id);
+    expect(afterDelete).toHaveLength(0);
+    expect(loadMallContractDrafts()).toHaveLength(0);
   });
 
   it("accrues monthly rent strictly after grace period, auto-deducts from advance payment, posts balanced journals, and stays idempotent", async () => {
