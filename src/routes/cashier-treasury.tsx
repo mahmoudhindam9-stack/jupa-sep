@@ -234,7 +234,7 @@ function CashierTreasuryPage() {
           new Date(a.created_at || Date.now()).getTime(),
       );
     },
-    refetchInterval: 8000,
+    refetchInterval: 30_000,
   });
 
   const allShifts: RestaurantShift[] = useMemo(() => {

@@ -524,7 +524,7 @@ function CaptainPage() {
       saveLocalTables(merged);
       return merged;
     },
-    refetchInterval: 3000,
+    refetchInterval: 15_000,
   });
 
   const tablesList = tablesQuery.data || getLocalTables() || [];
@@ -969,7 +969,7 @@ function CaptainPage() {
     };
 
     syncRecentSelfOrdersFromDb(true);
-    const pollTimer = setInterval(() => syncRecentSelfOrdersFromDb(false), 2500);
+    const pollTimer = setInterval(() => syncRecentSelfOrdersFromDb(false), 15_000);
 
     const handlePendingOrdersClearedLocal = (detail?: any) => {
       if (detail?.clearedBeforeTs || detail?.cancelledIds) {

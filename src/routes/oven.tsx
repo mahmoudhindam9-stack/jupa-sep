@@ -232,7 +232,7 @@ function OvenPage() {
   useEffect(() => {
     rebuildMergedOrders();
     void fetchPendingOrders();
-    const pollInterval = setInterval(() => void fetchPendingOrders(), 3000);
+    const pollInterval = setInterval(() => void fetchPendingOrders(), 15_000);
 
     const unsubscribeStore = tableOrdersStore.subscribe(() => {
       rebuildMergedOrders();

@@ -135,7 +135,7 @@ export function QualityControlReportsView({
         feedbacks: Array.from(fbByOrderId.values()),
       };
     },
-    refetchInterval: 10000,
+    refetchInterval: 60_000,
   });
 
   const dateFilteredOrders = useMemo(() => {

@@ -1168,23 +1168,37 @@ export function needsPasswordForPendingUserCreate(userId: string): boolean {
 
 export function startUserSync(): () => void {
   if (!canUseBrowserStorage()) return () => {};
-  const sync = () => {
-    if (isOnline()) void syncUsersDirectoryWithDatabase();
-    else announceChange();
+  let lastAutoSyncAt = 0;
+  const sync = (force = false) => {
+    if (!isOnline()) {
+      announceChange();
+      return;
+    }
+    const now = Date.now();
+    if (!force && now - lastAutoSyncAt < 60_000 && readQueue().length === 0) {
+      return;
+    }
+    lastAutoSyncAt = now;
+    void syncUsersDirectoryWithDatabase();
   };
   const onStorage = (event: StorageEvent) => {
     if (event.key === QUEUE_KEY) announceChange();
   };
+  const onOnline = () => sync(true);
+  const onFocus = () => sync(false);
+  const onVisibility = () => {
+    if (document.visibilityState === "visible") sync(false);
+  };
   window.addEventListener("storage", onStorage);
-  window.addEventListener("online", sync);
-  window.addEventListener("focus", sync);
-  document.addEventListener("visibilitychange", sync);
-  sync();
+  window.addEventListener("online", onOnline);
+  window.addEventListener("focus", onFocus);
+  document.addEventListener("visibilitychange", onVisibility);
+  sync(true);
 
   return () => {
     window.removeEventListener("storage", onStorage);
-    window.removeEventListener("online", sync);
-    window.removeEventListener("focus", sync);
-    document.removeEventListener("visibilitychange", sync);
+    window.removeEventListener("online", onOnline);
+    window.removeEventListener("focus", onFocus);
+    document.removeEventListener("visibilitychange", onVisibility);
   };
 }

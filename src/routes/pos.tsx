@@ -499,7 +499,7 @@ function Index() {
       .subscribe();
 
     void syncRemoteCashierOrders();
-    const timer = setInterval(syncRemoteCashierOrders, 3000);
+    const timer = setInterval(syncRemoteCashierOrders, 15_000);
     return () => {
       active = false;
       clearInterval(timer);
@@ -655,7 +655,7 @@ function Index() {
 
       return merged;
     },
-    refetchInterval: 3000,
+    refetchInterval: 15_000,
   });
 
   useEffect(() => {

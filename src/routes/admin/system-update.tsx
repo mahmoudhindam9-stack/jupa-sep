@@ -15,7 +15,6 @@ import { tableOrdersStore } from "@/shared/services/tableOrdersStore";
 import { supabase } from "@/integrations/supabase/client";
 import {
   executeCloudGoLiveReset,
-  executeCloudPreDec4Cleanup,
   syncNowWithCloud,
 } from "@/shared/services/appSync";
 import {
@@ -27,6 +26,7 @@ import {
 } from "@/lib/accessPackage";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { OfflineLanNetworkCard } from "@/components/admin/OfflineLanNetworkCard";
+import { DatabaseStorageCleanupCard } from "@/components/admin/DatabaseStorageCleanupCard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -265,9 +265,6 @@ function SystemUpdatePage() {
   const [showConfirmDownloadAccess, setShowConfirmDownloadAccess] = useState(false);
   const [showConfirmSystemUpdate, setShowConfirmSystemUpdate] = useState(false);
   const [showConfirmWipeSystem, setShowConfirmWipeSystem] = useState(false);
-  const [showConfirmPreDec4Cleanup, setShowConfirmPreDec4Cleanup] = useState(false);
-  const [cleanupCutoffDate, setCleanupCutoffDate] = useState("2026-12-04");
-  const [isCleaningPreDec4, setIsCleaningPreDec4] = useState(false);
   const [showSchemaDialog, setShowSchemaDialog] = useState(false);
 
   // GitHub update state
@@ -1435,43 +1432,8 @@ git push origin ${releaseTagName}`}
                 </CardContent>
               </Card>
 
-              {/* Pre-4/12 Test Data & shift_logs Cleanup Card */}
-              <Card className="border-amber-300 dark:border-amber-800 shadow-sm rounded-2xl overflow-hidden bg-card">
-                <CardHeader className="bg-amber-50 dark:bg-amber-950/20 border-b border-amber-200 dark:border-amber-900/40 pb-4">
-                  <CardTitle className="text-base sm:text-lg font-black text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                    <Database size={20} />
-                    تنظيف عمليات ما قبل 4/12 وتفريغ سجل الشيفتات (Supabase)
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="p-4 sm:p-6 space-y-4">
-                  <p className="text-xs sm:text-sm font-bold text-muted-foreground leading-relaxed">
-                    يقوم هذا الإجراء بحذف جميع سجلات الاختبار والعمليات والقيود والورديات وسجلات{" "}
-                    <span className="font-mono">shift_audit_logs</span> المتراكمة قبل التاريخ المحدد
-                    من قاعدة بيانات Supabase ومن المتصفح، مع الإبقاء الكامل على المستخدمين والأصناف
-                    والموظفين والعقود والعمليات الجديدة من يوم 4/12 فما بعده.
-                  </p>
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-black shrink-0">مسح ما قبل تاريخ:</span>
-                      <Input
-                        type="date"
-                        value={cleanupCutoffDate}
-                        onChange={(e) => setCleanupCutoffDate(e.target.value || "2026-12-04")}
-                        className="h-10 rounded-xl font-mono font-bold text-xs w-40"
-                      />
-                    </div>
-                    <Button
-                      disabled={isCleaningPreDec4}
-                      className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-black rounded-xl h-10 cursor-pointer"
-                      onClick={() => setShowConfirmPreDec4Cleanup(true)}
-                    >
-                      {isCleaningPreDec4
-                        ? "جاري تنظيف قاعدة البيانات وتفريغ shift_logs..."
-                        : `تنظيف عمليات ما قبل ${cleanupCutoffDate} وتفريغ shift_logs`}
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
+              {/* Full Database Storage Inspector, Old Data Cleanup & VACUUM FULL Reclamation */}
+              <DatabaseStorageCleanupCard />
 
               {/* Danger Zone */}
               <Card className="border-red-300 dark:border-red-900 shadow-sm rounded-2xl overflow-hidden bg-card">
@@ -2139,60 +2101,7 @@ vercel --prod`}
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Confirmation Dialog 4: Pre-4/12 Operations & shift_logs Cleanup */}
-      <AlertDialog
-        open={showConfirmPreDec4Cleanup}
-        onOpenChange={setShowConfirmPreDec4Cleanup}
-      >
-        <AlertDialogContent className="max-w-md">
-          <AlertDialogHeader className="text-right">
-            <AlertDialogTitle className="text-lg font-black text-amber-700 flex items-center gap-2">
-              <Database size={22} />
-              تأكيد تنظيف عمليات ما قبل {cleanupCutoffDate}
-            </AlertDialogTitle>
-            <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground mt-2 leading-relaxed">
-              سيتم حذف كافة سجلات shift_logs المتراكمة وكل العمليات والطلبات والقيود والورديات
-              التي تمت قبل تاريخ {cleanupCutoffDate} فقط، مع الاحتفاظ بجميع البيانات الأساسية وأي
-              عمليات تمت بدءاً من {cleanupCutoffDate}. هل تريد المتابعة؟
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="flex flex-row gap-2 justify-end mt-4">
-            <AlertDialogCancel
-              onClick={() => setShowConfirmPreDec4Cleanup(false)}
-              className="font-bold text-xs"
-            >
-              إلغاء
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={async () => {
-                setShowConfirmPreDec4Cleanup(false);
-                setIsCleaningPreDec4(true);
-                try {
-                  const res = await executeCloudPreDec4Cleanup({
-                    cutoffDate: cleanupCutoffDate,
-                    force: true,
-                  });
-                  toast({
-                    title: "تم تنظيف قاعدة البيانات بنجاح",
-                    description: `تم حذف ${res.localRemoved} سجل اختبار قبل ${res.cutoffDate} وتفريغ سجلات shift_logs المتراكمة على Supabase.`,
-                  });
-                } catch (err: any) {
-                  toast({
-                    title: "تعذر إتمام التنظيف",
-                    description: err?.message || "يرجى المحاولة مرة أخرى بعد التأكد من تسجيل الدخول.",
-                    variant: "destructive",
-                  });
-                } finally {
-                  setIsCleaningPreDec4(false);
-                }
-              }}
-              className="font-bold text-xs bg-amber-600 hover:bg-amber-700 text-white"
-            >
-              تأكيد التنظيف الآن
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {/* End of dialogs */}
     </div>
   );
 }

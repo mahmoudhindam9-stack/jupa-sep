@@ -153,7 +153,11 @@ function OrdersPage() {
   const ordersQuery = useQuery({
     queryKey: ["admin", "orders", statusFilter],
     queryFn: async () => {
-      let query = supabase.from("orders").select("*").order("created_at", { ascending: false });
+      let query = supabase
+        .from("orders")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(300);
 
       if (statusFilter) {
         query = query.eq("status", statusFilter);
@@ -163,7 +167,7 @@ function OrdersPage() {
       if (error) throw error;
       return (data || []) as any as Order[];
     },
-    refetchInterval: 5000,
+    refetchInterval: 30_000,
   });
 
   const tablesQuery = useQuery({

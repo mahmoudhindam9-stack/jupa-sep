@@ -296,7 +296,7 @@ export function CaptainSelfOrderPanel({
         (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime(),
       );
     },
-    refetchInterval: 2500,
+    refetchInterval: 15_000,
   });
 
   const orders = ordersQuery.data || [];

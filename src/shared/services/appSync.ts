@@ -9,7 +9,6 @@ import {
 } from "./erpStore";
 import {
   addDeletedUsername,
-  pullUsersDirectorySnapshotFromSupabase,
   pushUsersDirectorySnapshotToSupabase,
   readDeletedUsernames,
   syncPendingUserChanges,
@@ -37,6 +36,27 @@ let cloudPreDec4CleanupChecked = false;
 let lastSyncAtIso: string | null = null;
 let isRealtimeSubscribed = false;
 let hasCloudSession = false;
+let lastPushedGlobalFingerprint = "";
+let lastRemoteGlobalUpdatedAt = "";
+let lastLinkedProfileUserId = "";
+let lastFocusCloudSyncAt = 0;
+let hasLocalUnsyncedMutation = false;
+
+function computePayloadFingerprint(payload: Record<string, any>): string {
+  try {
+    const { _updatedAt: _ignoredUpdatedAt, ...stable } = payload || {};
+    return JSON.stringify(stable);
+  } catch {
+    return `${Date.now()}`;
+  }
+}
+
+export function resetCloudSyncCaches(): void {
+  lastPushedGlobalFingerprint = "";
+  lastRemoteGlobalUpdatedAt = "";
+  lastLinkedProfileUserId = "";
+  hasLocalUnsyncedMutation = false;
+}
 
 function isNavigatorOnline(): boolean {
   if (typeof navigator === "undefined") return true;
@@ -338,7 +358,7 @@ export function buildCompactErpPayload() {
     vouchers: state.vouchers || [],
     employeeCustodies: state.employeeCustodies || [],
     reservations: state.reservations || [],
-    gateScanLogs: (state.gateScanLogs || []).slice(0, 300),
+    gateScanLogs: (state.gateScanLogs || []).slice(0, 150),
     journalEntries: state.journalEntries || [],
     deletedJournalEntries: state.deletedJournalEntries || [],
     treasuries: state.treasuries || [],
@@ -355,12 +375,12 @@ export function buildCompactErpPayload() {
     mallTerminatedContractsArchive: state.mallTerminatedContractsArchive || [],
     orders: state.orders || [],
     sales_invoices: state.sales_invoices || [],
-    auditLogs: (state.auditLogs || []).slice(0, 300),
+    auditLogs: (state.auditLogs || []).slice(0, 150),
     salesInvoices: state.salesInvoices || [],
     purchaseInvoices: state.purchaseInvoices || [],
     inventoryItems: state.inventoryItems || [],
     menuRecipes: state.menuRecipes || [],
-    localOrders: Array.isArray(localOrders) ? localOrders.slice(0, 200) : [],
+    localOrders: Array.isArray(localOrders) ? localOrders.slice(0, 100) : [],
   };
 }
 
@@ -1177,7 +1197,7 @@ export function applyIncomingErpPayload(
   }
 }
 
-async function pushGlobalErpStateToSupabase(): Promise<boolean> {
+async function pushGlobalErpStateToSupabase(options?: { force?: boolean }): Promise<boolean> {
   try {
     const {
       data: { session },
@@ -1186,43 +1206,74 @@ async function pushGlobalErpStateToSupabase(): Promise<boolean> {
     if (!session?.user?.id) return false;
 
     const payload = buildCompactErpPayload();
+    const fingerprint = computePayloadFingerprint(payload);
+    if (!options?.force && fingerprint === lastPushedGlobalFingerprint && !hasLocalUnsyncedMutation) {
+      return false;
+    }
+
+    const nowIso = new Date().toISOString();
     const { error } = await (supabase as any).from("erp_store_state").upsert(
       {
         id: GLOBAL_ERP_STATE_ROW_ID,
         state: payload,
-        updated_at: new Date().toISOString(),
+        updated_at: nowIso,
         updated_by: session.user.id,
       },
       { onConflict: "id" },
     );
-    return !error;
+    if (error) return false;
+    lastPushedGlobalFingerprint = fingerprint;
+    lastRemoteGlobalUpdatedAt = nowIso;
+    hasLocalUnsyncedMutation = false;
+    return true;
   } catch {
     return false;
   }
 }
 
-async function pullGlobalErpStateFromSupabase(): Promise<boolean> {
+async function pullGlobalErpStateFromSupabase(options?: { force?: boolean }): Promise<boolean> {
   try {
-    const { data, error } = await (supabase as any)
+    // Lightweight metadata check first (~120 bytes) to avoid re-downloading multi-MB JSONB when unchanged
+    if (!options?.force && lastRemoteGlobalUpdatedAt) {
+      const { data: metaRow, error: metaErr } = await (supabase as any)
+        .from("erp_store_state")
+        .select("id, updated_at")
+        .eq("id", GLOBAL_ERP_STATE_ROW_ID)
+        .maybeSingle();
+
+      if (!metaErr && metaRow?.updated_at && metaRow.updated_at === lastRemoteGlobalUpdatedAt) {
+        return false;
+      }
+    }
+
+    const { data: globalRow, error } = await (supabase as any)
       .from("erp_store_state")
       .select("id, state, updated_at")
-      .in("id", [GLOBAL_ERP_STATE_ROW_ID, "default", "users_directory_v1"]);
+      .eq("id", GLOBAL_ERP_STATE_ROW_ID)
+      .maybeSingle();
 
-    if (error || !Array.isArray(data) || data.length === 0) {
+    let resolvedRow = globalRow;
+    if (!error && !resolvedRow) {
+      // Legacy fallback only when global_erp_state does not exist yet
+      const { data: fallbackRow } = await (supabase as any)
+        .from("erp_store_state")
+        .select("id, state, updated_at")
+        .eq("id", "default")
+        .maybeSingle();
+      resolvedRow = fallbackRow;
+    }
+
+    if (error || !resolvedRow?.state || typeof resolvedRow.state !== "object") {
       return false;
     }
 
-    const globalRow =
-      data.find((r: any) => r.id === GLOBAL_ERP_STATE_ROW_ID) ||
-      data.find((r: any) => r.id === "default");
-    const usersRow = data.find((r: any) => r.id === "users_directory_v1");
-
-    let applied = false;
-    if (globalRow?.state && typeof globalRow.state === "object") {
-      applied = applyIncomingErpPayload(globalRow.state) || applied;
+    if (resolvedRow.updated_at) {
+      lastRemoteGlobalUpdatedAt = String(resolvedRow.updated_at);
     }
-    if (usersRow?.state && typeof usersRow.state === "object") {
-      applied = applyIncomingErpPayload(usersRow.state) || applied;
+
+    const applied = applyIncomingErpPayload(resolvedRow.state);
+    if (applied && !hasLocalUnsyncedMutation) {
+      lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
     }
     return applied;
   } catch {
@@ -1442,15 +1493,7 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
         },
         { onConflict: "id" },
       ),
-      (supabase as any).from("erp_store_state").upsert(
-        {
-          id: "default",
-          state: cleanPayload,
-          updated_at: nowIso,
-          updated_by: session.user.id,
-        },
-        { onConflict: "id" },
-      ),
+      (supabase as any).from("erp_store_state").delete().eq("id", "default"),
       (supabase as any).from("erp_store_state").upsert(
         {
           id: GOLIVE_RESET_CLOUD_MARKER_ID,
@@ -1564,7 +1607,7 @@ export async function executeCloudPreDec4Cleanup(options?: {
         (r) => r.status === "fulfilled" && !(r.value as any)?.error,
       );
 
-      // 3. Push clean compact ERP state, single-row users_directory_v1, and cleanup marker
+      // 3. Push clean compact ERP state, remove duplicate `default` row, and stamp cleanup marker
       const cleanPayload = buildCompactErpPayload();
       const nowIso = new Date().toISOString();
       await Promise.allSettled([
@@ -1577,6 +1620,7 @@ export async function executeCloudPreDec4Cleanup(options?: {
           },
           { onConflict: "id" },
         ),
+        (supabase as any).from("erp_store_state").delete().eq("id", "default"),
         (supabase as any).from("erp_store_state").upsert(
           {
             id: PRE_DEC4_CLEANUP_CLOUD_MARKER_ID,
@@ -1598,6 +1642,9 @@ export async function executeCloudPreDec4Cleanup(options?: {
           erpStore.getState().userPermissions,
         ),
       ]);
+      lastPushedGlobalFingerprint = computePayloadFingerprint(cleanPayload);
+      lastRemoteGlobalUpdatedAt = nowIso;
+      hasLocalUnsyncedMutation = false;
 
       await sendRealtimeBroadcast("erp_sync", cleanPayload);
     }
@@ -1676,53 +1723,54 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       remainingCount: 0,
     }));
 
-    // 2. Sync Users Directory & HR Employees with Supabase
-    await syncUsersDirectoryWithDatabase().catch(() => null);
-    if (hasCloudSession) {
-      await resolveAndLinkSingleCloudUser(session?.user?.id);
+    // 2. Sync Users Directory & HR Employees with Supabase (deduplicated: skip repeated profile queries)
+    if (options?.manual || !lastLinkedProfileUserId || hasPendingOfflineChanges()) {
+      await syncUsersDirectoryWithDatabase().catch(() => null);
+    }
+    if (
+      hasCloudSession &&
+      session?.user?.id &&
+      (options?.manual || lastLinkedProfileUserId !== session.user.id)
+    ) {
+      await resolveAndLinkSingleCloudUser(session.user.id);
+      lastLinkedProfileUserId = session.user.id;
     }
 
-    const remoteDirSnapshot = await pullUsersDirectorySnapshotFromSupabase().catch(() => null);
-    if (remoteDirSnapshot) {
-      applyIncomingErpPayload({
-        users: remoteDirSnapshot.users,
-        userPermissions: remoteDirSnapshot.userPermissions,
-        permissionTiers: remoteDirSnapshot.permissionTiers,
-        deletedPermissionTierIds: remoteDirSnapshot.deletedPermissionTierIds,
-        employees: remoteDirSnapshot.employees,
-        deletedUsernames: remoteDirSnapshot.deletedUsernames,
-        deletedEmployeeIds: remoteDirSnapshot.deletedEmployeeIds,
-        productionResetEpoch: remoteDirSnapshot.productionResetEpoch,
-        production_golive_reset_2026_12_06: remoteDirSnapshot.production_golive_reset_2026_12_06,
-      });
+    // 3. Lightweight check + Pull & conditional Push on `public.erp_store_state`
+    const didPull = await pullGlobalErpStateFromSupabase({ force: Boolean(options?.manual) });
+    const shouldPush =
+      Boolean(options?.manual) || hasLocalUnsyncedMutation || hasPendingOfflineChanges();
+    const pushedState = shouldPush
+      ? await pushGlobalErpStateToSupabase({ force: Boolean(options?.manual) })
+      : false;
+    if (shouldPush || pushedState) {
+      await pushUsersDirectorySnapshotToSupabase(
+        erpStore.getUsers(),
+        erpStore.getState().userPermissions,
+      ).catch(() => false);
     }
 
-    // 3. Pull & Push global ERP state on `public.erp_store_state`
-    await pullGlobalErpStateFromSupabase();
-    const pushedState = await pushGlobalErpStateToSupabase();
-    await pushUsersDirectorySnapshotToSupabase(
-      erpStore.getUsers(),
-      erpStore.getState().userPermissions,
-    ).catch(() => false);
-
-    // 4. Broadcast full compact payload over Supabase Realtime so all connected Vercel/Preview clients sync in <100ms
-    const compactPayload = buildCompactErpPayload();
-    await sendRealtimeBroadcast("erp_sync", compactPayload);
+    // 4. Broadcast over Realtime ONLY when state was actually pushed or requested manually
+    if (options?.manual || pushedState) {
+      const compactPayload = buildCompactErpPayload();
+      await sendRealtimeBroadcast("erp_sync", compactPayload);
+    }
 
     if (options?.manual) {
       await sendRealtimeBroadcast("sync_request", { reason: "manual_version_button" });
     }
 
-    if (pushedState || !hasCloudSession) {
+    if (pushedState || !shouldPush || !hasCloudSession) {
       setPendingOfflineChanges(false);
     }
 
     lastSyncAtIso = new Date().toISOString();
-    broadcastAppSync();
-    notifyPermissionsUpdated();
-
-    if (activeQueryClient) {
-      activeQueryClient.invalidateQueries();
+    if (didPull || pushedState || options?.manual || pendingSummary.syncedCount > 0) {
+      broadcastAppSync();
+      notifyPermissionsUpdated();
+      if (activeQueryClient) {
+        activeQueryClient.invalidateQueries();
+      }
     }
 
     return {
@@ -1794,6 +1842,7 @@ export function createAppSync(queryClient: QueryClient) {
   const scheduleCloudAndRealtimePush = () => {
     if (isApplyingRemoteState) return;
     // Mark local changes pending immediately so any concurrent pull prefers local edits & tombstones
+    hasLocalUnsyncedMutation = true;
     setPendingOfflineChanges(true);
     if (pushDebounceTimer !== null) {
       window.clearTimeout(pushDebounceTimer);
@@ -1808,6 +1857,13 @@ export function createAppSync(queryClient: QueryClient) {
         return;
       }
       const payload = buildCompactErpPayload();
+      const fingerprint = computePayloadFingerprint(payload);
+      if (fingerprint === lastPushedGlobalFingerprint) {
+        hasLocalUnsyncedMutation = false;
+        setPendingOfflineChanges(false);
+        emitSyncStatusChanged();
+        return;
+      }
       await sendRealtimeBroadcast("erp_sync", payload);
       const ok = await pushGlobalErpStateToSupabase();
       await pushUsersDirectorySnapshotToSupabase(
@@ -1816,12 +1872,12 @@ export function createAppSync(queryClient: QueryClient) {
       );
       if (!ok && hasCloudSession) {
         setPendingOfflineChanges(true);
-      } else if (ok) {
+      } else {
         setPendingOfflineChanges(false);
         lastSyncAtIso = new Date().toISOString();
       }
       emitSyncStatusChanged();
-    }, 250);
+    }, 800);
   };
 
   const onUsersDirectoryBroadcast = (event: Event) => {
@@ -1863,18 +1919,23 @@ export function createAppSync(queryClient: QueryClient) {
   };
 
   const onCustomSync = () => refresh();
+  const triggerThrottledFocusSync = () => {
+    if (!isNavigatorOnline()) return;
+    const now = Date.now();
+    if (now - lastFocusCloudSyncAt < 30_000 && !hasPendingOfflineChanges()) {
+      return;
+    }
+    lastFocusCloudSyncAt = now;
+    void syncNowWithCloud();
+  };
   const onFocus = () => {
     refresh();
-    if (isNavigatorOnline()) {
-      void syncNowWithCloud();
-    }
+    triggerThrottledFocusSync();
   };
   const onVisibility = () => {
     if (document.visibilityState === "visible") {
       refresh();
-      if (isNavigatorOnline()) {
-        void syncNowWithCloud();
-      }
+      triggerThrottledFocusSync();
     }
   };
   const onOnline = () => {
@@ -1919,13 +1980,15 @@ export function createAppSync(queryClient: QueryClient) {
     })
     .on("broadcast", { event: "erp_sync" }, ({ payload }) => {
       if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
-      applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: true });
+      // Do NOT re-push received broadcast payloads back to Supabase (prevents multi-tab DB write/egress storms)
+      applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
+      lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
       lastSyncAtIso = new Date().toISOString();
       emitSyncStatusChanged();
     })
     .on("broadcast", { event: "hr_users_sync" }, ({ payload }) => {
       if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
-      applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: true });
+      applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
       lastSyncAtIso = new Date().toISOString();
       emitSyncStatusChanged();
     })
@@ -1948,20 +2011,37 @@ export function createAppSync(queryClient: QueryClient) {
     })
     .on("broadcast", { event: "sync_request" }, ({ payload }) => {
       if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
-      const compact = buildCompactErpPayload();
-      void sendRealtimeBroadcast("erp_sync", compact);
+      if (payload.reason === "manual_version_button") {
+        const compact = buildCompactErpPayload();
+        void sendRealtimeBroadcast("erp_sync", compact);
+      }
     })
     .on("postgres_changes", { event: "*", schema: "public", table: "erp_store_state" }, (chg) => {
       const nextRow = (chg as any)?.new;
       if (
         !nextRow ||
         nextRow.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
-        nextRow.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID
+        nextRow.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID ||
+        nextRow.id === "default"
+      ) {
+        return;
+      }
+      // Ignore self-echo for the exact updated_at we already pushed/pulled
+      if (
+        nextRow.id === GLOBAL_ERP_STATE_ROW_ID &&
+        nextRow.updated_at &&
+        String(nextRow.updated_at) === lastRemoteGlobalUpdatedAt
       ) {
         return;
       }
       if (nextRow?.state && typeof nextRow.state === "object") {
+        if (nextRow.id === GLOBAL_ERP_STATE_ROW_ID && nextRow.updated_at) {
+          lastRemoteGlobalUpdatedAt = String(nextRow.updated_at);
+        }
         applyIncomingErpPayload(nextRow.state);
+        if (nextRow.id === GLOBAL_ERP_STATE_ROW_ID && !hasLocalUnsyncedMutation) {
+          lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+        }
         lastSyncAtIso = new Date().toISOString();
         emitSyncStatusChanged();
       }
@@ -1989,8 +2069,7 @@ export function createAppSync(queryClient: QueryClient) {
       isRealtimeSubscribed = status === "SUBSCRIBED";
       emitSyncStatusChanged();
       if (isRealtimeSubscribed) {
-        // Announce presence & request latest peer state + sync with cloud
-        void sendRealtimeBroadcast("sync_request", { reason: "initial_subscribe" });
+        // Perform one initial lightweight cloud sync on connect
         void syncNowWithCloud();
       }
     });
@@ -2004,11 +2083,12 @@ export function createAppSync(queryClient: QueryClient) {
     }
   }, 1500);
 
+  // Calmed fallback cloud check (every 2 minutes; Realtime WebSockets handle instant <100ms updates)
   const cloudInterval = window.setInterval(() => {
     if (document.visibilityState === "visible" && isNavigatorOnline()) {
       void syncNowWithCloud();
     }
-  }, 20000);
+  }, 120_000);
 
   // Live Offline LAN sync: keep all phones/PCs connected to the local LAN server synchronized every 3s
   const lanSyncInterval = window.setInterval(() => {
