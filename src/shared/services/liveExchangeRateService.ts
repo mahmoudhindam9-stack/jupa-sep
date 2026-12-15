@@ -56,12 +56,12 @@ const LIVE_RATE_ENDPOINTS = [
       const r = data?.rates;
       if (!r) return null;
       const egp = Number(r.EGP);
-      const ssp = Number(r.SSP || r.SDG);
+      const ssp = Number(r.SSP || r.SDG || 0);
       const sdg = Number(r.SDG || 0);
-      if (egp > 1 && ssp > 1) {
+      if (egp > 1) {
         return {
           EGP: Number(egp.toFixed(2)),
-          SSP: Number(ssp.toFixed(2)),
+          SSP: ssp > 1 ? Number(ssp.toFixed(2)) : DEFAULT_FALLBACK_ACTUAL_RATES.SSP,
           SDG: sdg > 1 ? Number(sdg.toFixed(2)) : undefined,
         };
       }
@@ -75,12 +75,12 @@ const LIVE_RATE_ENDPOINTS = [
       const r = data?.usd;
       if (!r) return null;
       const egp = Number(r.egp);
-      const ssp = Number(r.ssp || r.sdg);
+      const ssp = Number(r.ssp || r.sdg || 0);
       const sdg = Number(r.sdg || 0);
-      if (egp > 1 && ssp > 1) {
+      if (egp > 1) {
         return {
           EGP: Number(egp.toFixed(2)),
-          SSP: Number(ssp.toFixed(2)),
+          SSP: ssp > 1 ? Number(ssp.toFixed(2)) : DEFAULT_FALLBACK_ACTUAL_RATES.SSP,
           SDG: sdg > 1 ? Number(sdg.toFixed(2)) : undefined,
         };
       }
@@ -94,12 +94,12 @@ const LIVE_RATE_ENDPOINTS = [
       const r = data?.usd;
       if (!r) return null;
       const egp = Number(r.egp);
-      const ssp = Number(r.ssp || r.sdg);
+      const ssp = Number(r.ssp || r.sdg || 0);
       const sdg = Number(r.sdg || 0);
-      if (egp > 1 && ssp > 1) {
+      if (egp > 1) {
         return {
           EGP: Number(egp.toFixed(2)),
-          SSP: Number(ssp.toFixed(2)),
+          SSP: ssp > 1 ? Number(ssp.toFixed(2)) : DEFAULT_FALLBACK_ACTUAL_RATES.SSP,
           SDG: sdg > 1 ? Number(sdg.toFixed(2)) : undefined,
         };
       }
@@ -221,19 +221,67 @@ export function checkExchangeRateDeviation(
   };
 }
 
+export function getFixedManualSspRate(): number {
+  const overrides = getManualExchangeRateOverrides();
+  if (overrides.SSP?.enabled && Number(overrides.SSP.rate) > 0) {
+    return Number(overrides.SSP.rate);
+  }
+  if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+    try {
+      const raw = localStorage.getItem(APP_EXCHANGE_RATES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const storedSsp = Number(parsed?.SSP);
+        if (storedSsp > 0) {
+          return storedSsp;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return DEFAULT_FALLBACK_ACTUAL_RATES.SSP;
+}
+
+export function getEffectiveStoredExchangeRates(): { USD: 1; EGP: number; SSP: number } {
+  const actuals = getStoredActualExchangeRates();
+  const overrides = getManualExchangeRateOverrides();
+  const manualSsp = getFixedManualSspRate();
+
+  let storedEgp = 0;
+  if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+    try {
+      const raw = localStorage.getItem(APP_EXCHANGE_RATES_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Number(parsed?.EGP) > 0) {
+          storedEgp = Number(parsed.EGP);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    USD: 1,
+    EGP:
+      overrides.EGP?.enabled && Number(overrides.EGP.rate) > 0
+        ? Number(overrides.EGP.rate)
+        : Number(storedEgp || actuals.EGP || DEFAULT_FALLBACK_ACTUAL_RATES.EGP),
+    SSP: manualSsp,
+  };
+}
+
 let activeFetchPromise: Promise<LiveActualExchangeRates> | null = null;
 let pollerStarted = false;
 
 export async function syncLiveExchangeRates(options?: {
   forceResetOverrides?: boolean | RateCurrency;
 }): Promise<LiveActualExchangeRates> {
-  if (options?.forceResetOverrides) {
-    if (options.forceResetOverrides === true) {
-      setManualExchangeRateOverride("EGP", null);
-      setManualExchangeRateOverride("SSP", null);
-    } else {
-      setManualExchangeRateOverride(options.forceResetOverrides, null);
-    }
+  // Only EGP is auto-updated from live APIs; SSP stays strictly manual & fixed on the last entered value.
+  if (options?.forceResetOverrides === true || options?.forceResetOverrides === "EGP") {
+    setManualExchangeRateOverride("EGP", null);
   }
 
   if (!activeFetchPromise) {
@@ -297,22 +345,9 @@ export function applyEffectiveRatesToAppStorage(
   const actuals = actualRatesInput || getStoredActualExchangeRates();
   const overrides = getManualExchangeRateOverrides();
 
-  let currentStored: Record<string, number> = {
-    USD: 1,
-    EGP: actuals.EGP,
-    SSP: actuals.SSP,
-  };
-
   if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
     try {
       const isInitialized = localStorage.getItem(LIVE_INIT_FLAG_KEY) === "1";
-      const raw = localStorage.getItem(APP_EXCHANGE_RATES_KEY);
-      if (raw && isInitialized) {
-        const parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          currentStored = { ...currentStored, ...parsed };
-        }
-      }
       if (!isInitialized) {
         localStorage.setItem(LIVE_INIT_FLAG_KEY, "1");
       }
@@ -321,16 +356,17 @@ export function applyEffectiveRatesToAppStorage(
     }
   }
 
+  // EGP updates automatically from live actuals unless explicitly overridden.
+  // SSP is strictly manual-only and permanently stays on the user's last entered value.
+  const fixedManualSsp = getFixedManualSspRate();
+
   const nextEffective = {
     USD: 1,
     EGP:
       overrides.EGP?.enabled && overrides.EGP.rate > 0
         ? Number(overrides.EGP.rate)
         : Number(actuals.EGP),
-    SSP:
-      overrides.SSP?.enabled && overrides.SSP.rate > 0
-        ? Number(overrides.SSP.rate)
-        : Number(actuals.SSP),
+    SSP: fixedManualSsp,
   };
 
   if (typeof window !== "undefined" && typeof localStorage !== "undefined") {

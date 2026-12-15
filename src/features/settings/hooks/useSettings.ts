@@ -3,6 +3,7 @@ import { translator } from "@/shared/services/translationService";
 import {
   startLiveExchangeRateAutoSync,
   getStoredActualExchangeRates,
+  getEffectiveStoredExchangeRates,
   getManualExchangeRateOverrides,
   setManualExchangeRateOverride,
   syncLiveExchangeRates,
@@ -61,14 +62,9 @@ export function useSettings(overridePageKey?: string) {
   const [manualRateOverrides, setManualRateOverrides] = useState<ManualExchangeRateOverrides>(() =>
     getManualExchangeRateOverrides(),
   );
-  const [exchangeRates, setExchangeRates] = useState<Record<Currency, number>>(() => {
-    const actuals = getStoredActualExchangeRates();
-    return {
-      USD: 1,
-      EGP: actuals.EGP || 53.92,
-      SSP: actuals.SSP || 6085.07,
-    };
-  });
+  const [exchangeRates, setExchangeRates] = useState<Record<Currency, number>>(() =>
+    getEffectiveStoredExchangeRates(),
+  );
 
   const currentPageKey = computePageKey(overridePageKey);
 
@@ -90,32 +86,7 @@ export function useSettings(overridePageKey?: string) {
       setActualExchangeRates(latestActuals);
       const latestOverrides = getManualExchangeRateOverrides();
       setManualRateOverrides(latestOverrides);
-
-      const storedRates = localStorage.getItem("app_exchange_rates");
-      if (storedRates) {
-        try {
-          const parsed = JSON.parse(storedRates);
-          setExchangeRates({
-            USD: 1,
-            EGP:
-              latestOverrides.EGP?.enabled && latestOverrides.EGP.rate > 0
-                ? Number(latestOverrides.EGP.rate)
-                : Number(parsed?.EGP || latestActuals.EGP || 53.92),
-            SSP:
-              latestOverrides.SSP?.enabled && latestOverrides.SSP.rate > 0
-                ? Number(latestOverrides.SSP.rate)
-                : Number(parsed?.SSP || latestActuals.SSP || 6085.07),
-          });
-        } catch (e) {
-          console.error("Failed to parse exchange rates", e);
-        }
-      } else {
-        setExchangeRates({
-          USD: 1,
-          EGP: latestActuals.EGP || 53.92,
-          SSP: latestActuals.SSP || 6085.07,
-        });
-      }
+      setExchangeRates(getEffectiveStoredExchangeRates());
     }
   }, [overridePageKey]);
 
@@ -205,12 +176,14 @@ export function useSettings(overridePageKey?: string) {
     const cleanRate = Number(rate);
     if (!(cleanRate > 0)) return;
 
-    if ((curr === "EGP" || curr === "SSP") && options?.isManualOverride !== false) {
+    // SSP is always manual/fixed on the last entered value; EGP overrides only when explicitly requested.
+    if (curr === "SSP" || (curr === "EGP" && options?.isManualOverride !== false)) {
       const nextOverrides = setManualExchangeRateOverride(curr, cleanRate);
       setManualRateOverrides(nextOverrides);
     }
 
-    const newRates = { ...exchangeRates, [curr]: cleanRate };
+    const latestEffective = getEffectiveStoredExchangeRates();
+    const newRates = { ...latestEffective, [curr]: cleanRate };
     setExchangeRates(newRates);
     if (typeof localStorage !== "undefined") {
       localStorage.setItem("app_exchange_rates", JSON.stringify(newRates));
@@ -227,9 +200,9 @@ export function useSettings(overridePageKey?: string) {
     }
   };
 
-  const resetExchangeRateToLiveActual = async (target?: RateCurrency | "ALL") => {
-    const resetTarget = !target || target === "ALL" ? true : target;
-    const live = await syncLiveExchangeRates({ forceResetOverrides: resetTarget });
+  const resetExchangeRateToLiveActual = async (_target?: RateCurrency | "ALL") => {
+    // Only EGP is updated automatically from live rates; SSP remains permanently fixed on the user's last manual entry.
+    const live = await syncLiveExchangeRates({ forceResetOverrides: "EGP" });
     loadSettings();
     return live;
   };
