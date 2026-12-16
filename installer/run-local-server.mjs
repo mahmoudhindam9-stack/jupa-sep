@@ -333,14 +333,24 @@ function execAsync(cmd, cwd = ROOT_DIR) {
   });
 }
 
-function fetchJson(url) {
+function fetchJson(url, redirectCount = 0) {
   return new Promise((resolve, reject) => {
+    if (redirectCount > 8) {
+      reject(new Error("GitHub request exceeded the redirect limit."));
+      return;
+    }
+    const requestUrl = new URL(url);
+    if (requestUrl.protocol !== "https:") {
+      reject(new Error("GitHub update requests must use HTTPS."));
+      return;
+    }
     const req = https.get(
-      url,
+      requestUrl,
       {
         headers: {
           "User-Agent": "Restocash-ERP-Desktop-Updater",
-          Accept: "application/vnd.github.v3+json",
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
           "Cache-Control": "no-cache",
         },
         timeout: 12000,
@@ -352,11 +362,27 @@ function fetchJson(url) {
           res.statusCode < 400 &&
           res.headers.location
         ) {
-          fetchJson(res.headers.location).then(resolve).catch(reject);
+          const redirectUrl = new URL(res.headers.location, requestUrl);
+          if (redirectUrl.protocol !== "https:") {
+            reject(new Error("GitHub redirected the update request to a non-HTTPS URL."));
+            res.resume();
+            return;
+          }
+          fetchJson(redirectUrl.toString(), redirectCount + 1).then(resolve).catch(reject);
+          res.resume();
           return;
         }
         if (res.statusCode !== 200) {
-          reject(new Error(`HTTP ${res.statusCode}`));
+          const status = Number(res.statusCode || 0);
+          const remaining = String(res.headers["x-ratelimit-remaining"] || "");
+          const resetAt = Number(res.headers["x-ratelimit-reset"] || 0);
+          const rateLimitHint =
+            status === 403 && remaining === "0"
+              ? " (GitHub API rate limit exceeded" +
+                (resetAt ? "; resets at " + new Date(resetAt * 1000).toISOString() : "") +
+                ")"
+              : "";
+          reject(new Error(`HTTP ${status}${rateLimitHint}`));
           res.resume();
           return;
         }
@@ -379,12 +405,25 @@ function fetchJson(url) {
   });
 }
 
-function downloadFile(url, destPath) {
+function downloadFile(url, destPath, redirectCount = 0) {
   return new Promise((resolve, reject) => {
+    if (redirectCount > 10) {
+      reject(new Error("GitHub release download exceeded the redirect limit."));
+      return;
+    }
+    const requestUrl = new URL(url);
+    if (requestUrl.protocol !== "https:") {
+      reject(new Error("Release downloads must use HTTPS."));
+      return;
+    }
     const req = https.get(
-      url,
+      requestUrl,
       {
-        headers: { "User-Agent": "Restocash-ERP-Desktop-Updater" },
+        headers: {
+          "User-Agent": "Restocash-ERP-Desktop-Updater",
+          Accept: "application/octet-stream",
+          "Cache-Control": "no-cache",
+        },
         timeout: 10 * 60 * 1000,
       },
       (res) => {
@@ -394,11 +433,23 @@ function downloadFile(url, destPath) {
           res.statusCode < 400 &&
           res.headers.location
         ) {
-          downloadFile(res.headers.location, destPath).then(resolve).catch(reject);
+          const redirectUrl = new URL(res.headers.location, requestUrl);
+          if (redirectUrl.protocol !== "https:") {
+            reject(new Error("GitHub redirected the installer download to a non-HTTPS URL."));
+            res.resume();
+            return;
+          }
+          downloadFile(redirectUrl.toString(), destPath, redirectCount + 1).then(resolve).catch(reject);
+          res.resume();
           return;
         }
         if (res.statusCode !== 200) {
-          reject(new Error(`Download HTTP ${res.statusCode}`));
+          const status = Number(res.statusCode || 0);
+          const detail =
+            status === 403
+              ? " (GitHub/CDN denied the asset request; retry or use the direct Release download link)"
+              : "";
+          reject(new Error(`Download HTTP ${status}${detail}`));
           res.resume();
           return;
         }
@@ -540,17 +591,17 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
   }
 
   const releaseTag = String(latestRelease?.tag_name || "").replace(/^[vV]/, "").split("-")[0];
-  if (!releaseTag || releaseTag !== targetVersion) {
-    throw new Error("الإصدار v" + targetVersion + " لم يُنشر كمرفق Release مكتمل بعد. أعد المحاولة بعد اكتمال بناء Windows.");
-  }
-
   const expectedAssetName = "Restocash-ERP-Setup-" + targetVersion + ".exe";
-  const asset = Array.isArray(latestRelease?.assets)
-    ? latestRelease.assets.find((item) => item?.name === expectedAssetName && typeof item?.browser_download_url === "string")
+  const matchingRelease = releaseTag === targetVersion ? latestRelease : null;
+  const asset = Array.isArray(matchingRelease?.assets)
+    ? matchingRelease.assets.find((item) => item?.name === expectedAssetName && typeof item?.browser_download_url === "string")
     : null;
-  if (!asset) {
-    throw new Error("ملف التثبيت " + expectedAssetName + " غير مرفق بإصدار GitHub حتى الآن. لم يتم إجراء أي تغيير على البرنامج.");
-  }
+  // GitHub's unauthenticated REST API is rate-limited. Do not make it a hard
+  // dependency: the public release asset URL is deterministic from its tag/name.
+  const assetDownloadUrl =
+    asset?.browser_download_url ||
+    "https://github.com/" + GITHUB_REPO + "/releases/download/v" +
+      encodeURIComponent(targetVersion) + "/" + encodeURIComponent(expectedAssetName);
 
   const parentPid = Number(process.env.RESTOCASH_PARENT_PID || 0);
   const appExecutable = String(process.env.RESTOCASH_EXECUTABLE_PATH || "").trim();
@@ -568,14 +619,22 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
 
   try {
     lastUpdateStatus = "downloading_installer";
-    appendUpdaterLog("Downloading " + expectedAssetName + " from the latest GitHub release...");
-    await downloadFile(asset.browser_download_url, partialPath);
+    appendUpdaterLog("Downloading " + expectedAssetName + " from " + assetDownloadUrl);
+    try {
+      await downloadFile(assetDownloadUrl, partialPath);
+    } catch (primaryDownloadError) {
+      // If release metadata provided the API asset URL, try it once as a fallback.
+      if (!asset?.url || asset.url === assetDownloadUrl) throw primaryDownloadError;
+      try { fs.rmSync(partialPath, { force: true }); } catch { /* ignore */ }
+      appendUpdaterLog("Browser download URL failed; retrying via GitHub asset API URL.");
+      await downloadFile(asset.url, partialPath);
+    }
 
     const stats = fs.statSync(partialPath);
     if (stats.size < 1024 * 1024) {
       throw new Error("ملف التثبيت الذي تم تنزيله أصغر من الحجم المتوقع؛ تم رفضه.");
     }
-    if (Number(asset.size) > 0 && stats.size !== Number(asset.size)) {
+    if (Number(asset?.size) > 0 && stats.size !== Number(asset.size)) {
       throw new Error("حجم ملف التثبيت غير مطابق لـ GitHub (" + stats.size + "/" + asset.size + " bytes).");
     }
 
@@ -587,7 +646,7 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
       throw new Error("الملف الذي تم تنزيله ليس ملف Windows EXE صالحًا.");
     }
 
-    if (typeof asset.digest === "string" && asset.digest.startsWith("sha256:")) {
+    if (typeof asset?.digest === "string" && asset.digest.startsWith("sha256:")) {
       const actualDigest = await hashFileSha256(partialPath);
       const expectedDigest = asset.digest.slice("sha256:".length).toLowerCase();
       if (actualDigest.toLowerCase() !== expectedDigest) {
@@ -663,6 +722,100 @@ async function checkAndApplyGitHubUpdates(options = {}) {
   let latestReleaseData = null;
 
   try {
+    if (IS_PACKAGED) {
+      // Packaged Windows updates must not depend on the GitHub REST commits endpoint.
+      // That endpoint can return HTTP 403 after the unauthenticated API rate limit is reached.
+      // Read the public package version first; fetch release metadata only as an optional
+      // source of SHA-256 and expected-size validation.
+      const isSemverNewer = (candidate, current) => {
+        if (!candidate || !current) return false;
+        const p1 = candidate.replace(/^[vV]/, "").split(".").map((n) => parseInt(n, 10) || 0);
+        const p2 = current.replace(/^[vV]/, "").split(".").map((n) => parseInt(n, 10) || 0);
+        for (let i = 0; i < 3; i++) {
+          if ((p1[i] || 0) > (p2[i] || 0)) return true;
+          if ((p1[i] || 0) < (p2[i] || 0)) return false;
+        }
+        return false;
+      };
+
+      let remotePkgVersion = "";
+      let latestReleaseData = null;
+      let remoteReleaseTag = "";
+      const packageUrl =
+        "https://raw.githubusercontent.com/" + GITHUB_REPO + "/" + GITHUB_BRANCH +
+        "/package.json?_t=" + Date.now();
+
+      try {
+        const remotePkg = await fetchJson(packageUrl);
+        remotePkgVersion = String(remotePkg?.version || "").trim();
+      } catch (error) {
+        appendUpdaterLog("Could not read remote package.json: " + (error?.message || error));
+      }
+
+      try {
+        latestReleaseData = await fetchJson(
+          "https://api.github.com/repos/" + GITHUB_REPO + "/releases/latest",
+        );
+        const rawTag = String(latestReleaseData?.tag_name || latestReleaseData?.name || "").trim();
+        if (rawTag) remoteReleaseTag = rawTag.replace(/^[vV]/, "").split("-")[0];
+      } catch (error) {
+        // Non-fatal: direct release asset URLs work without GitHub API metadata.
+        appendUpdaterLog("Optional GitHub release metadata request failed: " + (error?.message || error));
+      }
+
+      const effectiveRemoteVersion =
+        isSemverNewer(remoteReleaseTag, remotePkgVersion || "0.0.0")
+          ? remoteReleaseTag
+          : remotePkgVersion || remoteReleaseTag;
+      const localVersion = readLocalVersion();
+
+      if (!effectiveRemoteVersion) {
+        throw new Error("تعذر قراءة رقم الإصدار الجديد من GitHub. لم يتم تغيير ملفات البرنامج.");
+      }
+
+      const versionMismatch = isSemverNewer(effectiveRemoteVersion, localVersion);
+      lastUpdateStatus = versionMismatch ? "update_available" : "up_to_date";
+
+      if (!versionMismatch) {
+        return {
+          updated: false,
+          packaged: true,
+          hasNewRelease: false,
+          reason: "up_to_date",
+          localVersion,
+          remoteVersion: effectiveRemoteVersion,
+          releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases",
+        };
+      }
+
+      if (!force) {
+        return {
+          updated: false,
+          packaged: true,
+          hasNewRelease: true,
+          reason: "packaged_exe_release_available",
+          localVersion,
+          remoteVersion: effectiveRemoteVersion,
+          releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases",
+        };
+      }
+
+      lastUpdateStatus = "downloading_installer";
+      const installation = await startPackagedWindowsInstaller(
+        latestReleaseData,
+        effectiveRemoteVersion,
+      );
+      return {
+        updated: false,
+        packaged: true,
+        hasNewRelease: true,
+        ...installation,
+        localVersion,
+        remoteVersion: effectiveRemoteVersion,
+        releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases/tag/v" + effectiveRemoteVersion,
+      };
+    }
+
     const commitData = await fetchJson(
       `https://api.github.com/repos/${GITHUB_REPO}/commits/${GITHUB_BRANCH}`,
     );
@@ -728,50 +881,6 @@ async function checkAndApplyGitHubUpdates(options = {}) {
       Boolean(effectiveRemoteVersion) &&
       Boolean(localVersion) &&
       isSemverNewer(effectiveRemoteVersion, localVersion);
-
-    if (IS_PACKAGED) {
-      lastUpdateStatus = versionMismatch ? "update_available" : "up_to_date";
-      if (!versionMismatch) {
-        return {
-          updated: false,
-          packaged: true,
-          hasNewRelease: false,
-          reason: "up_to_date",
-          commitSha: remoteSha,
-          localVersion,
-          remoteVersion: effectiveRemoteVersion || localVersion,
-          releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases",
-        };
-      }
-
-      // Background checks only report availability. The installer is launched only
-      // after the user explicitly presses Update now (force=1).
-      if (!force) {
-        return {
-          updated: false,
-          packaged: true,
-          hasNewRelease: true,
-          reason: "packaged_exe_release_available",
-          commitSha: remoteSha,
-          localVersion,
-          remoteVersion: effectiveRemoteVersion,
-          releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases",
-        };
-      }
-
-      lastUpdateStatus = "downloading_installer";
-      const installation = await startPackagedWindowsInstaller(latestReleaseData, effectiveRemoteVersion);
-      return {
-        updated: false,
-        packaged: true,
-        hasNewRelease: true,
-        ...installation,
-        commitSha: remoteSha,
-        localVersion,
-        remoteVersion: effectiveRemoteVersion,
-        releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases/latest",
-      };
-    }
 
     if (!force && currentCommitSha && currentCommitSha === remoteSha && !versionMismatch) {
       lastUpdateStatus = "up_to_date";
