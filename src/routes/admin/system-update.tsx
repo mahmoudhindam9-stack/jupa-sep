@@ -594,6 +594,18 @@ function SystemUpdatePage() {
       try {
         const result = await syncNowWithCloud({ manual: notifyUser });
         setErpState(erpStore.getState());
+        if (!result.ok) {
+          setIsLiveSynced(false);
+          if (notifyUser) {
+            toast({
+              title: "لم تكتمل المزامنة",
+              description: result.message || "سجّل الدخول إلى حساب Supabase وتأكد من الاتصال، ثم أعد المحاولة.",
+              variant: "destructive",
+            });
+          }
+          return;
+        }
+
         setLastSyncTime(new Date().toLocaleTimeString("ar-EG"));
         setIsLiveSynced(true);
 
@@ -639,14 +651,14 @@ function SystemUpdatePage() {
         setIsLiveSynced(true);
       })
       .subscribe((status) => {
-        if (status === "SUBSCRIBED") {
-          setIsLiveSynced(true);
+        if (status !== "SUBSCRIBED") {
+          setIsLiveSynced(false);
         }
+        // A WebSocket subscription alone is not proof that the user's ERP data was saved.
       });
 
     const handleStorageChange = () => {
-      setLastSyncTime(new Date().toLocaleTimeString("ar-EG"));
-      setIsLiveSynced(true);
+      // Local storage events refresh the screen only; they do not confirm a cloud commit.
       setErpState(erpStore.getState());
     };
     window.addEventListener("storage", handleStorageChange);
@@ -661,13 +673,22 @@ function SystemUpdatePage() {
 
   const saveDataToDatabase = async () => {
     try {
-      await syncNowWithCloud({ manual: true });
+      const result = await syncNowWithCloud({ manual: true });
       setErpState(erpStore.getState());
+      if (!result.ok) {
+        setIsLiveSynced(false);
+        toast({
+          title: "لم يتم حفظ البيانات سحابيًا",
+          description: result.message || "تأكد من تسجيل الدخول إلى حساب Supabase ثم أعد المحاولة. التغييرات المحلية محفوظة.",
+          variant: "destructive",
+        });
+        return;
+      }
       setLastSyncTime(new Date().toLocaleTimeString("ar-EG"));
       setIsLiveSynced(true);
       toast({
         title: "تم الحفظ والمزامنة",
-        description: "تم حفظ ومزامنة بيانات البرنامج على Supabase وجميع الأجهزة بنجاح",
+        description: "تم حفظ البيانات في Supabase ومزامنتها مع الأجهزة المتصلة بنجاح",
         variant: "default",
       });
     } catch (err: any) {
