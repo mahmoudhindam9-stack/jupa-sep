@@ -96,13 +96,28 @@ export function AppMainNavbar({
     try {
       const result = await syncNowWithCloud({ manual: true });
       setSyncStatus(getAppSyncStatus());
+
+      if (!result.ok) {
+        toast({
+          title: isAr ? "لم تكتمل المزامنة السحابية" : "Cloud sync was not completed",
+          description: result.requiresAuthentication
+            ? isAr
+              ? "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة، ثم أعد المزامنة."
+              : "Sign in to the same Supabase account used by the other devices, then retry."
+            : result.message ||
+              (isAr ? "تم الاحتفاظ بالتغييرات محليًا وستتم إعادة المحاولة." : "Your changes were kept locally and will be retried."),
+          variant: "destructive",
+        });
+        return;
+      }
+
       toast({
         title: isAr
           ? `تمت المزامنة الفورية بنجاح (v${CURRENT_VERSION}) ✓`
           : `Instant Sync Completed (v${CURRENT_VERSION}) ✓`,
         description: isAr
-          ? `تمت مزامنة البيانات لحظياً مع Supabase و Vercel (${result.usersCount} مستخدم، ${result.employeesCount} موظف).`
-          : `Synced live with Supabase & Vercel (${result.usersCount} users, ${result.employeesCount} employees).`,
+          ? `تم حفظ البيانات في Supabase ومزامنتها مع الأجهزة المتصلة (${result.usersCount} مستخدم، ${result.employeesCount} موظف).`
+          : `Data saved to Supabase and synced with connected devices (${result.usersCount} users, ${result.employeesCount} employees).`,
       });
     } catch (err: any) {
       toast({
