@@ -118,7 +118,7 @@ export function getAppSyncStatus(): AppSyncStatus {
   const online = isNavigatorOnline();
   const pendingOfflineSync = hasPendingOfflineChanges();
   return {
-    connected: online && (isRealtimeSubscribed || hasCloudSession),
+    connected: online && hasCloudSession && isRealtimeSubscribed,
     isOnline: online,
     pendingOfflineSync,
     hasCloudSession,
@@ -126,11 +126,11 @@ export function getAppSyncStatus(): AppSyncStatus {
     lastSyncAt: lastSyncAtIso,
     mode: !online
       ? "offline"
-      : hasCloudSession
-        ? "cloud+realtime"
+      : !hasCloudSession
+        ? "local"
         : isRealtimeSubscribed
-          ? "realtime"
-          : "local",
+          ? "cloud+realtime"
+          : "realtime",
   };
 }
 
@@ -1254,7 +1254,10 @@ async function pushGlobalErpStateToSupabase(options?: { force?: boolean }): Prom
       },
       { onConflict: "id" },
     );
-    if (error) return false;
+    if (error) {
+      console.warn("[AppSync] Cloud ERP state upload failed:", error.message || error.code || "Unknown Supabase error");
+      return false;
+    }
     lastPushedGlobalFingerprint = fingerprint;
     lastRemoteGlobalUpdatedAt = nowIso;
     hasLocalUnsyncedMutation = false;
@@ -1742,6 +1745,26 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     } = await supabase.auth.getSession();
     hasCloudSession = Boolean(session?.user?.id);
 
+    // Never treat a local-only session as a successful cloud sync. Keep queued edits intact
+    // until the user signs into the same Supabase account used by the other app instances.
+    if (!hasCloudSession) {
+      const hasLocalChangesWaiting = hasLocalUnsyncedMutation || hasPendingOfflineChanges();
+      if (hasLocalChangesWaiting) {
+        setPendingOfflineChanges(true);
+      }
+      emitSyncStatusChanged();
+      return {
+        ok: false,
+        requiresAuthentication: true,
+        message: "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة لإكمال المزامنة.",
+        mode: "local" as const,
+        usersCount: erpStore.getUsers().length,
+        employeesCount: (erpStore.getState().employees || []).length,
+        syncedPendingUsers: 0,
+        timestamp: lastSyncAtIso || new Date().toISOString(),
+      };
+    }
+
     // 0. Ensure one-time Go-Live cloud cleanup & pre-4/12 test-data/shift_logs cleanup are applied once per cloud DB
     if (hasCloudSession && (!cloudGoLiveResetChecked || options?.manual)) {
       await executeCloudGoLiveReset({ force: false });
@@ -1784,24 +1807,41 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     const pushedState = shouldPush
       ? await pushGlobalErpStateToSupabase({ force: Boolean(options?.manual) })
       : false;
-    if (shouldPush || pushedState) {
+
+    if (shouldPush && !pushedState) {
+      // Do not drop the offline marker or broadcast uncommitted data when the DB rejects a write.
+      setPendingOfflineChanges(true);
+      emitSyncStatusChanged();
+      return {
+        ok: false,
+        syncFailed: true,
+        message: "تعذر حفظ التغييرات في قاعدة البيانات. احتفظنا بها محليًا وسنعيد المحاولة عند عودة الاتصال.",
+        mode: getAppSyncStatus().mode,
+        usersCount: erpStore.getUsers().length,
+        employeesCount: (erpStore.getState().employees || []).length,
+        syncedPendingUsers: pendingSummary.syncedCount,
+        timestamp: lastSyncAtIso || new Date().toISOString(),
+      };
+    }
+
+    if (pushedState) {
       await pushUsersDirectorySnapshotToSupabase(
         erpStore.getUsers(),
         erpStore.getState().userPermissions,
       ).catch(() => false);
     }
 
-    // 4. Broadcast over Realtime ONLY when state was actually pushed or requested manually
-    if (options?.manual || pushedState) {
+    // Broadcast only after the primary ERP snapshot has been committed to Supabase.
+    if (pushedState) {
       const compactPayload = buildCompactErpPayload();
       await sendRealtimeBroadcast("erp_sync", compactPayload);
     }
 
-    if (options?.manual) {
+    if (options?.manual && pushedState) {
       await sendRealtimeBroadcast("sync_request", { reason: "manual_version_button" });
     }
 
-    if (pushedState || !shouldPush || !hasCloudSession) {
+    if (pushedState || !shouldPush) {
       setPendingOfflineChanges(false);
     }
 
@@ -1905,18 +1945,21 @@ export function createAppSync(queryClient: QueryClient) {
         emitSyncStatusChanged();
         return;
       }
-      await sendRealtimeBroadcast("erp_sync", payload);
       const ok = await pushGlobalErpStateToSupabase();
+      if (!ok) {
+        // Missing/expired auth or a rejected DB write must remain visibly pending.
+        setPendingOfflineChanges(true);
+        emitSyncStatusChanged();
+        return;
+      }
+
       await pushUsersDirectorySnapshotToSupabase(
         erpStore.getUsers(),
         erpStore.getState().userPermissions,
-      );
-      if (!ok && hasCloudSession) {
-        setPendingOfflineChanges(true);
-      } else {
-        setPendingOfflineChanges(false);
-        lastSyncAtIso = new Date().toISOString();
-      }
+      ).catch(() => false);
+      await sendRealtimeBroadcast("erp_sync", payload);
+      setPendingOfflineChanges(false);
+      lastSyncAtIso = new Date().toISOString();
       emitSyncStatusChanged();
     }, 800);
   };
