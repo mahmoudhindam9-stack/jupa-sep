@@ -25,6 +25,7 @@ import {
   ChevronUp,
   ShoppingBag,
   CheckCircle2,
+  Landmark,
 } from "lucide-react";
 import { erpStore, ParkShift, Employee } from "@/shared/services/erpStore";
 import {
@@ -61,15 +62,18 @@ export function ParkShiftLauncherModal({
   const { exchangeRates } = useSettings();
   const referenceSspRate = Number(exchangeRates?.SSP || erpStore.getExchangeRate("SSP") || 0);
 
-  // Unified New Shift Form State (Base currency USD + mandatory SSP exchange rate)
+  // Unified New Shift Form State
   const [autoShiftNumber, setAutoShiftNumber] = useState("");
   const [customShiftNumber, setCustomShiftNumber] = useState("");
   const [openingBalance, setOpeningBalance] = useState<string>("0");
+  const [shiftCurrency, setShiftCurrency] = useState<"USD" | "SSP" | "EGP">("USD");
   const [shiftExchangeRate, setShiftExchangeRate] = useState<string>("");
   const [selectedCashierType, setSelectedCashierType] = useState<"hr" | "manual">("hr");
   const [selectedHrEmployeeId, setSelectedHrEmployeeId] = useState<string>("");
   const [manualCashierName, setManualCashierName] = useState<string>("");
   const [shiftNotes, setShiftNotes] = useState<string>("");
+  const [usdWalletSafeId, setUsdWalletSafeId] = useState<string>("");
+  const [sspWalletSafeId, setSspWalletSafeId] = useState<string>("");
 
   // Edit Shift State (Manager only)
   const [editingShift, setEditingShift] = useState<ParkShift | null>(null);
@@ -103,8 +107,15 @@ export function ParkShiftLauncherModal({
         `وردية حديقة #${shiftIndex} - ${new Date().toLocaleDateString("ar-EG")}`,
       );
       setOpeningBalance("0");
+      setShiftCurrency("USD");
       setShiftExchangeRate(referenceSspRate > 0 ? String(referenceSspRate) : "");
       setShiftNotes("");
+
+      const opWallets = erpStore.getParkOperationalTreasuries();
+      const usdW = opWallets.find((w) => w.currency === "USD");
+      const sspW = opWallets.find((w) => w.currency === "SSP");
+      setUsdWalletSafeId(usdW?.linked_real_treasury_id || "");
+      setSspWalletSafeId(sspW?.linked_real_treasury_id || "");
 
       if (isCashier) {
         setSelectedCashierType("manual");
@@ -135,6 +146,10 @@ export function ParkShiftLauncherModal({
   const hrEmployees: Employee[] = useMemo(() => {
     return (state.employees || []).filter((e) => e.status === "active");
   }, [state.employees]);
+
+  const realTreasuries = useMemo(() => {
+    return (state.treasuries || []).filter((t) => !t.deleted);
+  }, [state.treasuries]);
 
   const cashierActiveShift: ParkShift | null = useMemo(() => {
     if (!isCashier) return null;
@@ -167,7 +182,7 @@ export function ParkShiftLauncherModal({
 
     const trimmedRate = shiftExchangeRate.trim();
     const parsedShiftRate = trimmedRate ? Number(trimmedRate) : referenceSspRate;
-    if (!Number.isFinite(parsedShiftRate) || parsedShiftRate <= 0) {
+    if (shiftCurrency !== "USD" && (!Number.isFinite(parsedShiftRate) || parsedShiftRate <= 0)) {
       toast.error(
         "يرجى إدخال معامل صرف صحيح أكبر من صفر أو ضبط المعامل الأساسي في الشريط العلوي",
       );
@@ -176,6 +191,13 @@ export function ParkShiftLauncherModal({
 
     if (isCashier && cashierActiveShift) {
       toast.error("لديك وردية مفتوحة بالفعل");
+      return;
+    }
+
+    if (!usdWalletSafeId || !sspWalletSafeId) {
+      toast.error(
+        "يجب ربط محفظة الدولار (USD) ومحفظة الجنيه السوداني (SSP) بالخزينة الخاصة بكل منهما قبل بدء الشفت",
+      );
       return;
     }
 
@@ -200,6 +222,9 @@ export function ParkShiftLauncherModal({
     const parsedOpeningBalance = Math.max(0, Number(openingBalance) || 0);
 
     try {
+      erpStore.updateParkOperationalTreasuryLink("op-park-usd", usdWalletSafeId);
+      erpStore.updateParkOperationalTreasuryLink("op-park-ssp", sspWalletSafeId);
+
       const newShift = erpStore.startNewParkShift({
         auto_shift_number: autoShiftNumber || erpStore.generateUniqueParkShiftNumber(),
         shift_number: customShiftNumber.trim(),
@@ -207,8 +232,8 @@ export function ParkShiftLauncherModal({
         cashier_id: finalCashierId,
         cashier_username: finalCashierUsername,
         cashier_type: isCashier ? "account" : (selectedCashierType as "hr" | "manual"),
-        currency: "USD",
-        exchange_rate: parsedShiftRate,
+        currency: shiftCurrency,
+        exchange_rate: shiftCurrency === "USD" ? 1 : parsedShiftRate,
         ssp_exchange_rate: parsedShiftRate,
         require_exchange_rate: true,
         opening_balance: parsedOpeningBalance,
@@ -216,7 +241,7 @@ export function ParkShiftLauncherModal({
         notes: shiftNotes.trim() || undefined,
       });
 
-      toast.success(`تم فتح ${newShift.shift_number} — المعامل: $1 = ${parsedShiftRate} SSP`);
+      toast.success(`تم فتح ${newShift.shift_number} — العملة: ${shiftCurrency}`);
       onClose();
       if (onOpenPOS) onOpenPOS(newShift);
     } catch (err: any) {
@@ -338,46 +363,44 @@ export function ParkShiftLauncherModal({
 
                       <div className="space-y-1.5">
                         <Label className="text-xs font-black text-foreground">عملة الوردية</Label>
-                        <Input
-                          value="دولار أمريكي (USD $)"
-                          readOnly
-                          disabled
-                          className="h-10 rounded-xl text-xs font-black bg-muted/70 text-foreground cursor-not-allowed"
-                        />
+                        <select
+                          value={shiftCurrency}
+                          onChange={(e) => setShiftCurrency(e.target.value as any)}
+                          className="w-full h-10 px-3 rounded-xl bg-background border border-border text-xs font-black focus:outline-none"
+                        >
+                          <option value="USD">دولار أمريكي (USD $)</option>
+                          <option value="SSP">جنيه سوداني (SSP)</option>
+                          <option value="EGP">جنيه مصري (EGP)</option>
+                        </select>
                       </div>
 
-                      <div className="space-y-1.5">
-                        <Label className="text-xs font-black text-foreground flex items-center gap-1 flex-wrap">
-                          <span>معامل الصرف (1$ = ? جنيه سوداني SSP)</span>
-                          <span className="text-[10px] font-bold text-emerald-600">
-                            (عند تركه فارغاً يُعتمد المعامل الأساسي في الأعلى)
-                          </span>
-                        </Label>
-                        <Input
-                          data-testid="park-shift-exchange-rate-input"
-                          type="number"
-                          min="0.01"
-                          step="any"
-                          value={shiftExchangeRate}
-                          onChange={(e) => setShiftExchangeRate(e.target.value)}
-                          placeholder={
-                            referenceSspRate > 0
-                              ? `افتراضي من الأعلى: ${referenceSspRate.toLocaleString()} SSP`
-                              : "أدخل سعر الدولار مقابل الجنيه السوداني..."
-                          }
-                          className="h-10 rounded-xl text-xs font-mono font-black bg-background border-emerald-500/60"
-                        />
-                        {referenceSspRate > 0 && (
-                          <p className="text-[10px] text-muted-foreground font-semibold">
-                            المعامل الأساسي الحالي: $1 = {referenceSspRate.toLocaleString()} SSP —
-                            يُعتمد تلقائياً عند ترك الخانة فارغة، ولا يمكن تعديله بعد الفتح إلا بصلاحية المدير
-                          </p>
-                        )}
-                      </div>
+                      {shiftCurrency !== "USD" && (
+                        <div className="space-y-1.5">
+                          <Label className="text-xs font-black text-foreground flex items-center gap-1 flex-wrap">
+                            <span>معامل الصرف (1$ = ? {shiftCurrency})</span>
+                            <span className="text-[10px] font-bold text-emerald-600">
+                              (عند تركه فارغاً يُعتمد المعامل الأساسي)
+                            </span>
+                          </Label>
+                          <Input
+                            type="number"
+                            min="0.01"
+                            step="any"
+                            value={shiftExchangeRate}
+                            onChange={(e) => setShiftExchangeRate(e.target.value)}
+                            placeholder={
+                              referenceSspRate > 0
+                                ? `افتراضي: ${referenceSspRate.toLocaleString()}`
+                                : "أدخل سعر الصرف..."
+                            }
+                            className="h-10 rounded-xl text-xs font-mono font-black bg-background border-emerald-500/60"
+                          />
+                        </div>
+                      )}
 
                       <div className="space-y-1.5">
                         <Label className="text-xs font-black text-foreground">
-                          الرصيد الافتتاحي (USD $)
+                          الرصيد الافتتاحي ({shiftCurrency})
                         </Label>
                         <Input
                           type="number"
@@ -457,6 +480,60 @@ export function ParkShiftLauncherModal({
                       </div>
                     )}
 
+                    {/* Treasury Wallet Links */}
+                    <div className="p-3 rounded-2xl border border-emerald-500/35 bg-emerald-500/5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <Label className="text-xs font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                          <Landmark size={14} />
+                          <span>ربط محافظ عملات الكاشير بالخزن الخاصة بها (إلزامي للترحيل التلقائي) *</span>
+                        </Label>
+                        <Badge
+                          variant={usdWalletSafeId && sspWalletSafeId ? "default" : "destructive"}
+                          className="text-[10px]"
+                        >
+                          {usdWalletSafeId && sspWalletSafeId ? "مربوطة ✓" : "مطلوب الربط"}
+                        </Badge>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-bold text-foreground">
+                            خزينة محفظة الدولار (USD Safe) *
+                          </Label>
+                          <select
+                            value={usdWalletSafeId}
+                            onChange={(e) => setUsdWalletSafeId(e.target.value)}
+                            className="w-full h-9 px-2 rounded-xl bg-background border border-border text-xs font-bold"
+                          >
+                            <option value="">-- اختر الخزينة الحقيقية لترحيل الدولار --</option>
+                            {realTreasuries.map((tr) => (
+                              <option key={tr.id} value={tr.id}>
+                                {tr.name_ar} ({tr.currency})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-bold text-foreground">
+                            خزينة محفظة الجنيه السوداني (SSP Safe) *
+                          </Label>
+                          <select
+                            value={sspWalletSafeId}
+                            onChange={(e) => setSspWalletSafeId(e.target.value)}
+                            className="w-full h-9 px-2 rounded-xl bg-background border border-border text-xs font-bold"
+                          >
+                            <option value="">-- اختر الخزينة الحقيقية لترحيل السوداني --</option>
+                            {realTreasuries.map((tr) => (
+                              <option key={tr.id} value={tr.id}>
+                                {tr.name_ar} ({tr.currency})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
                     <div className="pt-2 flex justify-end">
                       <Button
                         type="button"
@@ -522,7 +599,7 @@ export function ParkShiftLauncherModal({
                           <span>•</span>
                           <span className="flex items-center gap-1 font-mono font-bold text-emerald-600">
                             <DollarSign size={12} />
-                            {(shift.opening_balance || 0).toLocaleString()} USD
+                            {(shift.opening_balance || 0).toLocaleString()} {shift.currency || "USD"}
                           </span>
                           <span>•</span>
                           <span className="flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400">
