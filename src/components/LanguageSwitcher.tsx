@@ -32,14 +32,14 @@ export function LanguageSwitcher({ className = "", compact = false }: LanguageSw
           <button
             type="button"
             onClick={() => handleSwitch("ar")}
-            title="اللغة العربية (Arabic)"
+            title={currentLang === "en" ? "Switch to Arabic" : "اللغة العربية (Arabic)"}
             className={`py-1 px-2 rounded-md text-[11px] font-bold transition-all flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
               currentLang === "ar"
                 ? "bg-primary text-primary-foreground shadow-2xs"
                 : "text-muted-foreground hover:bg-background/80 hover:text-foreground"
             }`}
           >
-            <span>عربي</span>
+            <span>{currentLang === "en" ? "AR" : "عربي"}</span>
           </button>
           <button
             type="button"
@@ -73,9 +73,9 @@ export function LanguageSwitcher({ className = "", compact = false }: LanguageSw
               ? "bg-primary text-primary-foreground shadow-xs"
               : "text-muted-foreground hover:bg-muted hover:text-foreground"
           }`}
-          title="التحويل إلى اللغة العربية"
+          title={currentLang === "en" ? "Switch to Arabic" : "التحويل إلى اللغة العربية"}
         >
-          <span>العربية</span>
+          <span>{currentLang === "en" ? "Arabic" : "العربية"}</span>
           {currentLang === "ar" && <Check size={11} />}
         </button>
         <button

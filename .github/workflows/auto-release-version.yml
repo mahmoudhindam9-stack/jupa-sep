@@ -1,0 +1,82 @@
+name: Auto Version & GitHub Release on Push
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      bump_part:
+        description: "Version segment to bump (patch, minor, major)"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  auto-release:
+    runs-on: ubuntu-latest
+    if: "!startsWith(github.event.head_commit.message, 'chore(release):') && !contains(github.event.head_commit.message, '[skip release]')"
+    steps:
+      - name: Checkout repository with full git history and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Bump version and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP_PART: ${{ github.event.inputs.bump_part || 'patch' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          git fetch --tags --force origin
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RESULT_JSON=$(node scripts/bump-version.mjs --force-bump --part "$BUMP_PART")
+          else
+            RESULT_JSON=$(node scripts/bump-version.mjs --part patch)
+          fi
+
+          echo "Version resolution: $RESULT_JSON"
+          NEXT_VERSION=$(node -e "const d = JSON.parse(process.argv[1]); console.log(d.nextVersion);" "$RESULT_JSON")
+          TAG_NAME="v${NEXT_VERSION}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -n "$(git status --porcelain)" ]; then
+            git add package.json installer/desktop-shell/package.json src/shared/config/version.ts scripts/build-complete.js
+            git commit -m "chore(release): ${TAG_NAME}"
+            git pull --rebase origin main || true
+            git push origin HEAD:main
+          fi
+
+          if ! git rev-parse "$TAG_NAME" >/dev/null 2>&1; then
+            git tag -a "$TAG_NAME" -m "Restocash ERP ${TAG_NAME}"
+          fi
+          git push origin "refs/tags/${TAG_NAME}"
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "GitHub Release ${TAG_NAME} already exists."
+          else
+            gh release create "$TAG_NAME" \
+              --title "Restocash ERP ${TAG_NAME}" \
+              --generate-notes \
+              --latest
+          fi

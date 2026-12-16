@@ -35,6 +35,7 @@ import {
   formatLineCustomizationSummary,
   shouldOpenCustomizationOnAdd,
 } from "@/shared/utils/productOptions";
+import { translateToEnglish } from "@/shared/services/translationService";
 
 const EN_TRANSLATIONS: Record<string, string> = {
   "البرجر والسندويتشات": "Burgers & Sandwiches",
@@ -84,11 +85,19 @@ const EN_TRANSLATIONS: Record<string, string> = {
   "حار": "Spicy",
 };
 
-function translateMenuText(text: string | undefined | null, lang: "ar" | "en"): string {
+function translateMenuText(
+  text: string | undefined | null,
+  lang: "ar" | "en",
+  explicitEn?: string | null,
+): string {
+  if (lang === "ar") return text || "";
+  if (explicitEn && explicitEn.trim() && !/[\u0600-\u06FF]/.test(explicitEn)) {
+    return explicitEn.trim();
+  }
   if (!text) return "";
-  if (lang === "ar") return text;
   const trimmed = text.trim();
-  return EN_TRANSLATIONS[trimmed] || trimmed;
+  if (!trimmed) return "";
+  return EN_TRANSLATIONS[trimmed] || translateToEnglish(trimmed);
 }
 
 function generateValidUuid(): string {
@@ -155,6 +164,13 @@ function MenuPage() {
   const isAr = activeLang !== "en";
   const canSwitchLang = allowLangSwitch !== "0";
 
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.lang = activeLang;
+    document.documentElement.dir = activeLang === "ar" ? "rtl" : "ltr";
+    document.title = activeLang === "ar" ? "قائمة الطلب الذاتي" : "Self-Order Menu";
+  }, [activeLang]);
+
   const selectedCurrency = currency || systemCurrency || "USD";
   const activeRate = useMemo(() => {
     if (selectedCurrency === "USD" || selectedCurrency === "$") return 1;
@@ -174,9 +190,15 @@ function MenuPage() {
       ? isAr
         ? "ج.م"
         : "EGP"
-      : selectedCurrency === "USD"
-        ? "$"
-        : selectedCurrency;
+      : selectedCurrency === "SSP" || selectedCurrency === "ج.ج.س" || selectedCurrency === "ج.س"
+        ? isAr
+          ? "ج.ج.س"
+          : "SSP"
+        : selectedCurrency === "USD"
+          ? "$"
+          : isAr
+            ? selectedCurrency
+            : translateMenuText(selectedCurrency, "en") || selectedCurrency;
 
   const convertUsdPrice = (usdPrice: number | undefined | null): number => {
     return Number(usdPrice || 0) * activeRate;
@@ -256,13 +278,17 @@ function MenuPage() {
   const validTableId = hasUrlTableContext ? validUrlTableId : selectedManualTable?.id || "";
   const hasTableContext = Boolean(validTableId || parsedTableNum > 0);
   const resolvedTableId = validTableId || (parsedTableNum > 0 ? `tbl-${parsedTableNum}` : "");
-  const resolvedTableName = hasTableContext
+  const rawResolvedTableName = hasTableContext
     ? (hasUrlTableContext ? tableName : selectedManualTable?.name) ||
       (parsedTableNum > 0 ? (isAr ? `طاولة ${parsedTableNum}` : `Table ${parsedTableNum}`) : isAr ? "طاولة" : "Table")
     : isAr
       ? "اختر رقم طاولتك أو امسح باركود الطاولة"
       : "Select your table or scan table QR";
+  const resolvedTableName = hasTableContext
+    ? translateMenuText(rawResolvedTableName, activeLang)
+    : rawResolvedTableName;
   const resolvedZone = hasTableContext && zone ? translateMenuText(zone, activeLang) : "";
+  const resolvedWelcome = welcome ? translateMenuText(welcome, activeLang) : "";
   const fullLocationLabel = hasTableContext
     ? [resolvedTableName, resolvedZone].filter(Boolean).join(" · ")
     : isAr
@@ -579,7 +605,7 @@ function MenuPage() {
           notes: line.notes,
         }),
       name_ar: line.item?.name_ar || "صنف",
-      name_en: translateMenuText(line.item?.name_ar, "en"),
+      name_en: translateMenuText(line.item?.name_ar, "en", (line.item as any)?.name_en),
       price: getLineUnitPrice(Number(line.item?.price || 0), line.selectedAdditions),
       selectedOptions: line.selectedOptions || [],
       selectedAdditions: line.selectedAdditions || [],
@@ -772,10 +798,10 @@ function MenuPage() {
                 type="button"
                 onClick={() => setActiveLang((prev) => (prev === "ar" ? "en" : "ar"))}
                 className="min-h-[38px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                title={isAr ? "Switch to English" : "التبديل للعربية"}
+                title={isAr ? "Switch to English" : "Switch to Arabic"}
               >
                 <Globe size={14} className="text-emerald-600" />
-                <span>{isAr ? "EN" : "عربي"}</span>
+                <span>{isAr ? "EN" : "Arabic"}</span>
               </button>
             )}
           </div>
@@ -807,15 +833,20 @@ function MenuPage() {
                   </option>
                   {availableTables.map((t) => (
                     <option key={t.id} value={t.number}>
-                      {t.name || (isAr ? `طاولة ${t.number}` : `Table ${t.number}`)} (#{t.number})
+                      {t.name
+                        ? translateMenuText(t.name, activeLang)
+                        : isAr
+                          ? `طاولة ${t.number}`
+                          : `Table ${t.number}`}{" "}
+                      (#{t.number})
                     </option>
                   ))}
                 </select>
               )}
-              {welcome && (
+              {resolvedWelcome && (
                 <>
                   <span className="text-slate-300">·</span>
-                  <span className="text-slate-600 font-semibold">{welcome}</span>
+                  <span className="text-slate-600 font-semibold">{resolvedWelcome}</span>
                 </>
               )}
             </div>
@@ -907,7 +938,7 @@ function MenuPage() {
                       : "bg-slate-100 hover:bg-slate-200 text-slate-700"
                   }`}
                 >
-                  {translateMenuText(cat.name_ar, activeLang)}
+                  {translateMenuText(cat.name_ar, activeLang, (cat as any)?.name_en)}
                 </button>
               );
             })}
@@ -931,7 +962,7 @@ function MenuPage() {
               >
                 <div className="flex items-center justify-between mb-3">
                   <h2 className="text-base sm:text-lg font-black text-slate-900">
-                    {translateMenuText(category.name_ar, activeLang)}
+                    {translateMenuText(category.name_ar, activeLang, (category as any)?.name_en)}
                   </h2>
                   <span className="text-xs font-semibold text-slate-500 tabular-nums">
                     {catItems.length} {isAr ? "أصناف" : "items"}
@@ -941,7 +972,7 @@ function MenuPage() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                   {catItems.map((item) => {
                     const qtyInCart = getItemQuantityInCart(item.id);
-                    const displayName = translateMenuText(item.name_ar, activeLang);
+                    const displayName = translateMenuText(item.name_ar, activeLang, (item as any)?.name_en);
                     const hasValidImage = Boolean(item.image_url && !brokenImages[item.id]);
 
                     return (
@@ -1192,6 +1223,7 @@ function MenuPage() {
                   selectedOptions: c.selectedOptions,
                   selectedAdditions: c.selectedAdditions,
                   notes: c.notes,
+                  lang: activeLang,
                 });
                 return (
                   <div
@@ -1200,7 +1232,7 @@ function MenuPage() {
                   >
                     <div className="min-w-0 flex-1">
                       <h4 className="font-bold text-slate-900 text-sm truncate">
-                        {translateMenuText(c.item.name_ar, activeLang)}
+                        {translateMenuText(c.item.name_ar, activeLang, (c.item as any)?.name_en)}
                       </h4>
                       {Array.isArray(c.selectedOptions) && c.selectedOptions.length > 0 && (
                         <div className="flex flex-wrap gap-1 mt-0.5">
@@ -1210,10 +1242,10 @@ function MenuPage() {
                               className="inline-flex px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold"
                             >
                               {typeof opt === "string"
-                                ? opt
+                                ? translateMenuText(opt, activeLang)
                                 : isAr
                                   ? opt.label_ar
-                                  : opt.label_en || opt.label_ar}
+                                  : translateMenuText(opt.label_ar, "en", opt.label_en)}
                             </span>
                           ))}
                         </div>
@@ -1222,12 +1254,14 @@ function MenuPage() {
                         <div className="text-[11px] text-indigo-600 font-semibold mt-0.5">
                           +{" "}
                           {c.selectedAdditions
-                            .map((a: any) => translateMenuText(a.name_ar, activeLang))
+                            .map((a: any) => translateMenuText(a.name_ar || a.name, activeLang, a.name_en))
                             .join(", ")}
                         </div>
                       )}
                       {c.notes && (
-                        <div className="text-[11px] text-amber-700 font-medium">{c.notes}</div>
+                        <div className="text-[11px] text-amber-700 font-medium">
+                          {translateMenuText(c.notes, activeLang)}
+                        </div>
                       )}
                       {!summary && (
                         <div className="text-[10px] text-slate-400">
@@ -1320,7 +1354,12 @@ function MenuPage() {
                   </option>
                   {availableTables.map((t) => (
                     <option key={t.id} value={t.number}>
-                      {t.name || (isAr ? `طاولة ${t.number}` : `Table ${t.number}`)} (#{t.number})
+                      {t.name
+                        ? translateMenuText(t.name, activeLang)
+                        : isAr
+                          ? `طاولة ${t.number}`
+                          : `Table ${t.number}`}{" "}
+                      (#{t.number})
                     </option>
                   ))}
                 </select>

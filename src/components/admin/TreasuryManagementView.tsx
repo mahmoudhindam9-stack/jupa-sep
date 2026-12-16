@@ -16,10 +16,13 @@ import {
   User as UserIcon,
   ArrowLeftRight,
   Plus,
+  PlusCircle,
+  ArrowUpLeft,
   Scale,
   Wallet,
   Sparkles,
   Link2,
+  X,
 } from "lucide-react";
 import { TreasuryReportModal, type TreasuryReportTabType } from "./TreasuryReportModal";
 import {
@@ -60,6 +63,14 @@ export function TreasuryManagementView() {
     null,
   );
   const [treasuryToDelete, setTreasuryToDelete] = useState<Treasury | null>(null);
+  const [directTreasuryAdjustDialog, setDirectTreasuryAdjustDialog] = useState<{
+    treasury: Treasury;
+    type: "deposit" | "withdrawal";
+    amount: string;
+    currency: string;
+    note: string;
+    contraAccountCode: string;
+  } | null>(null);
 
   // New Treasury form state with automatic account creation option
   const [newTreasuryForm, setNewTreasuryForm] = useState({
@@ -89,6 +100,29 @@ export function TreasuryManagementView() {
     (oracleAccounts || []).forEach((a: any) => {
       if (a.code && (a.type === "asset" || String(a.code).startsWith("1")) && !map.has(String(a.code))) {
         map.set(String(a.code), { code: String(a.code), name_ar: a.name_ar, type: a.type });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code));
+  }, [erpState.accounts]);
+
+  const selectableContraAccounts = useMemo(() => {
+    const map = new Map<string, { code: string; name_ar: string; type: string }>();
+    (erpState.accounts || []).forEach((a) => {
+      if (a?.code) {
+        map.set(String(a.code), {
+          code: String(a.code),
+          name_ar: a.name_ar || String(a.code),
+          type: a.type || "asset",
+        });
+      }
+    });
+    (oracleAccounts || []).forEach((a: any) => {
+      if (a?.code && !map.has(String(a.code))) {
+        map.set(String(a.code), {
+          code: String(a.code),
+          name_ar: a.name_ar || String(a.code),
+          type: a.type || "asset",
+        });
       }
     });
     return Array.from(map.values()).sort((a, b) => a.code.localeCompare(b.code));
@@ -266,6 +300,89 @@ export function TreasuryManagementView() {
     setTreasuryToDelete(null);
   };
 
+  const openDirectTreasuryAdjust = (tr: Treasury, type: "deposit" | "withdrawal") => {
+    const defaultCurr =
+      tr.currency && tr.currency !== "MULTI"
+        ? tr.currency
+        : getTreasuryDisplayCurrency(tr) || "EGP";
+    setDirectTreasuryAdjustDialog({
+      treasury: tr,
+      type,
+      amount: "",
+      currency: defaultCurr,
+      note: "",
+      contraAccountCode: "",
+    });
+  };
+
+  const handleDirectTreasuryAdjustSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!directTreasuryAdjustDialog) return;
+
+    const { treasury, type, amount, currency, note, contraAccountCode } =
+      directTreasuryAdjustDialog;
+    const numAmount = Number(amount);
+    if (!Number.isFinite(numAmount) || numAmount <= 0) {
+      toast({
+        title: "مبلغ غير صالح",
+        description: "يرجى إدخال مبلغ صحيح أكبر من صفر.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const cleanNote = note.trim();
+    if (!cleanNote) {
+      toast({
+        title: "البيان مطلوب",
+        description: "يرجى كتابة البيان أو سبب الحركة المالية.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const cleanContra = contraAccountCode.trim() || undefined;
+    const actor = erpStore.getState().currentUser || "المسؤول";
+
+    try {
+      if (type === "deposit") {
+        erpStore.depositToTreasury(
+          treasury.id,
+          numAmount,
+          currency,
+          cleanNote,
+          actor,
+          cleanContra,
+        );
+        toast({
+          title: "تمت إضافة الرصيد بنجاح",
+          description: `تم إيداع ${numAmount.toLocaleString()} ${currency} في ${treasury.name_ar}${cleanContra ? ` (حساب: ${cleanContra})` : ""}.`,
+        });
+      } else {
+        erpStore.withdrawFromTreasury(
+          treasury.id,
+          numAmount,
+          currency,
+          cleanNote,
+          actor,
+          cleanContra,
+        );
+        toast({
+          title: "تم سحب الرصيد بنجاح",
+          description: `تم سحب ${numAmount.toLocaleString()} ${currency} من ${treasury.name_ar}${cleanContra ? ` (حساب: ${cleanContra})` : ""}.`,
+        });
+      }
+      setErpState(erpStore.getState());
+      setDirectTreasuryAdjustDialog(null);
+    } catch (err: any) {
+      toast({
+        title: "تعذر تنفيذ الحركة",
+        description: err?.message || "حدث خطأ أثناء تسجيل الحركة على الخزينة.",
+        variant: "destructive",
+      });
+    }
+  };
+
   const branchTreasuries = useMemo(
     () => erpState.treasuries.filter((t) => t.branch_id === currentBranch.id && !t.deleted),
     [erpState.treasuries, currentBranch.id],
@@ -377,6 +494,38 @@ export function TreasuryManagementView() {
                           {bd.cashSSP.toLocaleString()} SSP
                         </span>
                       </div>
+                    </div>
+
+                    {/* Direct Deposit / Withdraw Balance Buttons */}
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="grid grid-cols-2 gap-2"
+                    >
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openDirectTreasuryAdjust(tr, "deposit");
+                        }}
+                        className="h-8 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-xs transition active:scale-95"
+                      >
+                        <PlusCircle size={14} />
+                        <span>إضافة رصيد (+)</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openDirectTreasuryAdjust(tr, "withdrawal");
+                        }}
+                        className="h-8 rounded-xl border-rose-300 bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:hover:bg-rose-950 dark:text-rose-300 dark:border-rose-800 font-black text-xs flex items-center justify-center gap-1.5 shadow-xs transition active:scale-95"
+                      >
+                        <ArrowUpLeft size={14} />
+                        <span>سحب رصيد (-)</span>
+                      </Button>
                     </div>
 
                     {/* Individual Treasury Print & Period Balance Actions */}
@@ -688,6 +837,175 @@ export function TreasuryManagementView() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* DIRECT TREASURY DEPOSIT / WITHDRAWAL MODAL */}
+      {directTreasuryAdjustDialog && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 text-right"
+          onClick={() => setDirectTreasuryAdjustDialog(null)}
+        >
+          <div
+            className="bg-card border border-border text-card-foreground rounded-2xl w-full max-w-md p-6 flex flex-col shadow-2xl animate-in fade-in zoom-in-95 duration-200 gap-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
+              <div>
+                <h3 className="text-lg font-black text-foreground">
+                  {directTreasuryAdjustDialog.type === "deposit"
+                    ? "إضافة رصيد مباشر للخزينة (+)"
+                    : "سحب رصيد مباشر من الخزينة (-)"}
+                </h3>
+                <p className="text-xs text-muted-foreground mt-0.5 font-semibold">
+                  {directTreasuryAdjustDialog.treasury.name_ar} — الرصيد الحالي:{" "}
+                  <span className="font-mono font-bold text-foreground">
+                    {Number(directTreasuryAdjustDialog.treasury.balance || 0).toLocaleString()}{" "}
+                    {getTreasuryDisplayCurrency(directTreasuryAdjustDialog.treasury)}
+                  </span>
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 rounded-full"
+                onClick={() => setDirectTreasuryAdjustDialog(null)}
+              >
+                <X size={18} />
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant={directTreasuryAdjustDialog.type === "deposit" ? "default" : "outline"}
+                onClick={() =>
+                  setDirectTreasuryAdjustDialog((s) => (s ? { ...s, type: "deposit" } : s))
+                }
+                className={`h-9 text-xs font-black rounded-xl ${
+                  directTreasuryAdjustDialog.type === "deposit"
+                    ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                    : ""
+                }`}
+              >
+                <PlusCircle size={14} className="ml-1.5" />
+                <span>إضافة رصيد (+)</span>
+              </Button>
+              <Button
+                type="button"
+                variant={directTreasuryAdjustDialog.type === "withdrawal" ? "default" : "outline"}
+                onClick={() =>
+                  setDirectTreasuryAdjustDialog((s) => (s ? { ...s, type: "withdrawal" } : s))
+                }
+                className={`h-9 text-xs font-black rounded-xl ${
+                  directTreasuryAdjustDialog.type === "withdrawal"
+                    ? "bg-rose-600 hover:bg-rose-700 text-white"
+                    : ""
+                }`}
+              >
+                <ArrowUpLeft size={14} className="ml-1.5" />
+                <span>سحب رصيد (-)</span>
+              </Button>
+            </div>
+
+            <form onSubmit={handleDirectTreasuryAdjustSubmit} className="space-y-3.5">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <Label className="text-xs font-bold">المبلغ *</Label>
+                  <Input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    autoFocus
+                    required
+                    value={directTreasuryAdjustDialog.amount}
+                    onChange={(e) =>
+                      setDirectTreasuryAdjustDialog((s) => (s ? { ...s, amount: e.target.value } : s))
+                    }
+                    placeholder="أدخل المبلغ..."
+                    className="mt-1 h-9 font-mono font-bold text-left"
+                    dir="ltr"
+                  />
+                </div>
+                <div>
+                  <Label className="text-xs font-bold">العملة</Label>
+                  <select
+                    value={directTreasuryAdjustDialog.currency}
+                    onChange={(e) =>
+                      setDirectTreasuryAdjustDialog((s) =>
+                        s ? { ...s, currency: e.target.value } : s,
+                      )
+                    }
+                    className="w-full mt-1 h-9 rounded-md border border-input bg-background px-2 text-xs font-bold text-right"
+                  >
+                    <option value="EGP">EGP</option>
+                    <option value="USD">USD</option>
+                    <option value="SSP">SSP</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <Label className="text-xs font-bold">البيان / السبب *</Label>
+                <Input
+                  required
+                  value={directTreasuryAdjustDialog.note}
+                  onChange={(e) =>
+                    setDirectTreasuryAdjustDialog((s) => (s ? { ...s, note: e.target.value } : s))
+                  }
+                  placeholder="مثال: تمويل رأسمال، تغذية خزينة، سحب مصروف طارئ..."
+                  className="mt-1 h-9 text-xs font-bold text-right"
+                />
+              </div>
+
+              <div>
+                <Label className="text-xs font-bold">اختيار حساب (اختياري)</Label>
+                <select
+                  value={directTreasuryAdjustDialog.contraAccountCode}
+                  onChange={(e) =>
+                    setDirectTreasuryAdjustDialog((s) =>
+                      s ? { ...s, contraAccountCode: e.target.value } : s,
+                    )
+                  }
+                  className="w-full mt-1 h-9 rounded-md border border-input bg-background px-2 text-xs font-bold text-right"
+                >
+                  <option value="">-- بدون تحديد حساب (قيد افتراضي تلقائي) --</option>
+                  {selectableContraAccounts.map((acc) => (
+                    <option key={acc.code} value={acc.code}>
+                      {acc.code} - {acc.name_ar}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[10px] text-muted-foreground mt-1">
+                  عند اختيار حساب من شجرة الحسابات سيتم توجيه الطرف المقابل للقيد المحاسبي إليه تلقائياً.
+                </p>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-border">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="rounded-xl text-xs font-bold"
+                  onClick={() => setDirectTreasuryAdjustDialog(null)}
+                >
+                  إلغاء
+                </Button>
+                <Button
+                  type="submit"
+                  className={`rounded-xl text-xs font-black text-white ${
+                    directTreasuryAdjustDialog.type === "deposit"
+                      ? "bg-emerald-600 hover:bg-emerald-700"
+                      : "bg-rose-600 hover:bg-rose-700"
+                  }`}
+                >
+                  {directTreasuryAdjustDialog.type === "deposit"
+                    ? "تأكيد إضافة الرصيد"
+                    : "تأكيد سحب الرصيد"}
+                </Button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -726,15 +726,18 @@ export function getActiveUserPermissionsSync(): Record<string, boolean> {
       String(matchedUser.username || "").trim().toLowerCase() === "admin" ||
       base === "admin";
 
+    const hasExplicitMap = (obj: Record<string, any> | null | undefined): obj is Record<string, boolean> =>
+      Boolean(obj && typeof obj === "object" && Object.keys(obj).length > 0);
+
     const candidatePerms =
-      (hasAnyEnabledPermission(matchedUser.permissions) ? matchedUser.permissions : null) ||
-      (hasAnyEnabledPermission(state.userPermissions?.[matchedUser.username])
+      (hasExplicitMap(matchedUser.permissions) ? matchedUser.permissions : null) ||
+      (hasExplicitMap(state.userPermissions?.[matchedUser.username])
         ? state.userPermissions[matchedUser.username]
         : null) ||
-      (hasAnyEnabledPermission(state.userPermissions?.[base])
+      (hasExplicitMap(state.userPermissions?.[base])
         ? state.userPermissions[base]
         : null) ||
-      (hasAnyEnabledPermission(state.userPermissions?.[normalizedRole])
+      (hasExplicitMap(state.userPermissions?.[normalizedRole])
         ? state.userPermissions[normalizedRole]
         : null);
 
@@ -758,7 +761,7 @@ export function getActiveUserPermissionsSync(): Record<string, boolean> {
     return getDefaultPermissionsForRole(normalizedRole);
   }
 
-  if (base && hasAnyEnabledPermission(state.userPermissions?.[base])) {
+  if (base && state.userPermissions?.[base] && Object.keys(state.userPermissions[base]).length > 0) {
     return state.userPermissions[base] as Record<string, boolean>;
   }
 
@@ -784,9 +787,9 @@ export function hasActivePermissionSync(keys: string[]): boolean {
 }
 
 /**
- * Verifies the current user's permissions against Supabase `public.profiles` first
- * (whenever a Supabase Auth session is active), or against the active user profile
- * in `erpStore` when operating in a local/preview session.
+ * Verifies the current user's permissions against Supabase `public.profiles`
+ * when a matching Supabase Auth session is active, or directly against the
+ * signed-in Users-table record in `erpStore` for local/LAN/offline accounts.
  */
 export async function currentUserHasPermission(keys: string[]): Promise<boolean> {
   if (!keys || keys.length === 0) return true;
@@ -797,57 +800,99 @@ export async function currentUserHasPermission(keys: string[]): Promise<boolean>
     return hasAnyRequestedPermission(hydratePagePermissions(tempPreset.rawPermissions), keys);
   }
 
-  // 1. Always check Supabase Auth session first on ANY host so database permissions are authoritative.
-  // Reuse the in-memory validated session cache for the same active Supabase user/token.
-  try {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-    if (session?.user?.id) {
-      const cached = getCachedSupabaseAuthValidation(session);
-      if (cached?.activeUser?.permissions) {
-        return hasAnyRequestedPermission(cached.activeUser.permissions, keys);
-      }
-
-      const profile: any = await Promise.race([
-        authService.getProfile(session.user.id),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
-      ]);
-      if (!profile?.id || !profile?.username) {
-        // Fall through to local cached user permissions if Supabase profile lookup timed out or is unavailable
-      } else {
-        const username = String(profile.username).trim().toLowerCase();
-        const role = String(profile.role || "cashier").trim().toLowerCase();
-        const permissions = (profile.permissions || {}) as Record<string, boolean>;
-        erpStore.updateUserPermission(username, permissions);
-        setCachedSupabaseAuthValidation({
-          session,
-          activeUser: {
-            id: profile.id,
-            email: session.user.email || profile.email || username,
-            username,
-            full_name: profile.full_name || username,
-            role,
-            permissions,
-            permissionsManaged: true,
-          },
-          profile,
-        });
-        return hasAnyRequestedPermission(permissions, keys);
-      }
-    }
-  } catch (error) {
-    console.debug("Supabase session permission check fell back to local permissions:", error);
-  }
-
-  // 2. If strictly hosted deployment with no Supabase session and no local session, fail closed
   const activeStored =
     (typeof window !== "undefined" &&
       (localStorage.getItem("restocash_auth_user") ||
         sessionStorage.getItem("restocash_auth_user"))) ||
     "";
   const active = activeStored.trim().toLowerCase();
+  const base = active.split("@")[0];
 
+  const users = erpStore.getUsers() as any[];
+  const matchedLocalUser = active
+    ? users.find((candidate) => {
+        const username = String(candidate.username || "")
+          .trim()
+          .toLowerCase();
+        const email = String(candidate.email || "")
+          .trim()
+          .toLowerCase();
+        if (!username && !email) return false;
+        return (
+          (!!email && email === active) ||
+          username === active ||
+          username === base ||
+          username.split("@")[0] === base
+        );
+      })
+    : undefined;
+
+  // 1. Check Supabase Auth session ONLY if there is no different local Users-table user active.
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (session?.user?.id) {
+      const sessionEmail = String(session.user.email || "").trim().toLowerCase();
+      const sessionUname = String(
+        session.user.user_metadata?.username || sessionEmail.split("@")[0] || "",
+      )
+        .trim()
+        .toLowerCase();
+      const sessionMatchesActive =
+        !active ||
+        (!!sessionEmail && sessionEmail === active) ||
+        (!!sessionUname && (sessionUname === active || sessionUname === base)) ||
+        (!!matchedLocalUser?.id && String(matchedLocalUser.id) === String(session.user.id));
+
+      if (sessionMatchesActive) {
+        const cached = getCachedSupabaseAuthValidation(session);
+        if (cached?.activeUser?.permissions) {
+          return hasAnyRequestedPermission(cached.activeUser.permissions, keys);
+        }
+
+        const profile: any = await Promise.race([
+          authService.getProfile(session.user.id),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+        ]);
+        if (profile?.id && profile?.username) {
+          const username = String(profile.username).trim().toLowerCase();
+          const role = String(profile.role || "cashier").trim().toLowerCase();
+          const state: any = erpStore.getState();
+          const localPerms =
+            matchedLocalUser?.permissions && Object.keys(matchedLocalUser.permissions).length > 0
+              ? matchedLocalUser.permissions
+              : state.userPermissions?.[username] && Object.keys(state.userPermissions[username]).length > 0
+                ? state.userPermissions[username]
+                : null;
+          const profilePerms =
+            profile.permissions && Object.keys(profile.permissions).length > 0
+              ? (profile.permissions as Record<string, boolean>)
+              : null;
+          const permissions = (profilePerms || localPerms || {}) as Record<string, boolean>;
+          erpStore.updateUserPermission(username, permissions);
+          setCachedSupabaseAuthValidation({
+            session,
+            activeUser: {
+              id: profile.id,
+              email: session.user.email || profile.email || username,
+              username,
+              full_name: profile.full_name || username,
+              role,
+              permissions,
+              permissionsManaged: true,
+            },
+            profile,
+          });
+          return hasAnyRequestedPermission(permissions, keys);
+        }
+      }
+    }
+  } catch (error) {
+    console.debug("Supabase session permission check fell back to local permissions:", error);
+  }
+
+  // 2. Local Users-table session (offline, LAN, or local account without cloud Auth)
   if (!active) {
     if (isAiStudioPreview()) {
       const perms = getActiveUserPermissionsSync();
@@ -856,35 +901,25 @@ export async function currentUserHasPermission(keys: string[]): Promise<boolean>
     return false;
   }
 
-  const base = active.split("@")[0];
-  const users = erpStore.getUsers() as any[];
-  const user = users.find((candidate) => {
-    const username = String(candidate.username || "")
-      .trim()
-      .toLowerCase();
-    const email = String(candidate.email || "")
-      .trim()
-      .toLowerCase();
-    if (!username && !email) return false;
-    return (
-      (!!email && email === active) ||
-      username === active ||
-      username === base ||
-      username.split("@")[0] === base
-    );
-  });
-
-  if (!user) return false;
+  if (!matchedLocalUser) return false;
 
   const state: any = erpStore.getState();
+  const normalizedRole = String(matchedLocalUser.role || "cashier").trim().toLowerCase();
+  const explicitUserPerms =
+    matchedLocalUser.permissions && Object.keys(matchedLocalUser.permissions).length > 0
+      ? matchedLocalUser.permissions
+      : null;
+  const explicitMapPerms =
+    state.userPermissions?.[matchedLocalUser.username] &&
+    Object.keys(state.userPermissions[matchedLocalUser.username]).length > 0
+      ? state.userPermissions[matchedLocalUser.username]
+      : state.userPermissions?.[base] && Object.keys(state.userPermissions[base]).length > 0
+        ? state.userPermissions[base]
+        : null;
   const permissions =
-    (user.permissions && Object.keys(user.permissions).length > 0 ? user.permissions : null) ||
-    state.userPermissions?.[user.username] ||
-    state.userPermissions?.[base] ||
-    state.userPermissions?.[user.role] ||
-    (user.role === "admin" || user.role === "super_admin"
-      ? { super_admin_full_access: true }
-      : {});
+    explicitUserPerms ||
+    explicitMapPerms ||
+    getDefaultPermissionsForRole(normalizedRole);
 
   return hasAnyRequestedPermission(permissions, keys);
 }

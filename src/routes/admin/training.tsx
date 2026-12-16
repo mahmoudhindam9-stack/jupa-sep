@@ -56,8 +56,14 @@ function resolveTrainingTab(raw?: string | null): TrainingSectionTab {
   return "slides";
 }
 
-function triggerDirectDownload(url: string, filename: string) {
+function triggerDirectDownload(url: string, filename: string, isAr?: boolean) {
   if (typeof document === "undefined") return;
+  const resolveAr =
+    typeof isAr === "boolean"
+      ? isAr
+      : typeof localStorage !== "undefined"
+        ? localStorage.getItem("app_lang") !== "en"
+        : true;
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
@@ -65,7 +71,7 @@ function triggerDirectDownload(url: string, filename: string) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  toast.success(`بدأ تحميل الملف: ${filename}`);
+  toast.success(resolveAr ? `بدأ تحميل الملف: ${filename}` : `Downloading: ${filename}`);
 }
 
 function TrainingCenterPage() {
@@ -83,6 +89,10 @@ function TrainingCenterPage() {
   const [selectedRole, setSelectedRole] = useState<TrainingRoleId | "all">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [galleryAnnotated, setGalleryAnnotated] = useState(true);
+
+  useEffect(() => {
+    setMaterialLang(appLang === "en" ? "en" : "ar");
+  }, [appLang]);
 
   // Fullscreen slideshow lightbox launched from screenshot gallery
   const [lightboxSlideIndex, setLightboxSlideIndex] = useState<number | null>(null);
@@ -110,6 +120,8 @@ function TrainingCenterPage() {
   }, [selectedRole]);
 
   const isAr = materialLang === "ar";
+  const handleDownloadFile = (url: string, filename: string) =>
+    triggerDirectDownload(url, filename, isAr);
 
   const filteredCourses = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -220,7 +232,7 @@ function TrainingCenterPage() {
                 )}
               >
                 <Languages size={13} />
-                <span>العربية</span>
+                <span>{isAr ? "العربية" : "Arabic"}</span>
               </button>
               <button
                 type="button"
@@ -477,7 +489,7 @@ function TrainingCenterPage() {
             slides={filteredSlides}
             courses={TRAINING_COURSES}
             lang={materialLang}
-            onDownloadFile={triggerDirectDownload}
+            onDownloadFile={handleDownloadFile}
           />
         </div>
       )}
@@ -550,31 +562,31 @@ function TrainingCenterPage() {
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() => triggerDirectDownload(course.pdfArUrl, `${course.id}_ar.pdf`)}
+                        onClick={() => handleDownloadFile(course.pdfArUrl, `${course.id}_ar.pdf`)}
                         className="h-8 text-[11px] font-bold rounded-xl cursor-pointer gap-1"
                       >
                         <FileText size={13} className="text-rose-600" />
-                        <span>PDF عربي</span>
+                        <span>{isAr ? "PDF عربي" : "Arabic PDF"}</span>
                       </Button>
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() => triggerDirectDownload(course.pdfEnUrl, `${course.id}_en.pdf`)}
+                        onClick={() => handleDownloadFile(course.pdfEnUrl, `${course.id}_en.pdf`)}
                         className="h-8 text-[11px] font-bold rounded-xl cursor-pointer gap-1"
                       >
                         <FileText size={13} className="text-rose-600" />
-                        <span>PDF English</span>
+                        <span>{isAr ? "PDF English" : "English PDF"}</span>
                       </Button>
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        onClick={() => triggerDirectDownload(course.pptxArUrl, `${course.id}_ar.pptx`)}
+                        onClick={() => handleDownloadFile(course.pptxArUrl, `${course.id}_ar.pptx`)}
                         className="h-8 text-[11px] font-bold rounded-xl cursor-pointer gap-1"
                       >
                         <Presentation size={13} className="text-amber-600" />
-                        <span>PPTX عربي</span>
+                        <span>{isAr ? "PPTX عربي" : "Arabic PPTX"}</span>
                       </Button>
                       <Button
                         type="button"
@@ -646,7 +658,7 @@ function TrainingCenterPage() {
             <iframe
               key={activePdfUrl}
               src={activePdfUrl}
-              title={activePdfCourse.titleAr}
+              title={isAr ? activePdfCourse.titleAr : activePdfCourse.titleEn}
               className={cn("w-full border-0 bg-slate-100", isPdfFullscreen ? "flex-1" : "h-[640px]")}
             />
           </div>
@@ -896,7 +908,7 @@ function TrainingCenterPage() {
           initialIndex={lightboxSlideIndex}
           startFullscreen={true}
           onCloseFullscreenOverlay={() => setLightboxSlideIndex(null)}
-          onDownloadFile={triggerDirectDownload}
+          onDownloadFile={handleDownloadFile}
         />
       )}
     </div>

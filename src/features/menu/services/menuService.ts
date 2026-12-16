@@ -2,6 +2,15 @@ import { supabase } from "@/integrations/supabase/client";
 import { Category, MenuItem } from "@/shared/types";
 import { getDefaultRecipeSpecByName } from "@/shared/data/defaultRecipes";
 import { resolveProductCustomizationConfig } from "@/shared/utils/productOptions";
+import {
+  ensureRealMenuSyncedToSupabase,
+  LEGACY_DEFAULT_MENU_CATEGORY_IDS,
+  LEGACY_DEFAULT_MENU_ITEM_IDS,
+  migrateLocalMenuIfNeeded,
+  REAL_MENU_CATEGORIES,
+  REAL_MENU_DEFAULT_IMAGE_BY_ID,
+  REAL_MENU_ITEMS,
+} from "../data/realMenuCatalog";
 
 const LOCAL_ITEMS_KEY = "local_custom_menu_items";
 const LOCAL_DELETED_ITEMS_KEY = "local_deleted_menu_items";
@@ -47,19 +56,17 @@ function isRLSorPermissionError(err: any): boolean {
 }
 
 export const menuService = {
+  async ensureRealMenuSynced(options?: { force?: boolean }): Promise<boolean> {
+    return ensureRealMenuSyncedToSupabase(options);
+  },
+
   async getCategories(): Promise<Category[]> {
+    migrateLocalMenuIfNeeded();
     const localCustomCats = getLocal<Record<string, Category>>(LOCAL_CATEGORIES_KEY, {});
     const localDeletedCats = new Set(getLocal<string[]>(LOCAL_DELETED_CATS_KEY, []));
 
-    // Ensure default categories exist if none exist locally
     if (Object.keys(localCustomCats).length === 0) {
-      const defaultCats: Category[] = [
-        { id: "cat-1", name_ar: "البرجر والسندويتشات", sort_order: 1 },
-        { id: "cat-2", name_ar: "المشويات واللحوم", sort_order: 2 },
-        { id: "cat-3", name_ar: "المشروبات والعصائر", sort_order: 3 },
-        { id: "cat-4", name_ar: "الحلويات والمقبلات", sort_order: 4 },
-      ];
-      setLocal(LOCAL_CATEGORIES_KEY, Object.fromEntries(defaultCats.map((c) => [c.id, c])));
+      setLocal(LOCAL_CATEGORIES_KEY, Object.fromEntries(REAL_MENU_CATEGORIES.map((c) => [c.id, c])));
     }
 
     let dbCategories: Category[] = [];
@@ -72,7 +79,9 @@ export const menuService = {
 
       const { data, error } = (await Promise.race([queryPromise, timeoutPromise])) as any;
       if (!error && data && data.length > 0) {
-        dbCategories = data as Category[];
+        dbCategories = (data as Category[]).filter(
+          (cat) => !LEGACY_DEFAULT_MENU_CATEGORY_IDS.has(cat.id),
+        );
       }
     } catch (e) {
       // Ignore background fetch error, use local
@@ -81,6 +90,7 @@ export const menuService = {
     const latestLocalCats = getLocal<Record<string, Category>>(LOCAL_CATEGORIES_KEY, {});
     const resultMap = new Map<string, Category>();
 
+    // Prefer migrated real categories until Supabase is confirmed synced to the real menu
     for (const cat of dbCategories) {
       if (!localDeletedCats.has(cat.id)) {
         resultMap.set(cat.id, cat);
@@ -96,119 +106,27 @@ export const menuService = {
     let finalCats = Array.from(resultMap.values()).sort(
       (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
     );
-    if (finalCats.length === 0) {
-      finalCats = [
-        { id: "cat-1", name_ar: "البرجر والسندويتشات", sort_order: 1 },
-        { id: "cat-2", name_ar: "المشويات واللحوم", sort_order: 2 },
-        { id: "cat-3", name_ar: "المشروبات والعصائر", sort_order: 3 },
-        { id: "cat-4", name_ar: "الحلويات والمقبلات", sort_order: 4 },
-      ];
+    if (finalCats.length === 0 && localDeletedCats.size === 0) {
+      finalCats = [...REAL_MENU_CATEGORIES];
     }
     return finalCats;
   },
 
   async getMenuItems(onlyAvailable = false): Promise<MenuItem[]> {
+    migrateLocalMenuIfNeeded();
     const localCustomItems = getLocal<Record<string, MenuItem>>(LOCAL_ITEMS_KEY, {});
 
-    // Ensure default items exist if none exist locally
     if (Object.keys(localCustomItems).length === 0) {
-      const defaultItems: MenuItem[] = [
-        {
-          id: "item-1",
-          name_ar: "برجر المطعم الخاص",
-          price: 180,
-          category_id: "cat-1",
-          is_available: true,
-          requires_oven: true,
-          image_url:
-            "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=500&auto=format&fit=crop&q=60",
-          ingredients: [],
-        },
-        {
-          id: "item-2",
-          name_ar: "تشيز برجر دبل",
-          price: 210,
-          category_id: "cat-1",
-          is_available: true,
-          requires_oven: true,
-          image_url:
-            "https://images.unsplash.com/photo-1586190848861-99aa4a171e90?w=500&auto=format&fit=crop&q=60",
-          ingredients: [],
-        },
-        {
-          id: "item-3",
-          name_ar: "مشاوي كباب وكفته",
-          price: 320,
-          category_id: "cat-2",
-          is_available: true,
-          requires_oven: true,
-          image_url:
-            "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=500&auto=format&fit=crop&q=60",
-          ingredients: [],
-        },
-        {
-          id: "item-4",
-          name_ar: "فرخة مشوية عالفحم",
-          price: 290,
-          category_id: "cat-2",
-          is_available: true,
-          requires_oven: true,
-          image_url:
-            "https://images.unsplash.com/photo-1598515214211-89d3c73ae83b?w=500&auto=format&fit=crop&q=60",
-          ingredients: [],
-        },
-        {
-          id: "item-5",
-          name_ar: "عصير مانجو طازج",
-          price: 50,
-          category_id: "cat-3",
-          is_available: true,
-          requires_oven: false,
-          image_url:
-            "https://images.unsplash.com/photo-1546173159-315724a31696?w=500&auto=format&fit=crop&q=60",
-          ingredients: [],
-        },
-        {
-          id: "item-6",
-          name_ar: "بيبسي / كوكاكولا",
-          price: 25,
-          category_id: "cat-3",
-          is_available: true,
-          requires_oven: false,
-          image_url:
-            "https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=500&auto=format&fit=crop&q=60",
-          ingredients: [],
-        },
-        {
-          id: "item-7",
-          name_ar: "بطاطس مقلية",
-          price: 40,
-          category_id: "cat-4",
-          is_available: true,
-          requires_oven: true,
-          image_url:
-            "https://images.unsplash.com/photo-1573080496219-bb080dd4f877?w=500&auto=format&fit=crop&q=60",
-          ingredients: [],
-        },
-        {
-          id: "item-8",
-          name_ar: "كنافة بالقشطة",
-          price: 65,
-          category_id: "cat-4",
-          is_available: true,
-          requires_oven: false,
-          image_url:
-            "https://images.unsplash.com/photo-1579372786545-d24232daf58c?w=500&auto=format&fit=crop&q=60",
-          ingredients: [],
-        },
-      ];
-      setLocal(LOCAL_ITEMS_KEY, Object.fromEntries(defaultItems.map((i) => [i.id, i])));
+      setLocal(LOCAL_ITEMS_KEY, Object.fromEntries(REAL_MENU_ITEMS.map((i) => [i.id, i])));
     }
 
     let dbData: any[] = [];
     try {
       const { data: authState } = await supabase.auth.getSession();
       const hasStaffSession = Boolean(authState?.session?.user?.id);
+      if (hasStaffSession) {
+        void ensureRealMenuSyncedToSupabase().catch(() => false);
+      }
       const staffSelect = `
             *,
             recipes (
@@ -261,6 +179,11 @@ export const menuService = {
       const merged: MenuItem = {
         ...(localOverride || {}),
         ...base,
+        image_url:
+          base.image_url ||
+          localOverride?.image_url ||
+          REAL_MENU_DEFAULT_IMAGE_BY_ID.get(base.id) ||
+          null,
       };
       const defaultSpec = getDefaultRecipeSpecByName(merged.name_ar);
       const customConfig = resolveProductCustomizationConfig(merged);
@@ -298,9 +221,9 @@ export const menuService = {
 
     const resultMap = new Map<string, MenuItem>();
 
-    // Process DB items
+    // Process DB items (ignoring legacy default IDs if DB has not migrated yet)
     for (const item of dbData) {
-      if (localDeletedItems.has(item.id)) continue;
+      if (localDeletedItems.has(item.id) || LEGACY_DEFAULT_MENU_ITEM_IDS.has(item.id)) continue;
 
       const recipe = item.recipes?.[0];
       const dbIngredients =
@@ -343,98 +266,17 @@ export const menuService = {
       );
     }
 
-    // Process local custom items not in DB
+    // Process local custom / migrated items not yet in DB
     for (const item of Object.values(latestLocalItems)) {
-      if (localDeletedItems.has(item.id)) continue;
+      if (localDeletedItems.has(item.id) || LEGACY_DEFAULT_MENU_ITEM_IDS.has(item.id)) continue;
       if (!resultMap.has(item.id)) {
         resultMap.set(item.id, enrichItem(item));
       }
     }
 
     let items = Array.from(resultMap.values());
-    if (items.length === 0) {
-      items = [
-        {
-          id: "item-1",
-          name_ar: "برجر المطعم الخاص",
-          price: 180,
-          category_id: "cat-1",
-          is_available: true,
-          requires_oven: true,
-          image_url: null,
-          ingredients: [],
-        },
-        {
-          id: "item-2",
-          name_ar: "تشيز برجر دبل",
-          price: 210,
-          category_id: "cat-1",
-          is_available: true,
-          requires_oven: true,
-          image_url: null,
-          ingredients: [],
-        },
-        {
-          id: "item-3",
-          name_ar: "مشاوي كباب وكفته",
-          price: 320,
-          category_id: "cat-2",
-          is_available: true,
-          requires_oven: true,
-          image_url: null,
-          ingredients: [],
-        },
-        {
-          id: "item-4",
-          name_ar: "فرخة مشوية عالفحم",
-          price: 290,
-          category_id: "cat-2",
-          is_available: true,
-          requires_oven: true,
-          image_url: null,
-          ingredients: [],
-        },
-        {
-          id: "item-5",
-          name_ar: "عصير مانجو طازج",
-          price: 50,
-          category_id: "cat-3",
-          is_available: true,
-          requires_oven: false,
-          image_url: null,
-          ingredients: [],
-        },
-        {
-          id: "item-6",
-          name_ar: "بيبسي / كوكاكولا",
-          price: 25,
-          category_id: "cat-3",
-          is_available: true,
-          requires_oven: false,
-          image_url: null,
-          ingredients: [],
-        },
-        {
-          id: "item-7",
-          name_ar: "بطاطس مقلية",
-          price: 40,
-          category_id: "cat-4",
-          is_available: true,
-          requires_oven: true,
-          image_url: null,
-          ingredients: [],
-        },
-        {
-          id: "item-8",
-          name_ar: "كنافة بالقشطة",
-          price: 65,
-          category_id: "cat-4",
-          is_available: true,
-          requires_oven: false,
-          image_url: null,
-          ingredients: [],
-        },
-      ];
+    if (items.length === 0 && localDeletedItems.size === 0) {
+      items = REAL_MENU_ITEMS.map((item) => enrichItem(item));
     }
     if (onlyAvailable) {
       items = items.filter((i) => i.is_available);

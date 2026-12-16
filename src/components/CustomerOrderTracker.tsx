@@ -23,6 +23,7 @@ import {
 } from "@/shared/utils/qualityControlMetrics";
 import { formatLineCustomizationSummary } from "@/shared/utils/productOptions";
 import { tableOrdersStore } from "@/shared/services/tableOrdersStore";
+import { translateToEnglish } from "@/shared/services/translationService";
 
 const LOCAL_FEEDBACK_STORAGE_KEY = "restocash_order_feedback_v1";
 
@@ -516,7 +517,19 @@ export function CustomerOrderTracker({
 
   const activeStep = STATUS_STEPS[currentStepIndex] || STATUS_STEPS[0];
   const Icon = isCancelled ? XCircle : activeStep.icon;
-  const paymentCurrency = order.payment_currency || order.pricing_currency || "EGP";
+  const rawPayCurrency = order.payment_currency || order.pricing_currency || "EGP";
+  const paymentCurrency = isAr
+    ? rawPayCurrency
+    : rawPayCurrency === "ج.م"
+      ? "EGP"
+      : rawPayCurrency === "ج.ج.س" || rawPayCurrency === "ج.س"
+        ? "SSP"
+        : translateToEnglish(rawPayCurrency) || rawPayCurrency;
+  const displayTableLabel = order.table_label
+    ? isAr
+      ? order.table_label
+      : translateToEnglish(order.table_label)
+    : "";
   const shortOrderNo =
     order.order_number || String(order.id || "").replace(/^ord_/, "").slice(0, 8);
 
@@ -552,10 +565,10 @@ export function CustomerOrderTracker({
               </div>
             </div>
           </div>
-          {order.table_label && (
+          {displayTableLabel && (
             <div className="flex items-center gap-1 text-xs font-bold text-slate-600 bg-slate-100 px-3 py-1.5 rounded-xl">
               <MapPin size={14} className="text-emerald-600" />
-              <span>{order.table_label}</span>
+              <span>{displayTableLabel}</span>
             </div>
           )}
         </div>
@@ -834,13 +847,26 @@ export function CustomerOrderTracker({
             <div className="space-y-1.5 max-h-36 overflow-y-auto">
               {order.items.map((line: any, i: number) => {
                 const nameAr = line?.item?.name_ar || line?.name_ar || "صنف";
-                const nameEn = line?.item?.name_en || line?.name_en || nameAr;
+                const rawNameEn = line?.item?.name_en || line?.name_en;
+                const nameEn =
+                  rawNameEn && !/[\u0600-\u06FF]/.test(String(rawNameEn))
+                    ? String(rawNameEn)
+                    : translateToEnglish(nameAr);
                 const qty = Number(line?.quantity ?? 1);
                 const customSummary = formatLineCustomizationSummary({
                   selectedOptions: line?.selectedOptions,
                   selectedAdditions: line?.selectedAdditions,
                   notes: line?.notes,
+                  lang,
                 });
+                const rawLineCurr = order.pricing_currency || "USD";
+                const lineCurr = isAr
+                  ? rawLineCurr
+                  : rawLineCurr === "ج.م"
+                    ? "EGP"
+                    : rawLineCurr === "ج.ج.س" || rawLineCurr === "ج.س"
+                      ? "SSP"
+                      : translateToEnglish(rawLineCurr) || rawLineCurr;
                 return (
                   <div
                     key={line?.lineKey || i}
@@ -856,7 +882,7 @@ export function CustomerOrderTracker({
                     </div>
                     <span className="font-bold text-slate-600 tabular-nums shrink-0">
                       {Number((line?.price ?? line?.item?.price ?? 0) * qty).toFixed(2)}{" "}
-                      {order.pricing_currency || "USD"}
+                      {lineCurr}
                     </span>
                   </div>
                 );

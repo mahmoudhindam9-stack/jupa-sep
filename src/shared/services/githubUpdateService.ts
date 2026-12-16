@@ -212,6 +212,7 @@ class GitHubUpdateService {
       let releaseSuccess = false;
       try {
         const releaseRes = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+          cache: "no-store",
           headers: {
             Accept: "application/vnd.github.v3+json",
           },
@@ -278,6 +279,7 @@ class GitHubUpdateService {
       if (!releaseSuccess) {
         try {
           const tagsRes = await fetch(`https://api.github.com/repos/${repo}/tags?per_page=5`, {
+            cache: "no-store",
             headers: { Accept: "application/vnd.github.v3+json" },
           });
           if (tagsRes.ok) {
@@ -311,6 +313,7 @@ class GitHubUpdateService {
       // even when package.json version stays identical
       try {
         const commitRes = await fetch(`https://api.github.com/repos/${repo}/commits?per_page=1`, {
+          cache: "no-store",
           headers: { Accept: "application/vnd.github.v3+json" },
         });
         if (commitRes.ok) {
@@ -387,7 +390,7 @@ class GitHubUpdateService {
       const res = await fetch(`/api/health?_t=${Date.now()}`, { cache: "no-store" });
       if (!res.ok) return { isDesktop: false };
       const data = await res.json();
-      if (data?.mode === "offline-desktop") {
+      if (data?.mode === "offline-desktop" || data?.mode === "windows-exe") {
         return {
           isDesktop: true,
           buildId: data.buildId ? String(data.buildId) : undefined,

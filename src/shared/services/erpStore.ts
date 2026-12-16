@@ -1959,6 +1959,7 @@ export class ERPStore {
           ? user.password
           : existingUser?.password,
       permissions: mergedPermissions,
+      updated_at: user.updated_at || new Date().toISOString(),
     };
 
     if (idx >= 0) {
@@ -2463,6 +2464,9 @@ export class ERPStore {
           }
         }
         targetUser.permissions = mergedTarget;
+        if (changed) {
+          targetUser.updated_at = new Date().toISOString();
+        }
         const uname = String(targetUser.username || "").trim().toLowerCase();
         const uemail = String(targetUser.email || "").trim().toLowerCase();
         if (uname) this.state.userPermissions[uname] = { ...targetUser.permissions };
@@ -3145,6 +3149,7 @@ export class ERPStore {
     currency: string = "EGP",
     note: string = "إيداع نقدي مباشر",
     createdBy?: string,
+    contraAccountCode?: string,
   ) {
     this.addTreasuryTransaction(
       treasuryId,
@@ -3154,6 +3159,9 @@ export class ERPStore {
       note,
       undefined,
       "cash",
+      undefined,
+      false,
+      contraAccountCode,
     );
     if (createdBy && this.state.treasuryTransactions[0]) {
       (this.state.treasuryTransactions[0] as any).created_by = createdBy;
@@ -3166,6 +3174,7 @@ export class ERPStore {
     currency: string = "EGP",
     note: string = "سحب نقدي مباشر",
     createdBy?: string,
+    contraAccountCode?: string,
   ) {
     this.addTreasuryTransaction(
       treasuryId,
@@ -3175,6 +3184,9 @@ export class ERPStore {
       note,
       undefined,
       "cash",
+      undefined,
+      false,
+      contraAccountCode,
     );
     if (createdBy && this.state.treasuryTransactions[0]) {
       (this.state.treasuryTransactions[0] as any).created_by = createdBy;
@@ -3381,6 +3393,7 @@ export class ERPStore {
     paymentMethod,
     containerId,
     skipJournal = false,
+    contraAccountCode?: string,
   ) {
     const tr = this.state.treasuries.find((t) => t.id === treasuryId);
     if (!tr) return;
@@ -3422,7 +3435,8 @@ export class ERPStore {
     }
     const txNowIso = /* @__PURE__ */ new Date().toISOString();
     (tr as any).updated_at = txNowIso;
-    const tx = {
+    const cleanContraCode = contraAccountCode ? String(contraAccountCode).trim() : "";
+    const tx: any = {
       id: "tx-" + Date.now() + "-" + Math.random().toString(36).substr(2, 4),
       branch_id: this.state.currentBranchId,
       treasury_id: treasuryId,
@@ -3432,6 +3446,7 @@ export class ERPStore {
       payment_method: paymentMethod || "cash",
       note,
       related_entity_id: relatedId,
+      ...(cleanContraCode ? { contra_account_code: cleanContraCode } : {}),
       created_at: txNowIso,
     };
     this.state.treasuryTransactions.unshift(tx);
@@ -3439,7 +3454,7 @@ export class ERPStore {
     this.logAction(
       this.state.currentUser,
       "حركة مالية على الخزينة",
-      `تم إجراء حركة ${type} بقيمة ${amount} ${tx.currency} على خزينة ${tr.name_ar}`,
+      `تم إجراء حركة ${type} بقيمة ${amount} ${tx.currency} على خزينة ${tr.name_ar}${cleanContraCode ? ` (حساب مقابل: ${cleanContraCode})` : ""}`,
       "TRANSACTION",
       `balance: ${beforeBal}`,
       `balance: ${tr.balance}`,
@@ -3457,11 +3472,14 @@ export class ERPStore {
         : tr.type === "bank"
           ? "102000"
           : "101000");
-    let creditAccount = "301000";
-    if (tx.type === "sales") creditAccount = "401000";
-    else if (tx.type === "expense" || tx.type === "withdrawal") creditAccount = "504000";
-    else if (tx.type === "purchase") creditAccount = "103000";
-    else if (tx.type === "transfer_in" || tx.type === "transfer_out") creditAccount = "110199";
+    const chosenContra = String((tx as any).contra_account_code || "").trim();
+    let creditAccount = chosenContra || "301000";
+    if (!chosenContra) {
+      if (tx.type === "sales") creditAccount = "401000";
+      else if (tx.type === "expense" || tx.type === "withdrawal") creditAccount = "504000";
+      else if (tx.type === "purchase") creditAccount = "103000";
+      else if (tx.type === "transfer_in" || tx.type === "transfer_out") creditAccount = "110199";
+    }
     const curr = tx.currency || (tr.currency === "MULTI" ? "USD" : tr.currency) || "USD";
     const rate = this.getExchangeRate(curr);
     const lines = [];

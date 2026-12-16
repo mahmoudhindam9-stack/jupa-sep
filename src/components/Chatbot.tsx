@@ -2320,12 +2320,12 @@ export function Chatbot() {
               className="h-8 px-2 rounded-full bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#006AFF] flex items-center gap-1 text-[10px] font-black transition cursor-pointer"
               title={
                 isChatEn
-                  ? "تبديل لغة الشات إلى العربية"
+                  ? "Switch chat language to Arabic"
                   : "Switch chat language to English"
               }
             >
               <Globe size={12} />
-              <span>{isChatEn ? "عربي" : "EN"}</span>
+              <span>{isChatEn ? "AR" : "EN"}</span>
             </button>
             <button
               type="button"
@@ -2931,12 +2931,12 @@ export function Chatbot() {
               className="h-8 px-2 rounded-full bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[#006AFF] flex items-center gap-1 text-[10px] font-black transition cursor-pointer"
               title={
                 isChatEn
-                  ? "تبديل لغة الشات إلى العربية"
+                  ? "Switch chat language to Arabic"
                   : "Switch chat language to English"
               }
             >
               <Globe size={12} />
-              <span>{isChatEn ? "عربي" : "EN"}</span>
+              <span>{isChatEn ? "AR" : "EN"}</span>
             </button>
             <button
               type="button"
@@ -2956,7 +2956,7 @@ export function Chatbot() {
                 void requestAndOpenCamera("video", facingMode);
               }}
               className="h-8 w-8 rounded-full hover:bg-[#0084FF]/10 text-[#006AFF] flex items-center justify-center transition cursor-pointer"
-              title="تسجيل فيديو مباشر من الكاميرا"
+              title={isChatEn ? "Record live video from camera" : "تسجيل فيديو مباشر من الكاميرا"}
             >
               <Video size={17} />
             </button>
@@ -2969,7 +2969,11 @@ export function Chatbot() {
                   ? "bg-[#0084FF] text-white"
                   : "hover:bg-[#0084FF]/10 text-[#006AFF]",
               )}
-              title="استعراض الملفات والوسائط المشتركة في هذه المحادثة"
+              title={
+                isChatEn
+                  ? "Browse shared files and media in this chat"
+                  : "استعراض الملفات والوسائط المشتركة في هذه المحادثة"
+              }
             >
               <FolderOpen size={16} />
               {sharedConversationAttachments.length > 0 && (

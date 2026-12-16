@@ -5,6 +5,13 @@ import {
   WarehouseInventory,
   WarehouseTransfer,
 } from "@/shared/types";
+import {
+  buildRealStocktakeInventoryItems,
+  isLegacyDefaultInventoryItem,
+  LEGACY_SEED_INVENTORY_IDS,
+  REAL_STOCKTAKE_ID_SET,
+  REAL_STOCKTAKE_LOCAL_MIGRATED_KEY,
+} from "../data/realStocktakeInventory";
 
 const WAREHOUSES_KEY = "ydb_warehouses_v2";
 const WAREHOUSE_INV_KEY = "ydb_warehouse_inventory_v2";
@@ -39,168 +46,7 @@ const DEFAULT_WAREHOUSES: Warehouse[] = [
   },
 ];
 
-const DEFAULT_INVENTORY_SEED: InventoryItem[] = [
-  {
-    id: "inv-seed-1",
-    name_ar: "دقيق نقي للمخبوزات والبيتزا",
-    unit: "كيلو",
-    quantity: 150,
-    min_level: 20,
-    cost: 25,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-2",
-    name_ar: "جبنة موتزاريلا طبيعي",
-    unit: "كيلو",
-    quantity: 80,
-    min_level: 15,
-    cost: 180,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-3",
-    name_ar: "صلصة طماطم ايطالي ممتازة",
-    unit: "كيلو",
-    quantity: 60,
-    min_level: 10,
-    cost: 45,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-4",
-    name_ar: "لحم مفروم بلدي طازج",
-    unit: "كيلو",
-    quantity: 100,
-    min_level: 15,
-    cost: 320,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-5",
-    name_ar: "صدور دجاج مخلية",
-    unit: "كيلو",
-    quantity: 120,
-    min_level: 20,
-    cost: 190,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-6",
-    name_ar: "شرائح بيبروني بقرى",
-    unit: "كيلو",
-    quantity: 40,
-    min_level: 8,
-    cost: 280,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-7",
-    name_ar: "خضروات مشكلة طازجة",
-    unit: "كيلو",
-    quantity: 90,
-    min_level: 15,
-    cost: 30,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-8",
-    name_ar: "زيت زيتون بكر ممتاز",
-    unit: "لتر",
-    quantity: 50,
-    min_level: 10,
-    cost: 160,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-9",
-    name_ar: "خيار مخلل مقطع",
-    unit: "كيلو",
-    quantity: 35,
-    min_level: 5,
-    cost: 25,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-10",
-    name_ar: "بطاطس نصف مقلية فريتس",
-    unit: "كيلو",
-    quantity: 200,
-    min_level: 30,
-    cost: 50,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-11",
-    name_ar: "كوكاكولا كانز 330 مل",
-    unit: "علبة",
-    quantity: 300,
-    min_level: 50,
-    cost: 12,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-12",
-    name_ar: "عصير برتقال طازج",
-    unit: "لتر",
-    quantity: 80,
-    min_level: 15,
-    cost: 25,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-13",
-    name_ar: "شاي بنعناع طازج",
-    unit: "باكيت",
-    quantity: 500,
-    min_level: 50,
-    cost: 2,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-14",
-    name_ar: "قهوة تركي بن مطحون",
-    unit: "كيلو",
-    quantity: 15,
-    min_level: 3,
-    cost: 400,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-15",
-    name_ar: "سميد وبسبوسة",
-    unit: "كيلو",
-    quantity: 45,
-    min_level: 10,
-    cost: 35,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-  {
-    id: "inv-seed-16",
-    name_ar: "قشطة بلدي طازجة",
-    unit: "كيلو",
-    quantity: 30,
-    min_level: 5,
-    cost: 110,
-    created_at: new Date().toISOString(),
-    updated_at: new Date().toISOString(),
-  },
-];
+export const REAL_STOCKTAKE_INVENTORY_ITEMS: InventoryItem[] = buildRealStocktakeInventoryItems();
 
 export class LocalWarehouseStore {
   private suppressSyncEvent = false;
@@ -247,8 +93,118 @@ export class LocalWarehouseStore {
     }
   }
 
+  isRealStocktakeMigrated(): boolean {
+    if (typeof window === "undefined" || !window.localStorage) return false;
+    return window.localStorage.getItem(REAL_STOCKTAKE_LOCAL_MIGRATED_KEY) === "1";
+  }
+
+  migrateLegacySeedInventoryIfNeeded(): boolean {
+    if (typeof window === "undefined" || !window.localStorage) return false;
+
+    const alreadyMigrated = this.isRealStocktakeMigrated();
+    const rawItems = this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []);
+
+    if (alreadyMigrated) {
+      // Defensive cleanup only: ensure old hardcoded inv-seed-* rows can never linger
+      const hasLegacySeeds = rawItems.some((item) => String(item?.id || "").startsWith("inv-seed-"));
+      if (!hasLegacySeeds) return false;
+
+      this.suppressSyncEvent = true;
+      try {
+        const cleaned = rawItems.filter((item) => !String(item?.id || "").startsWith("inv-seed-"));
+        this.setItem(INVENTORY_ITEMS_KEY, cleaned);
+        const whInv = this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []).filter(
+          (row) => !String(row?.inventory_id || "").startsWith("inv-seed-"),
+        );
+        this.setItem(WAREHOUSE_INV_KEY, whInv);
+      } finally {
+        this.suppressSyncEvent = false;
+      }
+      return true;
+    }
+
+    const removedIds = new Set<string>(LEGACY_SEED_INVENTORY_IDS);
+    const preservedItems: InventoryItem[] = [];
+    for (const item of rawItems) {
+      if (!item?.id) continue;
+      if (isLegacyDefaultInventoryItem(item)) {
+        removedIds.add(String(item.id));
+      } else {
+        preservedItems.push(item);
+      }
+    }
+
+    const realItems = buildRealStocktakeInventoryItems();
+    const byId = new Map<string, InventoryItem>();
+    for (const item of preservedItems) {
+      byId.set(String(item.id), item);
+    }
+    for (const realItem of realItems) {
+      if (!byId.has(realItem.id)) {
+        byId.set(realItem.id, realItem);
+      }
+    }
+
+    const nextItems = Array.from(byId.values());
+    const deletedMap = this.getDeletedMap(DELETED_INVENTORY_ITEMS_KEY);
+    const nowTs = Date.now();
+    for (const oldId of removedIds) {
+      deletedMap[oldId] = Math.max(Number(deletedMap[oldId] || 0), nowTs);
+    }
+    for (const realId of REAL_STOCKTAKE_ID_SET) {
+      if (realId in deletedMap) {
+        delete deletedMap[realId];
+      }
+    }
+
+    const existingWhInv = this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []).filter(
+      (row) => row?.inventory_id && !removedIds.has(String(row.inventory_id)),
+    );
+    const warehouses = this.getWarehouses();
+    const nowIso = new Date().toISOString();
+    for (const wh of warehouses) {
+      for (const realItem of realItems) {
+        if (
+          !existingWhInv.some(
+            (row) => row.warehouse_id === wh.id && row.inventory_id === realItem.id,
+          )
+        ) {
+          existingWhInv.push({
+            id: "whinv-" + Date.now() + "-" + Math.random().toString(36).substring(2, 7),
+            warehouse_id: wh.id,
+            inventory_id: realItem.id,
+            quantity: 0,
+            min_level: 0,
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+        }
+      }
+    }
+
+    const existingTx = this.getItem<InventoryTransaction[]>(TRANSACTIONS_KEY, []).filter(
+      (tx) => tx?.inventory_id && !removedIds.has(String(tx.inventory_id)),
+    );
+
+    this.suppressSyncEvent = true;
+    try {
+      this.setItem(DELETED_INVENTORY_ITEMS_KEY, deletedMap);
+      this.setItem(INVENTORY_ITEMS_KEY, nextItems);
+      this.setItem(INVENTORY_INITIALIZED_KEY, true);
+      this.setItem(WAREHOUSE_INV_KEY, existingWhInv);
+      this.setItem(TRANSACTIONS_KEY, existingTx);
+      window.localStorage.setItem(REAL_STOCKTAKE_LOCAL_MIGRATED_KEY, "1");
+    } finally {
+      this.suppressSyncEvent = false;
+    }
+
+    return true;
+  }
+
   getSyncSnapshot() {
+    this.migrateLegacySeedInventoryIfNeeded();
     return {
+      realStocktake20260824: this.isRealStocktakeMigrated(),
       warehouses: this.getItem<Warehouse[]>(WAREHOUSES_KEY, []),
       warehouseInventory: this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []),
       warehouseInventoryItems: this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []),
@@ -260,6 +216,7 @@ export class LocalWarehouseStore {
   }
 
   applyRemoteSnapshot(snapshot: {
+    realStocktake20260824?: boolean;
     warehouses?: Warehouse[];
     warehouseInventory?: WarehouseInventory[];
     warehouseInventoryItems?: InventoryItem[];
@@ -270,6 +227,7 @@ export class LocalWarehouseStore {
     preferLocalOnTie?: boolean;
   }): boolean {
     if (typeof window === "undefined" || !window.localStorage || !snapshot) return false;
+    this.migrateLegacySeedInventoryIfNeeded();
     let changed = false;
 
     const mergeDeletionMaps = (
@@ -353,11 +311,15 @@ export class LocalWarehouseStore {
         Object.keys(mergedDeletedWarehouses).length > 0 ||
         Object.keys(mergedDeletedItems).length > 0
       ) {
+        const sanitizedRemoteWhInv = (
+          Array.isArray(snapshot.warehouseInventory) ? snapshot.warehouseInventory : []
+        ).filter((row) => row?.inventory_id && !String(row.inventory_id).startsWith("inv-seed-"));
         const merged = mergeListById(
           this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []),
-          Array.isArray(snapshot.warehouseInventory) ? snapshot.warehouseInventory : [],
+          sanitizedRemoteWhInv,
         ).filter(
           (row) =>
+            !String(row.inventory_id || "").startsWith("inv-seed-") &&
             !mergedDeletedWarehouses[String(row.warehouse_id)] &&
             !mergedDeletedItems[String(row.inventory_id)],
         );
@@ -368,11 +330,14 @@ export class LocalWarehouseStore {
         Array.isArray(snapshot.warehouseInventoryItems) ||
         Object.keys(mergedDeletedItems).length > 0
       ) {
+        const sanitizedRemoteItems = (
+          Array.isArray(snapshot.warehouseInventoryItems) ? snapshot.warehouseInventoryItems : []
+        ).filter((item) => item && !isLegacyDefaultInventoryItem(item));
         const merged = mergeListById(
           this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []),
-          Array.isArray(snapshot.warehouseInventoryItems) ? snapshot.warehouseInventoryItems : [],
+          sanitizedRemoteItems,
           mergedDeletedItems,
-        );
+        ).filter((item) => item && !String(item.id || "").startsWith("inv-seed-"));
         this.setItem(INVENTORY_ITEMS_KEY, merged);
         changed = true;
       }
@@ -490,47 +455,25 @@ export class LocalWarehouseStore {
 
   // --- Inventory Items ---
   getInventory(): InventoryItem[] {
-    const isInitialized = this.getItem<boolean>(INVENTORY_INITIALIZED_KEY, false);
-    let list = this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []);
-    if (!isInitialized && list.length === 0) {
-      list = DEFAULT_INVENTORY_SEED;
-      this.setItem(INVENTORY_ITEMS_KEY, list);
-      this.setItem(INVENTORY_INITIALIZED_KEY, true);
-
-      // Auto link seed items with default warehouse
-      const defaultWh = this.getWarehouses().find((w) => w.is_default) || this.getWarehouses()[0];
-      if (defaultWh) {
-        const whInv = this.getWarehouseInventory();
-        DEFAULT_INVENTORY_SEED.forEach((item) => {
-          if (
-            !whInv.some((row) => row.warehouse_id === defaultWh.id && row.inventory_id === item.id)
-          ) {
-            whInv.push({
-              id: "whinv-" + Date.now() + "-" + Math.random().toString(36).substring(2, 6),
-              warehouse_id: defaultWh.id,
-              inventory_id: item.id,
-              quantity: item.quantity,
-              min_level: item.min_level,
-              created_at: new Date().toISOString(),
-              updated_at: new Date().toISOString(),
-            });
-          }
-        });
-        this.saveWarehouseInventory(whInv);
-      }
-    }
-    return list;
+    this.migrateLegacySeedInventoryIfNeeded();
+    return this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []);
   }
 
   saveInventory(list: InventoryItem[]): void {
     this.setItem(INVENTORY_ITEMS_KEY, list);
     this.setItem(INVENTORY_INITIALIZED_KEY, true);
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(REAL_STOCKTAKE_LOCAL_MIGRATED_KEY, "1");
+    }
   }
 
   clearAllInventoryItems(): void {
     this.setItem(INVENTORY_ITEMS_KEY, []);
     this.setItem(INVENTORY_INITIALIZED_KEY, true);
     this.setItem(WAREHOUSE_INV_KEY, []);
+    if (typeof window !== "undefined" && window.localStorage) {
+      window.localStorage.setItem(REAL_STOCKTAKE_LOCAL_MIGRATED_KEY, "1");
+    }
   }
 
   upsertInventoryItem(

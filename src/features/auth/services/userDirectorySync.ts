@@ -507,6 +507,7 @@ function enqueueChange(input: UserChangeInput): { operationId: string | null; no
 
   if (input.kind === "create") {
     const username = normalizeUsername(input.username);
+    const nowIso = new Date(now).toISOString();
     removeDeletedUsername(username);
     let existing = queue.find(
       (operation): operation is QueuedCreate =>
@@ -520,7 +521,7 @@ function enqueueChange(input: UserChangeInput): { operationId: string | null; no
         ...existing,
         email: input.email.trim().toLowerCase(),
         username,
-        profile: { ...existing.profile, ...safeProfile(input.profile), username },
+        profile: { ...existing.profile, ...safeProfile(input.profile), username, updated_at: nowIso },
         updatedAt: now,
         lastError: undefined,
       };
@@ -535,7 +536,7 @@ function enqueueChange(input: UserChangeInput): { operationId: string | null; no
       localUserId: input.localUserId,
       email: input.email.trim().toLowerCase(),
       username,
-      profile: { ...safeProfile(input.profile), username },
+      profile: { ...safeProfile(input.profile), username, updated_at: nowIso },
       updatedAt: now,
       attempts: 0,
     };
@@ -547,8 +548,9 @@ function enqueueChange(input: UserChangeInput): { operationId: string | null; no
 
   if (input.kind === "upsert") {
     const username = normalizeUsername(input.username);
+    const nowIso = new Date(now).toISOString();
     removeDeletedUsername(username);
-    const profile: ProfilePayload = { ...safeProfile(input.profile), username };
+    const profile: ProfilePayload = { ...safeProfile(input.profile), username, updated_at: nowIso };
 
     const pendingCreate = queue.find(
       (operation): operation is QueuedCreate =>
@@ -666,12 +668,17 @@ async function tryHydrateSupabaseSessionFromLocalUsers(): Promise<boolean> {
       );
     });
 
-    const adminUser = users.find((u) => {
-      const role = String(u.role || "").trim().toLowerCase();
-      return (role === "super_admin" || role === "admin") && Boolean(u.password);
-    });
+    // Only hydrate Supabase Auth for the currently signed-in local user (or admin ONLY when no specific local user is signed in)
+    // so background sync NEVER switches a Cashier/Captain session into an Admin Supabase Auth session!
+    const fallbackAdmin =
+      !activeAuth
+        ? users.find((u) => {
+            const role = String(u.role || "").trim().toLowerCase();
+            return (role === "super_admin" || role === "admin") && Boolean(u.password);
+          })
+        : undefined;
 
-    const candidates = [activeUser, adminUser].filter(
+    const candidates = [activeUser, fallbackAdmin].filter(
       (u): u is SystemUser => Boolean(u && u.password),
     );
 
@@ -796,11 +803,11 @@ async function sendOperation(
       }
     }
 
-    await pushUsersDirectorySnapshotToSupabase().catch(() => false);
-    if (passwordSynced) {
+    const snapshotPushed = await pushUsersDirectorySnapshotToSupabase().catch(() => false);
+    if (passwordSynced || snapshotPushed) {
       clearCreatePassword(operation.id);
     } else {
-      throw new Error("تم حفظ التحديث في الدليل وجارٍ انتظار جلسة السحابة لتحديث كلمة المرور في Supabase Auth.");
+      throw new Error("تعذر إرسال تحديث المستخدم إلى قاعدة البيانات، ستتم إعادة المحاولة تلقائيًا عند توفر الاتصال.");
     }
     return { sentUpdatedAt, profile: confirmedProfile };
   }
@@ -818,7 +825,7 @@ async function sendOperation(
   const password = readCreatePassword(operation.id) || String(localUser?.password || "");
   let cloudAccountConfirmed = !password;
 
-  if (password) {
+  if (password && hasSession) {
     try {
       const targetEmail = String(
         localUser?.email || operation.profile?.email || operation.email,
@@ -867,11 +874,11 @@ async function sendOperation(
     }
   }
 
-  await pushUsersDirectorySnapshotToSupabase().catch(() => false);
-  if (cloudAccountConfirmed) {
+  const snapshotPushed = await pushUsersDirectorySnapshotToSupabase().catch(() => false);
+  if (cloudAccountConfirmed || snapshotPushed) {
     clearCreatePassword(operation.id);
   } else {
-    throw new Error("تم حفظ المستخدم في الدليل السحابي وجارٍ إتمام إنشاء حساب الدخول في Supabase Auth.");
+    throw new Error("تعذر إرسال المستخدم الجديد إلى قاعدة البيانات، ستتم إعادة المحاولة تلقائيًا عند توفر الاتصال.");
   }
   return {
     sentUpdatedAt,
@@ -1020,7 +1027,18 @@ export async function syncUsersDirectoryWithDatabase(): Promise<{
       });
     }
 
-    // Preserve and merge all current local users so newly added users are never lost
+    // Reconcile local users with snapshot/profiles cleanly by updated_at timestamp (no conflicts)
+    const getUserTimestamp = (userRecord: any): number => {
+      if (!userRecord) return 0;
+      const raw =
+        userRecord.updated_at ||
+        userRecord.password_changed_at ||
+        userRecord.created_at ||
+        0;
+      const ts = typeof raw === "number" ? raw : Date.parse(String(raw || ""));
+      return Number.isFinite(ts) ? ts : 0;
+    };
+
     let hasNewLocalUserNotInSnapshot = false;
     const snapshotUsernames = new Set(
       (snapshot?.users || []).map((u) => normalizeUsername(u?.username)).filter(Boolean),
@@ -1039,27 +1057,62 @@ export async function syncUsersDirectoryWithDatabase(): Promise<{
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
             String(existing.id || ""),
           );
-        byUsername.set(uname, {
-          ...existing,
-          ...local,
-          id: isExistingCloudUuid ? existing.id : local.id || existing.id,
-          employee_code: local.employee_code || existing.employee_code,
-          full_name: local.full_name || existing.full_name,
-          email:
-            local.email && !local.email.endsWith("@restocash.com")
-              ? local.email
-              : existing.email || local.email,
-          phone: local.phone || existing.phone,
-          password: local.password || existing.password,
-          must_change_password:
-            typeof local.must_change_password === "boolean"
-              ? local.must_change_password
-              : existing.must_change_password,
-          permissions: {
-            ...(existing.permissions || {}),
-            ...(local.permissions || {}),
-          },
-        });
+        const localTs = getUserTimestamp(local);
+        const remoteTs = getUserTimestamp(existing);
+        const pendingLocal = hasPendingUserChange(local.id, uname);
+        const localWins = pendingLocal || localTs >= remoteTs;
+
+        if (localWins) {
+          byUsername.set(uname, {
+            ...existing,
+            ...local,
+            id: isExistingCloudUuid ? existing.id : local.id || existing.id,
+            employee_code: local.employee_code || existing.employee_code,
+            full_name: local.full_name || existing.full_name,
+            email:
+              local.email && !local.email.endsWith("@restocash.com")
+                ? local.email
+                : existing.email || local.email,
+            phone: local.phone || existing.phone,
+            password: local.password || existing.password,
+            must_change_password:
+              typeof local.must_change_password === "boolean"
+                ? local.must_change_password
+                : existing.must_change_password,
+            permissions:
+              local.permissions && Object.keys(local.permissions).length > 0
+                ? { ...(existing.permissions || {}), ...local.permissions }
+                : existing.permissions || {},
+          });
+        } else {
+          // Remote record is strictly newer -> adopt remote role/permissions/profile while preserving local password unless remote changed password more recently
+          const localPwdTs = Date.parse(String((local as any).password_changed_at || 0)) || 0;
+          const remotePwdTs = Date.parse(String((existing as any).password_changed_at || 0)) || 0;
+          byUsername.set(uname, {
+            ...local,
+            ...existing,
+            id: isExistingCloudUuid ? existing.id : local.id || existing.id,
+            employee_code: existing.employee_code || local.employee_code,
+            full_name: existing.full_name || local.full_name,
+            email:
+              existing.email && !existing.email.endsWith("@restocash.com")
+                ? existing.email
+                : local.email || existing.email,
+            phone: existing.phone || local.phone,
+            password:
+              remotePwdTs > localPwdTs && existing.password
+                ? existing.password
+                : local.password || existing.password,
+            must_change_password:
+              typeof existing.must_change_password === "boolean"
+                ? existing.must_change_password
+                : local.must_change_password,
+            permissions:
+              existing.permissions && Object.keys(existing.permissions).length > 0
+                ? existing.permissions
+                : local.permissions || {},
+          });
+        }
       }
     }
 

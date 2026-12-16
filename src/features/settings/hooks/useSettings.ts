@@ -36,7 +36,13 @@ export function formatTreasuryCurrency(amount: number, currencyCode?: string) {
     return `${val} SAR`;
   if (code === "SSP" || code === "CASH_SSP" || code === "CARD_SSP" || code === "WALLET_SSP")
     return `${val} SSP`;
-  if (code === "MULTI") return `${val} (عملات متعددة)`;
+  if (code === "MULTI") {
+    const isAr =
+      typeof window !== "undefined" &&
+      typeof localStorage !== "undefined" &&
+      localStorage.getItem("app_lang") !== "en";
+    return `${val} (${isAr ? "عملات متعددة" : "Multi-Currency"})`;
+  }
   return `${val} ${code}`;
 }
 

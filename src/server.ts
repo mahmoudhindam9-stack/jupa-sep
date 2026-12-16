@@ -3,6 +3,11 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { handleAiApiRequest } from "./server/aiHandler";
+import {
+  CURRENT_VERSION,
+  pickNextReleaseVersion,
+  VersionBumpPart,
+} from "./shared/config/version";
 
 // Sanitize malformed environment variables (e.g. if an API key was mistakenly assigned to SUPABASE_URL)
 if (
@@ -388,6 +393,11 @@ async function authorizeGitHubAdminRequest(
 
           const { execFileSync } = await import("node:child_process");
           const fs = await import("node:fs");
+          const path = await import("node:path");
+
+          const autoRelease = body?.autoRelease !== false;
+          const bumpPart: VersionBumpPart =
+            body?.bumpPart === "major" || body?.bumpPart === "minor" ? body.bumpPart : "patch";
 
           // Ensure git repo is initialized if missing
           if (!fs.existsSync(".git")) {
@@ -406,27 +416,182 @@ async function authorizeGitHubAdminRequest(
             // Ignore config error
           }
 
-          // Add any pending changes and commit
-          try {
-            execFileSync("git", ["add", "-A"], { stdio: "pipe" });
-            execFileSync("git", ["commit", "-m", commitMsg], { stdio: "pipe" });
-          } catch (cErr) {
-            // Nothing new to commit is fine
-          }
-
-          // Push to GitHub using token authentication (standard GitHub x-access-token format)
+          // Push URL with token authentication (standard GitHub x-access-token format)
           const sanitizedToken = encodeURIComponent(token);
           const pushUrl = `https://x-access-token:${sanitizedToken}@github.com/${targetRepo}.git`;
+
+          let releasedVersion: string | null = null;
+          let releasedTag: string | null = null;
+          let releaseUrl: string | null = null;
+
+          if (autoRelease) {
+            const existingTags: string[] = [];
+            try {
+              const localTags = execFileSync("git", ["tag", "-l", "v*"], {
+                encoding: "utf8",
+                stdio: "pipe",
+              });
+              existingTags.push(
+                ...localTags
+                  .split(/\r?\n/)
+                  .map((s) => s.trim())
+                  .filter(Boolean),
+              );
+            } catch {
+              // ignore local tag read failure
+            }
+
+            try {
+              const remoteTagsOut = execFileSync(
+                "git",
+                ["ls-remote", "--tags", pushUrl, "refs/tags/v*"],
+                { encoding: "utf8", stdio: "pipe" },
+              );
+              for (const line of remoteTagsOut.split(/\r?\n/)) {
+                const match = line.match(/refs\/tags\/([^^{}\s]+)/);
+                if (match && match[1]) existingTags.push(match[1].trim());
+              }
+            } catch {
+              // ignore remote tag list failure (e.g. brand new empty repo)
+            }
+
+            let pkgVersion = CURRENT_VERSION;
+            const rootPkgPath = path.join(process.cwd(), "package.json");
+            if (fs.existsSync(rootPkgPath)) {
+              try {
+                const pkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8"));
+                if (pkg?.version) pkgVersion = String(pkg.version);
+              } catch {
+                // fallback to CURRENT_VERSION
+              }
+            }
+
+            const { nextVersion, tagName } = pickNextReleaseVersion({
+              currentVersion: pkgVersion,
+              existingTags,
+              part: bumpPart,
+            });
+            releasedVersion = nextVersion;
+            releasedTag = tagName;
+
+            const buildDate = new Date().toISOString().slice(0, 10);
+            if (fs.existsSync(rootPkgPath)) {
+              const pkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8"));
+              pkg.version = nextVersion;
+              fs.writeFileSync(rootPkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
+            }
+            const desktopPkgPath = path.join(
+              process.cwd(),
+              "installer",
+              "desktop-shell",
+              "package.json",
+            );
+            if (fs.existsSync(desktopPkgPath)) {
+              const desktopPkg = JSON.parse(fs.readFileSync(desktopPkgPath, "utf8"));
+              desktopPkg.version = nextVersion;
+              fs.writeFileSync(desktopPkgPath, `${JSON.stringify(desktopPkg, null, 2)}\n`, "utf8");
+            }
+            const versionTsPath = path.join(process.cwd(), "src", "shared", "config", "version.ts");
+            if (fs.existsSync(versionTsPath)) {
+              let vContent = fs.readFileSync(versionTsPath, "utf8");
+              vContent = vContent
+                .replace(
+                  /export const CURRENT_VERSION = "[^"]+";/,
+                  `export const CURRENT_VERSION = "${nextVersion}";`,
+                )
+                .replace(
+                  /export const APP_RELEASE_NAME = "[^"]+";/,
+                  `export const APP_RELEASE_NAME = "Restocash ERP v${nextVersion}";`,
+                )
+                .replace(
+                  /export const BUILD_DATE = "[^"]+";/,
+                  `export const BUILD_DATE = "${buildDate}";`,
+                );
+              fs.writeFileSync(versionTsPath, vContent, "utf8");
+            }
+            const buildCompletePath = path.join(process.cwd(), "scripts", "build-complete.js");
+            if (fs.existsSync(buildCompletePath)) {
+              let bcContent = fs.readFileSync(buildCompletePath, "utf8");
+              bcContent = bcContent.replace(
+                /let pkgVersion = "[^"]+";/,
+                `let pkgVersion = "${nextVersion}";`,
+              );
+              fs.writeFileSync(buildCompletePath, bcContent, "utf8");
+            }
+          }
+
+          // Add any pending changes and commit
+          const effectiveCommitMsg = releasedTag ? `${commitMsg} (${releasedTag})` : commitMsg;
+          try {
+            execFileSync("git", ["add", "-A"], { stdio: "pipe" });
+            execFileSync("git", ["commit", "-m", effectiveCommitMsg], { stdio: "pipe" });
+          } catch {
+            // Nothing new to commit is fine
+          }
 
           const pushOutput = execFileSync("git", ["push", pushUrl, "main"], {
             encoding: "utf8",
             stdio: "pipe",
           });
 
+          if (autoRelease && releasedTag && releasedVersion) {
+            try {
+              execFileSync(
+                "git",
+                ["tag", "-a", releasedTag, "-m", `Restocash ERP ${releasedTag}`],
+                { stdio: "pipe" },
+              );
+            } catch {
+              // Tag may already exist locally
+            }
+
+            try {
+              execFileSync("git", ["push", pushUrl, `refs/tags/${releasedTag}`], {
+                encoding: "utf8",
+                stdio: "pipe",
+              });
+            } catch {
+              // Non-fatal if remote tag already exists
+            }
+
+            try {
+              const ghRes = await fetch(`https://api.github.com/repos/${targetRepo}/releases`, {
+                method: "POST",
+                headers: {
+                  Accept: "application/vnd.github+json",
+                  Authorization: `Bearer ${token}`,
+                  "X-GitHub-Api-Version": "2022-11-28",
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  tag_name: releasedTag,
+                  target_commitish: "main",
+                  name: `Restocash ERP ${releasedTag}`,
+                  body: `${effectiveCommitMsg}\n\nتم إنشاء هذا الإصدار تلقائياً عند الدفع إلى GitHub حتى تشعر به النسخة المحلية فوراً.`,
+                  draft: false,
+                  prerelease: false,
+                  generate_release_notes: true,
+                  make_latest: "true",
+                }),
+              });
+              if (ghRes.ok) {
+                const ghData = await ghRes.json();
+                releaseUrl = ghData?.html_url || null;
+              }
+            } catch {
+              // GitHub Actions workflow will also ensure release exists
+            }
+          }
+
           return new Response(
             JSON.stringify({
               success: true,
-              message: `تم رفع التحديثات إلى GitHub (${targetRepo}) بنجاح! 🚀`,
+              version: releasedVersion || CURRENT_VERSION,
+              tagName: releasedTag,
+              releaseUrl,
+              message: releasedTag
+                ? `تم رفع التحديثات وإنشاء الإصدار الجديد ${releasedTag} على GitHub (${targetRepo}) بنجاح! 🚀`
+                : `تم رفع التحديثات إلى GitHub (${targetRepo}) بنجاح! 🚀`,
               output: redactGitSecrets(pushOutput || "Updates pushed successfully", token),
             }),
             {

@@ -12,6 +12,7 @@ export function normalizeUnit(unit: string | undefined): string {
   if (["pack", "كيس", "عبوة"].includes(u)) return "pack";
   if (["bottle", "زجاجة"].includes(u)) return "bottle";
   if (["can", "كان"].includes(u)) return "can";
+  if (["potion", "potoin", "poton", "portion", "بورشن"].includes(u)) return "potion";
   return u;
 }
 

@@ -3850,9 +3850,12 @@ function InventoryPage() {
                   >
                     <option value="كيلو">كيلو جرام (kg)</option>
                     <option value="جرام">جرام (g)</option>
-                    <option value="لتر">لتر (l)</option>
+                    <option value="لتر">لتر (L)</option>
                     <option value="مل">مليلتر (ml)</option>
                     <option value="قطعة">قطعة (pcs)</option>
+                    <option value="bottle">زجاجة (bottle)</option>
+                    <option value="potion">حصة / وجبة (potion)</option>
+                    <option value="box">صندوق (box)</option>
                   </select>
                 </div>
               </div>

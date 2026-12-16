@@ -1,3 +1,5 @@
+import { translateToEnglish } from "@/shared/services/translationService";
+
 function escapeHtml(raw: unknown): string {
   return String(raw ?? "")
     .replace(/&/g, "&amp;")
@@ -115,11 +117,14 @@ export function buildAllTablesQrPrintHtml(
           const tableNum = Number(card.tableNumber || 0);
           const safeBrand = escapeHtml(brandTitle);
           const safeCta = escapeHtml(ctaText);
-          const safeName = escapeHtml(
+          const rawTableName =
             card.tableName && card.tableName.trim()
               ? card.tableName.trim()
-              : `طاولة ${tableNum}`,
-          );
+              : `Table ${tableNum}`;
+          const englishTableName = /[\u0600-\u06FF]/.test(rawTableName)
+            ? translateToEnglish(rawTableName)
+            : rawTableName;
+          const safeName = escapeHtml(englishTableName || `Table ${tableNum}`);
           const safeTableLabel = escapeHtml(`TABLE ${tableNum}`);
 
           return `

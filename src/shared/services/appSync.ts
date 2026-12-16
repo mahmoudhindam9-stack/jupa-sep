@@ -18,6 +18,9 @@ import { notifyPermissionsUpdated } from "./userAuthorization";
 import { mergePermissionTiers } from "./permissionTiers";
 import { tableOrdersStore } from "./tableOrdersStore";
 import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
+import { REAL_STOCKTAKE_CLOUD_MARKER_ID } from "@/features/inventory/data/realStocktakeInventory";
+import { ensureRealStocktakeSyncedToSupabase } from "@/features/inventory/services/inventoryService";
+import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCatalog";
 
 const SYNC_EVENT = "restocash-data-sync";
 const SYNC_STORAGE_KEY = "restocash_sync_pulse";
@@ -33,6 +36,8 @@ let isApplyingRemoteState = false;
 let isSyncingNow = false;
 let cloudGoLiveResetChecked = false;
 let cloudPreDec4CleanupChecked = false;
+let cloudRealStocktakeSyncChecked = false;
+let cloudRealMenuSyncChecked = false;
 let lastSyncAtIso: string | null = null;
 let isRealtimeSubscribed = false;
 let hasCloudSession = false;
@@ -487,18 +492,21 @@ export function applyIncomingErpPayload(
             ? u.password.trim()
             : typeof existing?.password === "string" && existing.password.trim().length > 0
               ? existing.password.trim()
-              : "Admin@12345";
+              : undefined;
         if (!existing) {
-          byUsername.set(uname, { ...u, password: resolvedPassword });
+          byUsername.set(uname, resolvedPassword ? { ...u, password: resolvedPassword } : { ...u });
         } else {
           const localTs = extractRecordTimestamp(existing);
           const remoteTs = extractRecordTimestamp(u);
           const remoteWins = remoteTs > localTs || (remoteTs === localTs && !preferLocalOnTie);
+          const nextPwd =
+            existing.password && (!remoteWins || !(typeof u?.password === "string" && u.password.trim().length > 0))
+              ? existing.password
+              : resolvedPassword;
+          const baseRecord = remoteWins ? { ...existing, ...u } : { ...u, ...existing };
           byUsername.set(
             uname,
-            remoteWins
-              ? { ...existing, ...u, password: resolvedPassword }
-              : { ...u, ...existing, password: existing.password || resolvedPassword },
+            nextPwd ? { ...baseRecord, password: nextPwd } : baseRecord,
           );
         }
       }
@@ -518,6 +526,12 @@ export function applyIncomingErpPayload(
           ...(current.userPermissions || {}),
           ...(incoming.userPermissions || {}),
         };
+    for (const user of mergedUsers) {
+      const uname = String(user?.username || "").trim().toLowerCase();
+      if (uname && user?.permissions && Object.keys(user.permissions).length > 0) {
+        mergedUserPermissions[uname] = { ...user.permissions };
+      }
+    }
     for (const uname of deletedUsernames) {
       delete mergedUserPermissions[uname];
     }
@@ -1159,6 +1173,7 @@ export function applyIncomingErpPayload(
         const merged: Record<string, any> = { ...localMap };
         for (const [itemId, remoteExt] of Object.entries(remoteMap)) {
           if (!remoteExt || typeof remoteExt !== "object") continue;
+          if (String(itemId).startsWith("inv-seed-")) continue;
           const localExt = localMap[itemId];
           if (!localExt) {
             merged[itemId] = remoteExt;
@@ -1177,6 +1192,11 @@ export function applyIncomingErpPayload(
             name_en: winner.name_en || loser.name_en || "",
             image_url: winner.image_url !== undefined ? winner.image_url : loser.image_url,
           };
+        }
+        for (const key of Object.keys(merged)) {
+          if (key.startsWith("inv-seed-")) {
+            delete merged[key];
+          }
         }
         return merged;
       })(),
@@ -1729,6 +1749,14 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     if (hasCloudSession && !cloudPreDec4CleanupChecked) {
       await executeCloudPreDec4Cleanup({ cutoffDate: "2026-12-04", force: false });
     }
+    if (hasCloudSession && !cloudRealStocktakeSyncChecked) {
+      await ensureRealStocktakeSyncedToSupabase().catch(() => false);
+      cloudRealStocktakeSyncChecked = true;
+    }
+    if (hasCloudSession && !cloudRealMenuSyncChecked) {
+      await ensureRealMenuSyncedToSupabase().catch(() => false);
+      cloudRealMenuSyncChecked = true;
+    }
 
     // 1. Flush any pending user mutations
     const pendingSummary = await syncPendingUserChanges().catch(() => ({
@@ -2035,6 +2063,7 @@ export function createAppSync(queryClient: QueryClient) {
         !nextRow ||
         nextRow.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
         nextRow.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID ||
+        nextRow.id === REAL_STOCKTAKE_CLOUD_MARKER_ID ||
         nextRow.id === "default"
       ) {
         return;

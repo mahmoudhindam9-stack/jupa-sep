@@ -344,6 +344,7 @@ export interface SystemUser {
   password_changed_at?: string;
   permissions?: UserPermission;
   created_at: string;
+  updated_at?: string;
 }
 
 export interface PermissionTier {

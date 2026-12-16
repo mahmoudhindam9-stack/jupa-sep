@@ -11,6 +11,200 @@ import { menuService } from "@/features/menu/services/menuService";
 import { convertToInventoryUnit } from "@/shared/utils/inventoryUtils";
 import { erpStore } from "@/shared/services/erpStore";
 import { getRawMaterialSpec } from "@/shared/data/defaultRecipes";
+import {
+  buildRealStocktakeInventoryItems,
+  isLegacyDefaultInventoryItem,
+  LEGACY_SEED_INVENTORY_IDS,
+  REAL_STOCKTAKE_CATALOG,
+  REAL_STOCKTAKE_CLOUD_MARKER_ID,
+  REAL_STOCKTAKE_ID_SET,
+} from "../data/realStocktakeInventory";
+
+let cloudStocktakeSyncChecked = false;
+let cloudStocktakeSyncPromise: Promise<boolean> | null = null;
+
+function syncExtendedInventoryMetadataFromStocktake(): void {
+  try {
+    const state = erpStore.getState();
+    const extMap = state.extendedInventoryItems || {};
+    let changed = false;
+
+    for (const legacyId of LEGACY_SEED_INVENTORY_IDS) {
+      if (legacyId in extMap) {
+        delete extMap[legacyId];
+        changed = true;
+      }
+    }
+
+    for (const entry of REAL_STOCKTAKE_CATALOG) {
+      if (!extMap[entry.id]) {
+        extMap[entry.id] = {
+          id: entry.id,
+          item_code: entry.item_code,
+          barcode:
+            "622" +
+            Math.abs(entry.id.split("").reduce((acc, ch) => acc + ch.charCodeAt(0), 0))
+              .toString()
+              .padEnd(10, "0")
+              .substring(0, 10),
+          name_en: entry.name_ar,
+          category: entry.section,
+          preferred_supplier_id: "",
+          average_cost: 0,
+          last_purchase_price: 0,
+          status: "active",
+        };
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      erpStore.state.extendedInventoryItems = extMap;
+      erpStore.saveState();
+      erpStore.notify();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function ensureRealStocktakeSyncedToSupabase(options?: {
+  force?: boolean;
+}): Promise<boolean> {
+  localWarehouseStore.migrateLegacySeedInventoryIfNeeded();
+  syncExtendedInventoryMetadataFromStocktake();
+
+  if (cloudStocktakeSyncChecked && !options?.force) {
+    return false;
+  }
+  if (cloudStocktakeSyncPromise && !options?.force) {
+    return cloudStocktakeSyncPromise;
+  }
+
+  cloudStocktakeSyncPromise = (async () => {
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.user?.id) {
+        return false;
+      }
+
+      if (!options?.force) {
+        const { data: markerRow, error: markerErr } = await (supabase as any)
+          .from("erp_store_state")
+          .select("id")
+          .eq("id", REAL_STOCKTAKE_CLOUD_MARKER_ID)
+          .maybeSingle();
+
+        if (!markerErr && markerRow?.id === REAL_STOCKTAKE_CLOUD_MARKER_ID) {
+          cloudStocktakeSyncChecked = true;
+          return false;
+        }
+      }
+
+      const { data: existingRows, error: fetchErr } = await supabase
+        .from("inventory")
+        .select("id, name_ar");
+
+      if (fetchErr) {
+        return false;
+      }
+
+      const legacyIdsToRemove = (existingRows || [])
+        .map((row: any) => String(row?.id || "").trim())
+        .filter((id) => id && !REAL_STOCKTAKE_ID_SET.has(id));
+
+      if (legacyIdsToRemove.length > 0) {
+        await Promise.allSettled([
+          (supabase as any)
+            .from("recipe_ingredients")
+            .delete()
+            .in("inventory_id", legacyIdsToRemove),
+          (supabase as any)
+            .from("inventory_transactions")
+            .delete()
+            .in("inventory_id", legacyIdsToRemove),
+          (supabase as any)
+            .from("warehouse_inventory")
+            .delete()
+            .in("inventory_id", legacyIdsToRemove),
+        ]);
+
+        await supabase.from("inventory").delete().in("id", legacyIdsToRemove);
+      }
+
+      const nowIso = new Date().toISOString();
+      const stocktakePayload = buildRealStocktakeInventoryItems(nowIso).map((item) => ({
+        id: item.id,
+        name_ar: item.name_ar,
+        unit: item.unit,
+        quantity: 0,
+        min_level: 0,
+        cost: 0,
+        created_at: nowIso,
+        updated_at: nowIso,
+      }));
+
+      const { error: upsertInvErr } = await supabase
+        .from("inventory")
+        .upsert(stocktakePayload as any, { onConflict: "id", ignoreDuplicates: true });
+
+      if (upsertInvErr) {
+        return false;
+      }
+
+      const { data: dbWarehouses } = await (supabase as any).from("warehouses").select("id");
+      if (Array.isArray(dbWarehouses) && dbWarehouses.length > 0) {
+        const whRows: any[] = [];
+        for (const wh of dbWarehouses) {
+          if (!wh?.id) continue;
+          for (const item of stocktakePayload) {
+            whRows.push({
+              warehouse_id: wh.id,
+              inventory_id: item.id,
+              quantity: 0,
+              min_level: 0,
+              created_at: nowIso,
+              updated_at: nowIso,
+            });
+          }
+        }
+        if (whRows.length > 0) {
+          await (supabase as any)
+            .from("warehouse_inventory")
+            .upsert(whRows, { onConflict: "warehouse_id,inventory_id", ignoreDuplicates: true });
+        }
+      }
+
+      await (supabase as any).from("erp_store_state").upsert(
+        {
+          id: REAL_STOCKTAKE_CLOUD_MARKER_ID,
+          state: {
+            executed: true,
+            itemsCount: stocktakePayload.length,
+            stocktakeDate: "2026-08-24",
+            executed_at: nowIso,
+            executed_by: session.user.id,
+          },
+          updated_at: nowIso,
+          updated_by: session.user.id,
+        },
+        { onConflict: "id" },
+      );
+
+      cloudStocktakeSyncChecked = true;
+      return true;
+    } catch (err) {
+      console.warn("[InventoryService] Real stocktake sync notice:", err);
+      return false;
+    } finally {
+      cloudStocktakeSyncPromise = null;
+    }
+  })();
+
+  return cloudStocktakeSyncPromise;
+}
 
 export interface UpsertInventoryPayload {
   name_ar: string;
@@ -45,17 +239,29 @@ export interface TransferInventoryPayload {
 }
 
 export const inventoryService = {
+  async ensureRealStocktakeSynced(options?: { force?: boolean }): Promise<boolean> {
+    return ensureRealStocktakeSyncedToSupabase(options);
+  },
+
   async getInventory(): Promise<InventoryItem[]> {
+    await ensureRealStocktakeSyncedToSupabase().catch(() => false);
     try {
       const { data, error } = await supabase.from("inventory").select("*").order("name_ar");
       if (error) throw error;
       if (data && data.length > 0) {
-        localWarehouseStore.saveInventory(data as InventoryItem[]);
-        return data as InventoryItem[];
+        const sanitized = (data as InventoryItem[]).filter(
+          (item) => item && !isLegacyDefaultInventoryItem(item),
+        );
+        if (sanitized.length > 0) {
+          localWarehouseStore.saveInventory(sanitized);
+          syncExtendedInventoryMetadataFromStocktake();
+          return sanitized;
+        }
       }
     } catch {
       // Fallback to local store
     }
+    syncExtendedInventoryMetadataFromStocktake();
     return localWarehouseStore.getInventory();
   },
 

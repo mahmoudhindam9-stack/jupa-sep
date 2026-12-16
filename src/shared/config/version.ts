@@ -3,9 +3,9 @@
  * Provides single source of truth for app version and GitHub repo metadata
  */
 
-export const CURRENT_VERSION = "1.3.2";
-export const APP_RELEASE_NAME = "Restocash ERP v1.3.2";
-export const BUILD_DATE = "2026-12-12";
+export const CURRENT_VERSION = "1.3.3";
+export const APP_RELEASE_NAME = "Restocash ERP v1.3.3";
+export const BUILD_DATE = "2026-12-16";
 export const DEFAULT_GITHUB_REPO = "mahmoudhindam9-stack/jupa-sep";
 export const DEFAULT_GITHUB_REPO_URL = "https://github.com/mahmoudhindam9-stack/jupa-sep.git";
 
@@ -65,3 +65,88 @@ export function compareVersions(v1: string, v2: string): number {
 export function isNewerVersion(remoteVersion: string, current: string = CURRENT_VERSION): boolean {
   return compareVersions(remoteVersion, current) > 0;
 }
+
+export type VersionBumpPart = "patch" | "minor" | "major";
+
+export function parseSemver(raw: string | undefined | null): [number, number, number] | null {
+  if (!raw || typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/^[vV]/, "").split("-")[0];
+  const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+export function normalizeSemver(raw: string | undefined | null): string | null {
+  const parts = parseSemver(raw);
+  if (!parts) return null;
+  return `${parts[0]}.${parts[1]}.${parts[2]}`;
+}
+
+export function incrementVersion(
+  raw: string | undefined | null,
+  part: VersionBumpPart = "patch",
+): string {
+  const parts = parseSemver(raw) || [1, 0, 0];
+  if (part === "major") return `${parts[0] + 1}.0.0`;
+  if (part === "minor") return `${parts[0]}.${parts[1] + 1}.0`;
+  return `${parts[0]}.${parts[1]}.${parts[2] + 1}`;
+}
+
+export function findHighestVersion(versions: Array<string | undefined | null> = []): string | null {
+  let highest: string | null = null;
+  for (const raw of versions) {
+    const norm = normalizeSemver(raw);
+    if (!norm) continue;
+    if (!highest || compareVersions(norm, highest) > 0) {
+      highest = norm;
+    }
+  }
+  return highest;
+}
+
+export function pickNextReleaseVersion(params: {
+  currentVersion: string;
+  existingTags?: string[];
+  part?: VersionBumpPart;
+  forceBump?: boolean;
+}): {
+  nextVersion: string;
+  tagName: string;
+  bumped: boolean;
+  highestExistingTag: string | null;
+} {
+  const part: VersionBumpPart =
+    params.part === "major" || params.part === "minor" ? params.part : "patch";
+  const normCurrent = normalizeSemver(params.currentVersion) || "1.0.0";
+  const highestTag = findHighestVersion(params.existingTags || []);
+
+  if (!highestTag) {
+    const nextVersion = params.forceBump ? incrementVersion(normCurrent, part) : normCurrent;
+    return {
+      nextVersion,
+      tagName: `v${nextVersion}`,
+      bumped: nextVersion !== normCurrent,
+      highestExistingTag: null,
+    };
+  }
+
+  const cmp = compareVersions(normCurrent, highestTag);
+  if (cmp > 0 && !params.forceBump) {
+    return {
+      nextVersion: normCurrent,
+      tagName: `v${normCurrent}`,
+      bumped: false,
+      highestExistingTag: highestTag,
+    };
+  }
+
+  const base = cmp >= 0 ? normCurrent : highestTag;
+  const nextVersion = incrementVersion(base, part);
+  return {
+    nextVersion,
+    tagName: `v${nextVersion}`,
+    bumped: nextVersion !== normCurrent,
+    highestExistingTag: highestTag,
+  };
+}
+

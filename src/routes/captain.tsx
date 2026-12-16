@@ -65,6 +65,7 @@ import {
   buildAllTablesQrPrintHtml,
 } from "@/features/tables/utils/restaurantTables";
 import { printRawHtml } from "@/shared/utils/printAccountingDocument";
+import { translateToEnglish } from "@/shared/services/translationService";
 
 export const Route = createFileRoute("/captain")({
   head: () => ({ meta: [{ title: "Captain Order" }] }),
@@ -731,13 +732,23 @@ function CaptainPage() {
       queryClient.invalidateQueries({ queryKey: ["tables"] });
 
       if (e) {
+        const statusEnMap: Record<string, string> = {
+          available: "Available",
+          occupied: "Occupied",
+          reserved: "Reserved",
+          cleaning: "Cleaning",
+        };
         toast({
-          title: `طاولة #${table.number}: ${statusLabels[newStatus] || newStatus}`,
-          description: "تم تحديث حالة الطاولة بنجاح.",
+          title:
+            lang === "ar"
+              ? `طاولة #${table.number}: ${statusLabels[newStatus] || newStatus}`
+              : `Table #${table.number}: ${statusEnMap[newStatus] || newStatus}`,
+          description:
+            lang === "ar" ? "تم تحديث حالة الطاولة بنجاح." : "Table status updated.",
         });
       }
     },
-    [queryClient, toast],
+    [lang, queryClient, toast],
   );
 
   const handleCancelSingleTableOrder = useCallback(
@@ -1051,8 +1062,14 @@ function CaptainPage() {
         if (shouldNotify) {
           playCaptainNotificationSound("new_order");
           toast({
-            title: `🔔 طلب جديد على طاولة #${finalTblNum}`,
-            description: `وصل طلب (${normalizedItems.length} أصناف) على مربع طاولة #${finalTblNum}. اضغط على الطاولة لعرضه وإرساله للمطبخ أو الكاشير.`,
+            title:
+              lang === "ar"
+                ? `🔔 طلب جديد على طاولة #${finalTblNum}`
+                : `🔔 New Order on Table #${finalTblNum}`,
+            description:
+              lang === "ar"
+                ? `وصل طلب (${normalizedItems.length} أصناف) على مربع طاولة #${finalTblNum}. اضغط على الطاولة لعرضه وإرساله للمطبخ أو الكاشير.`
+                : `Received order (${normalizedItems.length} items) on Table #${finalTblNum}. Tap the table to send to Kitchen or Cashier.`,
           });
         }
       }
@@ -1528,13 +1545,21 @@ function CaptainPage() {
                     key={alert.id}
                     className="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-bold shadow-2xs"
                   >
-                    <span className="font-black text-slate-900">طاولة #{alert.table_number}</span>
+                    <span className="font-black text-slate-900">
+                      {lang === "ar" ? `طاولة #${alert.table_number}` : `Table #${alert.table_number}`}
+                    </span>
                     <span
                       className={`px-1.5 py-0.5 rounded text-[10px] font-black ${
                         isBill ? "bg-indigo-100 text-indigo-900" : "bg-amber-100 text-amber-900"
                       }`}
                     >
-                      {isBill ? "طلب فاتورة" : "استدعاء"}
+                      {isBill
+                        ? lang === "ar"
+                          ? "طلب فاتورة"
+                          : "Bill Request"
+                        : lang === "ar"
+                          ? "استدعاء"
+                          : "Call"}
                     </span>
                     {matchedTable && (
                       <button
@@ -1542,7 +1567,7 @@ function CaptainPage() {
                         onClick={() => setSelectedTable(matchedTable)}
                         className="px-2 py-0.5 rounded bg-slate-900 text-white text-[10px] font-black cursor-pointer"
                       >
-                        فتح
+                        {lang === "ar" ? "فتح" : "Open"}
                       </button>
                     )}
                     <button
@@ -1550,7 +1575,7 @@ function CaptainPage() {
                       onClick={() => handleDismissAssistanceAlert(alert.id)}
                       className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-black cursor-pointer"
                     >
-                      تم
+                      {lang === "ar" ? "تم" : "Done"}
                     </button>
                   </div>
                 );
@@ -1588,19 +1613,31 @@ function CaptainPage() {
                   0,
                 )
               : 0;
+            const rawCleanedNote = activeOrder?.notes
+              ? String(activeOrder.notes).replace(/\[[^\]]+\]/g, "").trim()
+              : "";
             const itemsSummaryText =
               Array.isArray(activeOrder?.items) && activeOrder.items.length > 0
                 ? activeOrder.items
-                    .map(
-                      (line: any) =>
-                        `${line?.item?.name_ar || line?.name_ar || "صنف"} ×${line?.quantity || 1}`,
-                    )
-                    .join("، ")
-                : activeOrder?.notes
-                  ? String(activeOrder.notes)
-                      .replace(/\[[^\]]+\]/g, "")
-                      .trim() || "مسودة محفوظة بدون أصناف"
-                  : "مسودة محفوظة بدون أصناف";
+                    .map((line: any) => {
+                      const rawNm = line?.item?.name_ar || line?.name_ar || "صنف";
+                      const rawEn = line?.item?.name_en || line?.name_en;
+                      const displayNm =
+                        lang === "en"
+                          ? rawEn && !/[\u0600-\u06FF]/.test(String(rawEn))
+                            ? String(rawEn)
+                            : translateToEnglish(rawNm)
+                          : rawNm;
+                      return `${displayNm} ×${line?.quantity || 1}`;
+                    })
+                    .join(lang === "ar" ? "، " : ", ")
+                : rawCleanedNote
+                  ? lang === "en"
+                    ? translateToEnglish(rawCleanedNote)
+                    : rawCleanedNote
+                  : lang === "ar"
+                    ? "مسودة محفوظة بدون أصناف"
+                    : "Saved empty draft";
 
             const paymentNotice =
               (isMounted
@@ -1609,6 +1646,21 @@ function CaptainPage() {
             const orderCurrSnap = activeOrder
               ? resolveOrderCurrencySnapshot(activeOrder, currency, exchangeRates)
               : null;
+
+            const tableDisplayName = t.name
+              ? lang === "en"
+                ? translateToEnglish(t.name)
+                : t.name
+              : lang === "ar"
+                ? `طاولة ${t.number}`
+                : `Table ${t.number}`;
+
+            const statusEnLabels: Record<string, string> = {
+              available: "Available",
+              occupied: "Occupied",
+              reserved: "Reserved",
+              cleaning: "Cleaning",
+            };
 
             return (
               <div
@@ -1639,24 +1691,24 @@ function CaptainPage() {
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span className="font-black text-2xl text-slate-900 shrink-0">#{t.number}</span>
                     <span className="font-bold text-sm text-slate-800 truncate">
-                      {t.name || (lang === "ar" ? `طاولة ${t.number}` : `Table ${t.number}`)}
+                      {tableDisplayName}
                     </span>
                     <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-white/85 border border-current shrink-0">
-                      {lang === "ar" ? statusLabels[t.status] : t.status}
+                      {lang === "ar" ? statusLabels[t.status] : statusEnLabels[t.status] || t.status}
                     </span>
                     {!activeOrder && paymentNotice === "paid" && (
                       <span className="text-[10px] font-black px-2 py-0.5 rounded-md bg-emerald-600 text-white shrink-0 shadow-2xs">
-                        ✓ تم الدفع
+                        {lang === "ar" ? "✓ تم الدفع" : "✓ Paid"}
                       </span>
                     )}
                     {hasBillAlert && (
                       <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-indigo-600 text-white animate-pulse shrink-0">
-                        🧾 فاتورة
+                        {lang === "ar" ? "🧾 فاتورة" : "🧾 Bill"}
                       </span>
                     )}
                     {hasCallAlert && !hasBillAlert && (
                       <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-amber-500 text-white animate-pulse shrink-0">
-                        🔔 استدعاء
+                        {lang === "ar" ? "🔔 استدعاء" : "🔔 Call"}
                       </span>
                     )}
                   </div>
@@ -1698,10 +1750,16 @@ function CaptainPage() {
                         }`}
                       >
                         {activeOrder.is_self_order
-                          ? "طلب عميل QR 🔔"
+                          ? lang === "ar"
+                            ? "طلب عميل QR 🔔"
+                            : "QR Customer Order 🔔"
                           : totalItemsCount > 0
-                            ? `طلب بالطاولة (${totalItemsCount})`
-                            : "مسودة 📝"}
+                            ? lang === "ar"
+                              ? `طلب بالطاولة (${totalItemsCount})`
+                              : `Table Order (${totalItemsCount})`
+                            : lang === "ar"
+                              ? "مسودة 📝"
+                              : "Draft 📝"}
                       </span>
 
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -1742,7 +1800,7 @@ function CaptainPage() {
                     {activeOrder.sentToKitchen && !activeOrder.kitchenCompleted ? (
                       <div className="h-7 flex justify-between items-center bg-orange-100 border border-orange-300 px-2 rounded-lg">
                         <span className="text-[11px] font-black text-orange-900 truncate">
-                          في الفرن/المطبخ 👨‍🍳
+                          {lang === "ar" ? "في الفرن/المطبخ 👨‍🍳" : "In Kitchen/Oven 👨‍🍳"}
                         </span>
                         <OrderTimer
                           createdAt={activeOrder.kitchen_started_at || activeOrder.created_at}
@@ -1751,25 +1809,29 @@ function CaptainPage() {
                     ) : activeOrder.delivered_at ? (
                       <div className="h-7 flex justify-between items-center bg-teal-100 border border-teal-300 px-2 rounded-lg">
                         <span className="text-[11px] font-black text-teal-900 truncate">
-                          تم التسليم للعميل ✓
+                          {lang === "ar" ? "تم التسليم للعميل ✓" : "Delivered ✓"}
                         </span>
                         <span className="text-[10px] font-bold text-teal-800">
                           {activeOrder.status === "sent_to_cashier" || activeOrder.sentToCashier
-                            ? "في انتظار الدفع 💰"
-                            : "جاهز للتحصيل"}
+                            ? lang === "ar"
+                              ? "في انتظار الدفع 💰"
+                              : "Awaiting Payment 💰"
+                            : lang === "ar"
+                              ? "جاهز للتحصيل"
+                              : "Ready to Pay"}
                         </span>
                       </div>
                     ) : activeOrder.kitchenCompleted ? (
                       <div className="h-7 flex justify-between items-center bg-emerald-100 border border-emerald-300 px-1.5 rounded-lg gap-1">
                         <span className="text-[11px] font-black text-emerald-900 truncate">
-                          جاهز من الفرن ✅
+                          {lang === "ar" ? "جاهز من الفرن ✅" : "Kitchen Ready ✅"}
                         </span>
                         <button
                           type="button"
                           onClick={(e) => handleConfirmCustomerDelivery(t, activeOrder, e)}
                           className="px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-black shrink-0 cursor-pointer"
                         >
-                          تأكيد التسليم
+                          {lang === "ar" ? "تأكيد التسليم" : "Confirm Delivery"}
                         </button>
                       </div>
                     ) : activeOrder.status === "sent_to_cashier" ||
@@ -1777,12 +1839,16 @@ function CaptainPage() {
                       activeOrder.sentToCashier ? (
                       <div className="h-7 flex justify-between items-center bg-emerald-50 border border-emerald-300 px-2 rounded-lg">
                         <span className="text-[11px] font-black text-emerald-800 truncate">
-                          في انتظار الدفع 💰 (مرسل للكاشير)
+                          {lang === "ar"
+                            ? "في انتظار الدفع 💰 (مرسل للكاشير)"
+                            : "Awaiting Payment 💰 (Sent to Cashier)"}
                         </span>
                       </div>
                     ) : (
                       <div className="h-7 flex items-center justify-center bg-indigo-50 border border-indigo-200 px-2 rounded-lg text-[11px] font-extrabold text-indigo-800">
-                        اضغط لفتح الطلب (للمطبخ / للكاشير)
+                        {lang === "ar"
+                          ? "اضغط لفتح الطلب (للمطبخ / للكاشير)"
+                          : "Tap to open order (Kitchen / Cashier)"}
                       </div>
                     )}
                   </div>
@@ -1791,32 +1857,40 @@ function CaptainPage() {
                     {paymentNotice === "paid" ? (
                       <>
                         <span className="px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-xs font-black shadow-2xs">
-                          ✓ تم الدفع
+                          {lang === "ar" ? "✓ تم الدفع" : "✓ Paid"}
                         </span>
                         <span className="text-xs font-bold text-slate-700">
                           {t.status === "cleaning"
-                            ? "الطاولة قيد التنظيف بعد الدفع"
-                            : "تم تحصيل الفاتورة بالكاشير"}
+                            ? lang === "ar"
+                              ? "الطاولة قيد التنظيف بعد الدفع"
+                              : "Table cleaning after payment"
+                            : lang === "ar"
+                              ? "تم تحصيل الفاتورة بالكاشير"
+                              : "Bill settled at Cashier"}
                         </span>
                         <span className="text-[10px] font-semibold text-slate-600">
-                          اضغط على الطاولة لإضافة طلب جديد
+                          {lang === "ar"
+                            ? "اضغط على الطاولة لإضافة طلب جديد"
+                            : "Tap table to start a new order"}
                         </span>
                       </>
                     ) : (
                       <>
                         <UtensilsCrossed size={18} className=" opacity-50" />
                         <span className="text-xs font-bold text-slate-700">
-                          لا يوجد طلب حالي على الطاولة
+                          {lang === "ar" ? "لا يوجد طلب حالي على الطاولة" : "No active order on table"}
                         </span>
                         <span className="text-[10px] font-semibold text-slate-600">
-                          اضغط على الطاولة لإضافة طلب جديد
+                          {lang === "ar"
+                            ? "اضغط على الطاولة لإضافة طلب جديد"
+                            : "Tap table to start a new order"}
                         </span>
                       </>
                     )}
                   </div>
                 )}
 
-                {/* Bottom Manual Table Status Control (متاح / مشغول / تنظيف) — Fixed Height (h-9) */}
+                {/* Bottom Manual Table Status Control — Fixed Height (h-9) */}
                 {!isEditMode ? (
                   <div
                     className="h-9 shrink-0 pt-1.5 border-t border-black/10 relative z-10 flex items-center gap-1.5"
@@ -1824,9 +1898,21 @@ function CaptainPage() {
                   >
                     {(
                       [
-                        { key: "available", label: "متاح", activeCls: "bg-emerald-600 text-white border-emerald-600" },
-                        { key: "occupied", label: "مشغول", activeCls: "bg-rose-600 text-white border-rose-600" },
-                        { key: "cleaning", label: "تنظيف", activeCls: "bg-sky-600 text-white border-sky-600" },
+                        {
+                          key: "available",
+                          label: lang === "ar" ? "متاح" : "Available",
+                          activeCls: "bg-emerald-600 text-white border-emerald-600",
+                        },
+                        {
+                          key: "occupied",
+                          label: lang === "ar" ? "مشغول" : "Occupied",
+                          activeCls: "bg-rose-600 text-white border-rose-600",
+                        },
+                        {
+                          key: "cleaning",
+                          label: lang === "ar" ? "تنظيف" : "Cleaning",
+                          activeCls: "bg-sky-600 text-white border-sky-600",
+                        },
                       ] as const
                     ).map((st) => {
                       const isActive = t.status === st.key;
@@ -1848,7 +1934,9 @@ function CaptainPage() {
                   </div>
                 ) : (
                   <div className="h-9 shrink-0 pt-1.5 border-t border-amber-300/60 relative z-10 flex items-center justify-center text-xs font-black text-amber-800">
-                    اضغط لتعديل بيانات أو حذف الطاولة
+                    {lang === "ar"
+                      ? "اضغط لتعديل بيانات أو حذف الطاولة"
+                      : "Tap to edit or delete table"}
                   </div>
                 )}
               </div>
@@ -2153,7 +2241,7 @@ function CaptainPage() {
                           }}
                           className="w-full h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-semibold"
                         >
-                          <option value="ar">العربية</option>
+                          <option value="ar">{lang === "ar" ? "العربية" : "Arabic"}</option>
                           <option value="en">English</option>
                         </select>
                       </div>

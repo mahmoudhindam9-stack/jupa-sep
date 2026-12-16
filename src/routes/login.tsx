@@ -33,6 +33,7 @@ import {
   notifyPermissionsUpdated,
 } from "@/shared/services/userAuthorization";
 import {
+  invalidateAuthSessionCache,
   setCachedLocalAuthValidation,
   setCachedSupabaseAuthValidation,
 } from "@/features/auth/services/authSessionCache";
@@ -349,11 +350,19 @@ function LoginPage() {
 
     if (alreadyHasUsers) {
       // Directory already populated locally -> refresh in background without wiping local users
-      void syncUsersDirectoryWithDatabase()
-        .then((syncResult) => {
-          setHasLocalAccounts(syncResult.users.length > 0 || localLoginUsers().length > 0);
-        })
-        .catch(() => undefined);
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        void syncUsersDirectoryWithDatabase()
+          .then((syncResult) => {
+            setHasLocalAccounts(syncResult.users.length > 0 || localLoginUsers().length > 0);
+          })
+          .catch(() => undefined);
+      }
+      return;
+    }
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setHasLocalAccounts(localLoginUsers().length > 0);
+      setIsBootstrapChecked(true);
       return;
     }
 
@@ -769,6 +778,37 @@ function LoginPage() {
           (activeUsername.includes("@")
             ? activeUsername
             : `${activeUsername}@restocash.com`);
+
+        // Clear any lingering Supabase Auth session that belongs to a different user so permissions never leak across logins
+        invalidateAuthSessionCache("local_login_switch");
+        try {
+          const {
+            data: { session: existingCloudSession },
+          } = await Promise.race([
+            supabase.auth.getSession(),
+            new Promise<{ data: { session: null } }>((resolve) =>
+              setTimeout(() => resolve({ data: { session: null } }), 300),
+            ),
+          ]);
+          if (existingCloudSession?.user?.id) {
+            const sessionEmail = String(existingCloudSession.user.email || "").trim().toLowerCase();
+            const sessionUname = String(
+              existingCloudSession.user.user_metadata?.username || sessionEmail.split("@")[0] || "",
+            )
+              .trim()
+              .toLowerCase();
+            const sameIdentity =
+              sessionEmail === activeEmail.toLowerCase() ||
+              sessionUname === activeUsername ||
+              String(existingCloudSession.user.id) === String(foundUser.id);
+            if (!sameIdentity) {
+              await supabase.auth.signOut().catch(() => undefined);
+            }
+          }
+        } catch {
+          // offline or timeout — proceed locally
+        }
+
         localStorage.removeItem("restocash_auth_user");
         sessionStorage.removeItem("restocash_auth_user");
         localStorage.removeItem("restocash_user_role");
@@ -781,9 +821,11 @@ function LoginPage() {
         sessionStorage.setItem("restocash_user_role", activeRole);
         persistRememberedCredentials();
         const statePermissions = erpStore.getState().userPermissions;
+        const hasExplicitMap = (p: any): p is Record<string, boolean> =>
+          Boolean(p && typeof p === "object" && Object.keys(p).length > 0);
         const customAdminPerms =
-          (hasAnyEnabledPermission(foundUser.permissions) ? foundUser.permissions : null) ||
-          (hasAnyEnabledPermission(statePermissions?.[activeUsername])
+          (hasExplicitMap(foundUser.permissions) ? foundUser.permissions : null) ||
+          (hasExplicitMap(statePermissions?.[activeUsername])
             ? statePermissions[activeUsername]
             : null);
         const permissions =
@@ -795,11 +837,11 @@ function LoginPage() {
                     super_admin_full_access: true,
                   }
                 : getDefaultPermissionsForRole("admin"))
-            : (hasAnyEnabledPermission(foundUser.permissions) ? foundUser.permissions : null) ||
-              (hasAnyEnabledPermission(statePermissions?.[activeUsername])
+            : (hasExplicitMap(foundUser.permissions) ? foundUser.permissions : null) ||
+              (hasExplicitMap(statePermissions?.[activeUsername])
                 ? statePermissions[activeUsername]
                 : null) ||
-              (hasAnyEnabledPermission(statePermissions?.[activeRole])
+              (hasExplicitMap(statePermissions?.[activeRole])
                 ? statePermissions[activeRole]
                 : null) ||
               getDefaultPermissionsForRole(activeRole);

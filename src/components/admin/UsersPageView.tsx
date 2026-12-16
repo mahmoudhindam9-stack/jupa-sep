@@ -835,6 +835,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
           permission_tier_id: selectedFormTier?.id || editing.permission_tier_id,
           permissions: resolvedEditPermissions,
           must_change_password: updatedMustChangePassword,
+          updated_at: new Date().toISOString(),
           ...(hasPasswordInput ? { password: validatedForm.password } : {}),
         };
 
@@ -956,6 +957,7 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
         must_change_password: requiresFirstLoginReset,
         permissions,
         created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
       };
 
       if (typeof window !== "undefined") {

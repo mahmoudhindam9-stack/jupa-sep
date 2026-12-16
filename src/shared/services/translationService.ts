@@ -410,7 +410,7 @@ export const AR_TO_EN_DICTIONARY: Record<string, string> = {
   "طباعة سند القيد": "Print Journal Voucher",
   "القيود المحفوظة": "Saved Entries",
   "نعم، احذف القيد": "Yes, delete the entry",
-  "مصري / Egyptian": "Egyptian / مصري",
+  "مصري / Egyptian": "Egyptian",
   "تعديل هذا الرقم": "Edit this number",
   "مثال: سنة واحدة": "Example: One year",
   "ملاحظات التسليم": "Delivery Notes",
@@ -778,6 +778,25 @@ export const AR_TO_EN_DICTIONARY: Record<string, string> = {
   "تحويلات صادرة": "Outgoing Transfers",
   "تاريخ الإصدار": "Issue Date",
   "البيان والملاحظات": "Statement and Notes",
+  "إضافة رصيد (+)": "Add Balance (+)",
+  "سحب رصيد (-)": "Withdraw Balance (-)",
+  "إضافة رصيد مباشر للخزينة (+)": "Direct Treasury Deposit (+)",
+  "سحب رصيد مباشر من الخزينة (-)": "Direct Treasury Withdrawal (-)",
+  "البيان / السبب *": "Statement / Reason *",
+  "اختيار حساب (اختياري)": "Select Account (Optional)",
+  "اختيار حساب مقابل (اختياري)": "Select Contra Account (Optional)",
+  "-- بدون تحديد حساب (قيد افتراضي تلقائي) --": "-- No Account Selected (Automatic Default Entry) --",
+  "-- بدون تحديد حساب (تلقائي) --": "-- No Account Selected (Automatic) --",
+  "عند اختيار حساب من شجرة الحسابات سيتم توجيه الطرف المقابل للقيد المحاسبي إليه تلقائياً.":
+    "When selecting an account from the Chart of Accounts, the contra journal entry leg will automatically post to it.",
+  "تأكيد إضافة الرصيد": "Confirm Add Balance",
+  "تأكيد سحب الرصيد": "Confirm Withdraw Balance",
+  "مثال: تمويل رأسمال، تغذية خزينة، سحب مصروف طارئ...":
+    "e.g. Capital funding, cash top-up, emergency expense withdrawal...",
+  "تمت إضافة الرصيد بنجاح": "Balance Added Successfully",
+  "تم سحب الرصيد بنجاح": "Balance Withdrawn Successfully",
+  "البيان مطلوب": "Statement Required",
+  "يرجى كتابة البيان أو سبب الحركة المالية.": "Please enter the statement or reason for the financial transaction.",
   "التوقيع والاعتماد": "Signature and Approval",
   "المراجعة والتدقيق": "Review and Audit",
   "🔒 [مغلقة ومرحلة]": "🔒 [Closed and Posted]",
@@ -2441,9 +2460,873 @@ export const AR_TO_EN_DICTIONARY: Record<string, string> = {
   "توليد باركود": "Generate QR Pass",
   "أمن البوابة": "Gate Security",
   "الشبكة المحلية": "Local Network (LAN)",
+
+  // Customer Self-Order Menu, Captain, POS, Oven & Admin Orders
+  "قائمة الطلب الذاتي": "Self-Order Menu",
+  "تتبع طلبي": "Track Order",
+  "متابعة حالة طلبي": "Track My Order",
+  "التبديل للعربية": "Switch to Arabic",
+  "التبديل للإنجليزية": "Switch to English",
+  "اختر رقم طاولتك أو امسح باركود الطاولة": "Select your table or scan table QR",
+  "اختر طاولتك لبدء الطلب": "Select your table to place an order",
+  "اختر رقم الطاولة لإرسال الطلب...": "Select table number...",
+  "— اختر رقم طاولتك —": "— Select Your Table —",
+  "رقم الطاولة (مطلوب للإرسال للكابتن):": "Table Number (required to send to Captain):",
+  "استدعاء الكابتن": "Call Captain",
+  "طلب الفاتورة": "Request Bill",
+  "ابحث عن صنف أو وجبة...": "Search for dishes, drinks, desserts...",
+  "جميع الأصناف": "All Items",
+  "اضغط لإضافة ملاحظات خاصة": "Tap to add custom notes",
+  "عرض كل القائمة": "Show full menu",
+  "لا توجد أصناف مطابقة لبحثك": "No matching items found",
+  "تحديث الصنف في السلة": "Update Cart Item",
+  "تأكيد وإضافة للسلة": "Add to Order",
+  "مراجعة وإرسال الطلب": "Review & Place Order",
+  "مراجعة سلة الطلبات": "Your Order Summary",
+  "داخل المطعم (على الطاولة)": "Dine-In (At Table)",
+  "سفري (تيك أواي)": "Takeaway",
+  "هذه صفحة منيو عامة للعرض. امسح باركود الطاولة لربط طلبك بالطاولة الصحيحة.":
+    "This is a general menu for browsing. Scan your table QR code to link an order to the correct table.",
+  "هذه صفحة المنيو العامة. لا يمكن ربط الطلب بطاولة إلا من خلال باركود الطاولة الموجود على بطاقة الطاولة في شاشة الكابتن.":
+    "This is the general menu page. A table order can only be linked through the QR code on that table's card in Captain Order.",
+  "بدون إضافات": "Standard",
+  "تعديل الخيارات": "Edit options",
+  "اسمك (اختياري)...": "Your Name (Optional)...",
+  "ملاحظة عامة للكابتن (اختياري)...": "Note for Captain (Optional)...",
+  "الإجمالي الكلي:": "Total Amount:",
+  "جاري إرسال الطلب للكابتن...": "Sending Order to Captain...",
+  "تأكيد وإرسال الطلب للكابتن الآن": "Confirm & Send Order to Captain",
+  "تم إرسال طلب الفاتورة للكابتن": "Bill Request Sent to Captain",
+  "تم إرسال استدعاء للكابتن": "Captain Called to Your Table",
+  "تم إرسال طلبك للكابتن بنجاح!": "Order Sent to Captain!",
+  "تمت الإضافة للسلة": "Added to Cart",
+  "امسح باركود الطاولة أولاً": "Scan a Table QR Code First",
+  "أهلاً بك! يمكنك الطلب الآن.": "Welcome! You can order now.",
+  "أهلاً بك!": "Welcome!",
+  "خيارات التحضير السريعة": "Quick Preparation Options",
+  "إضافات الصنف المتاحة": "Available Add-ons",
+  "ملاحظات خاصة على هذا الطلب (اختياري)": "Special Notes (Optional)",
+  "أضف أي تعليمات خاصة للتحضير...": "Any special preparation notes...",
+  "بانتظار تأكيد الكابتن": "Waiting for Captain",
+  "تم إرسال طلبك للكابتن وسيتم اعتماده فوراً": "Your order was sent to the captain for confirmation",
+  "تم اعتماد الطلب": "Order Confirmed",
+  "اعتمد الكابتن طلبك وتم تحويله للتجهيز": "Captain confirmed your order and sent it for preparation",
+  "جاري التحضير بالمطبخ": "Preparing in Kitchen",
+  "يقوم الشيف بتجهيز طلبك الآن": "Our kitchen is freshly preparing your order",
+  "الطلب جاهز للتقديم": "Order Ready",
+  "طلبك جاهز في المطبخ وفي طريقه لطاولتك الآن": "Your order is ready and on its way to your table",
+  "تم التسليم للعميل": "Delivered",
+  "تم تسليم طلبك بنجاح، بالهناء والشفاء! شاركنا تقييمك": "Your order has been delivered! Please rate your experience",
+  "جاري متابعة حالة الطلب...": "Checking order status...",
+  "تعذر العثور على الطلب": "Order Not Found",
+  "تحقق من حالة الاتصال أو أعد إرسال الطلب.": "Please check your connection or place a new order.",
+  "الوقت الإجمالي للتوصيل:": "Total Delivery Time:",
+  "الوقت الكلي منذ تقديم الطلب:": "Total Elapsed Time:",
+  "الحالة الحالية": "Current Status",
+  "تم إلغاء الطلب": "Order Cancelled",
+  "يرجى التواصل مع الكابتن للمساعدة": "Please contact the captain for assistance",
+  "شكراً لك! تم استلام تقييمك بنجاح": "Thank you! Your feedback has been submitted",
+  "تقييمك يهمنا! قيّم جودة الطلب والخدمة *": "Rate Your Experience (Required) *",
+  "يرجى اختيار عدد النجوم لإرسال التقييم لقسم الجودة": "Select a star rating to submit your review",
+  "أضف تعليقك أو ملاحظاتك حول جودة الطعام وسرعة التقديم...": "Share comments on food quality or service speed...",
+  "الاسم (اختياري)": "Name (Optional)",
+  "رقم الهاتف (اختياري)": "Phone (Optional)",
+  "جاري إرسال التقييم...": "Submitting...",
+  "إرسال التقييم الآن": "Submit Rating",
+  "ملخص الأصناف المطلوبة": "Ordered Items Summary",
+  "إغلاق ومتابعة التصفح": "Close & Continue Browsing",
+  "تم الطلب عبر نظام الطلب الذاتي (باركود العميل)": "Ordered via Self-Service QR Menu",
+  "طلب ذاتي عبر باركود العميل": "Customer QR Self-Order",
+  "طلب سفري / عام": "Takeaway / General Order",
+  "طلب عام / بدون طاولة": "General Order / No Table",
+  "طاولة عامة": "General Table",
+
+  // Menu Categories, Items, Zones, Badges, Options & Additions
+  "البرجر والسندويتشات": "Burgers & Sandwiches",
+  "برجر وساندويتشات": "Burgers & Sandwiches",
+  "المشويات واللحوم": "Grills & Meats",
+  "مشويات": "Charcoal Grills",
+  "المشروبات والعصائر": "Drinks & Fresh Juices",
+  "مشروبات": "Beverages & Drinks",
+  "مشروبات باردة": "Cold Drinks",
+  "مشروبات ساخنة": "Hot Drinks",
+  "الحلويات والمقبلات": "Desserts & Appetizers",
+  "حلويات": "Desserts",
+  "مقبلات": "Appetizers & Sides",
+  "بيتزا": "Artisan Pizza",
+  "سلطات": "Fresh Salads",
+  "برجر المطعم الخاص": "Juba Signature Burger",
+  "تشيز برجر دبل": "Double Cheeseburger",
+  "مشاوي كباب وكفته": "Mixed Kebab & Kofta Grill",
+  "فرخة مشوية عالفحم": "Charcoal Grilled Chicken",
+  "فراخ مشوية": "Charcoal Grilled Chicken",
+  "عصير مانجو طازج": "Fresh Mango Juice",
+  "بيبسي / كوكاكولا": "Pepsi / Coca-Cola",
+  "بطاطس مقلية": "Crispy French Fries",
+  "كنافة بالقشطة": "Kunafa with Cream",
+  "بيتزا سوبر سوبريم": "Super Supreme Pizza",
+  "بيتزا مارجريتا": "Margherita Pizza",
+  "بيتزا بيبروني": "Pepperoni Pizza",
+  "برجر لحم فاخر": "Gourmet Beef Burger",
+  "برجر دجاج مقرمش": "Crispy Chicken Burger",
+  "ساندويتش شاورما": "Shawarma Wrap",
+  "مشاوي مشكل": "Mixed Grill Platter",
+  "كباب لحم": "Lamb Kebab",
+  "سلطة سيزر بالدجاج": "Chicken Caesar Salad",
+  "سلطة يونانية": "Greek Salad",
+  "حمص بالطحينة": "Hummus with Tahini",
+  "بابا غنوج": "Baba Ghanoush",
+  "كوكاكولا": "Coca-Cola",
+  "عصير برتقال طازج": "Fresh Orange Juice",
+  "شاي بالنعناع": "Mint Tea",
+  "قهوة تركي": "Turkish Coffee",
+  "أم علي": "Om Ali Dessert",
+  "بسبوسة": "Basbousa",
+  "شاورما عربي": "Arabic Shawarma",
+  "شاورما لحم": "Beef Shawarma",
+  "شاورما دجاج": "Chicken Shawarma",
+  "مياه معدنية": "Mineral Water",
+  "مياه معدنية صغيرة": "Bottled Water",
+  "ماء معدني": "Mineral Water",
+  "الصالة الداخلية": "Indoor Hall",
+  "التراس الخارجي": "Outdoor Terrace",
+  "قسم العائلات": "Family Section",
+  "الحديقة": "Garden Area",
+  "طاولة الحديقة": "Garden Table",
+  "الأكثر مبيعاً": "Best Seller",
+  "جديد": "New",
+  "بارد": "Cold",
+  "درجة حرارة الغرفة": "Room Temperature",
+  "ساخن / دافئ": "Warm / Hot",
+  "مع كوب": "With Cup",
+  "مع ثلج": "With Ice",
+  "بدون ثلج": "No Ice",
+  "بارد جداً": "Chilled",
+  "سادة (بدون سكر)": "No Sugar",
+  "سكر مضبوط": "Medium Sugar",
+  "سكر زيادة": "Extra Sugar",
+  "نعناع إضافي": "Extra Mint",
+  "بدون بصل": "No Onion",
+  "بدون فلفل": "No Pepper",
+  "بدون زيتون": "No Olives",
+  "عجينة رفيعة": "Thin Crust",
+  "تحمير إضافي": "Well Done",
+  "بدون طماطم": "No Tomato",
+  "بدون مخلل": "No Pickles",
+  "سبايسي (حار)": "Spicy",
+  "سوى كامل": "Well Done",
+  "سوى متوسط": "Medium",
+  "تتبيلة حارة": "Spicy Seasoning",
+  "الصوص جانبي": "Dressing on Side",
+  "ليمون إضافي": "Extra Lemon",
+  "مقرمش": "Extra Crispy",
+  "زيت أقل": "Light Oil",
+  "بدون شطة": "No Chili",
+  "شربات خفيف": "Light Syrup",
+  "شربات زيادة": "Extra Syrup",
+  "تقديم دافئ": "Serve Warm",
+  "جبنة موزاريلا إضافية": "Extra Mozzarella",
+  "بصل إضافي": "Extra Onion",
+  "فلفل إضافي": "Extra Pepper",
+  "زيتون إضافي": "Extra Olives",
+  "بيبروني إضافي": "Extra Pepperoni",
+  "شريحة جبنة شيدر إضافية": "Extra Cheddar",
+  "بطاطس مقلية جانبية": "Side Fries",
+  "طحينة إضافية": "Extra Tahini",
+  "خبز إضافي": "Extra Bread",
+  "صوص سيزر إضافي": "Extra Dressing",
+  "جبنة فيتا إضافية": "Extra Feta",
+  "قشطة إضافية": "Extra Cream",
+
+  // Captain, TableOrderModal, POS, Oven & Admin Orders UI
+  "إدارة ومتابعة الطلبات": "Orders Management & Tracking",
+  "تم التسليم": "Delivered",
+  "تسليم": "Deliver",
+  "تم التحديث": "Updated",
+  "تم تحديث حالة الطلب بنجاح.": "Order status updated successfully.",
+  "تم الحذف": "Deleted",
+  "تم حذف الطلب بنجاح.": "Order deleted successfully.",
+  "تم حذف جميع الطلبات نهائياً بنجاح.": "All orders deleted permanently.",
+  "فشل حذف جميع الطلبات": "Failed to delete all orders",
+  "تم التعديل": "Edited",
+  "تم تحديث الطلب بنجاح.": "Order updated successfully.",
+  "تعديل الطلب": "Edit Order",
+  "حذف الطلب": "Delete Order",
+  "فشل تعديل الطلب": "Failed to update order",
+  "هل أنت متأكد من حذف جميع الطلبات؟": "Are you sure you want to delete all orders?",
+  "سيتم حذف كافة الطلبات من قاعدة البيانات نهائياً.": "All orders will be permanently deleted from the database.",
+  "حذف الكل": "Delete All",
+  "لا توجد طلبات مطابقة للبحث الحالي.": "No orders match the current filter.",
+  "متاح": "Available",
+  "مشغول": "Occupied",
+  "محجوز": "Reserved",
+  "تنظيف": "Cleaning",
+  "يطلب الفاتورة": "Requesting Bill",
+  "الحساب": "Bill",
+  "تمت الاستجابة": "Responded",
+  "تمت الاستجابة ومسح إشعارات استدعاء الكابتن وطلب الفاتورة.": "Responded and cleared table assistance alerts.",
+  "تم تحديث حالة الطاولة بنجاح.": "Table status updated successfully.",
+  "تم حذف الطلب من الطاولة وقاعدة البيانات وإعادة الطاولة إلى متاح.": "Order deleted and table reset to Available.",
+  "تم تسجيل وقت التسليم الفعلي للعميل وتنبيه صفحة التتبع بالتقييم.": "Delivery timestamp recorded and customer tracker notified.",
+  "تم مسح كافة الطلبات المعلقة نهائياً من الجهاز وقاعدة البيانات وإعادة جميع الطاولات إلى متاح.":
+    "All pending orders permanently cleared and all tables reset to Available.",
+  "طباعة جميع رموز QR للطاولات (6 طاولات في كل صفحة)": "Print All Table QR Codes (6 tables per page)",
+  "مسودة محفوظة بدون أصناف": "Draft saved without items",
+  "مسودة 📝": "Draft 📝",
+  "في انتظار الدفع 💰": "Awaiting Payment 💰",
+  "جاهز للتحصيل": "Ready for Settlement",
+  "الطاولة قيد التنظيف بعد الدفع": "Table is being cleaned after payment",
+  "تم تحصيل الفاتورة بالكاشير": "Invoice paid at Cashier",
+  "لا توجد طاولات مضافة في النظام حالياً": "No tables are currently added in the system",
+  "طلب مستعجل ⚡": "Rush Order ⚡",
+  "بدون بصل في الطلب": "No Onion",
+  "صوصات خارجية": "Sauces on Side",
+  "تقديم المشروبات أولاً": "Serve Drinks First",
+  "تغليف سفري": "Takeaway Packaging",
+  "تم إلغاء ومسح الطلب": "Order cancelled and cleared",
+  "برجاء اختيار صنف واحد على الأقل قبل الإرسال للمطبخ": "Please select at least one item before sending to kitchen",
+  "تم الإرسال إلى المطبخ والفرن 👨‍🍳": "Sent to Kitchen & Oven 👨‍🍳",
+  "تعذر إرسال الطلب للمطبخ": "Could not send order to kitchen",
+  "تم الإرسال للكاشير 🚀": "Sent to Cashier 🚀",
+  "تم تأكيد تسليم الطلب للعميل ✅": "Order delivery confirmed ✅",
+  "تفاصيل وإتمام الطلب": "Order Details & Checkout",
+  "لا توجد أصناف مطابقة": "No matching items",
+  "تعديل الخيارات والإضافات": "Customize Options & Add-ons",
+  "عملة ومعامل الطلب": "Order Currency & Exchange Rate",
+  "صفحة إتمام وتخصيص الطلب (إضافات / ملاحظات / مسودة)": "Order Checkout & Customization (Add-ons / Notes / Draft)",
+  "مراجعة الأصناف والتخصيصات مع العميل": "Review items and customizations with customer",
+  "ملاحظات الطاولة أو المطبخ...": "Table or kitchen notes...",
+  "عدد الأصناف": "Items Count",
+  "حفظ مسودة": "Save Draft",
+  "إلغاء الطلب": "Cancel Order",
+  "تأكيد تسليم الطلب للعميل": "Confirm Delivery to Customer",
+  "مستقبل طلبات العملاء الذاتية (QR) وتنبيهات الطاولات نشط هنا في شاشة الكابتن":
+    "Customer QR self-orders & table assistance monitor is active here",
+  "لا توجد طلبات معلقة حالياً": "No pending orders right now",
+  "تجربة الجرس": "Test Bell",
+  "تنبيهات الطاولات المباشرة": "Live Table Assistance Alerts",
+  "طلب الحساب / الفاتورة": "Bill Request",
+  "استدعاء الكابتن للطاولة": "Call Captain to Table",
+  "طلبات العملاء الذاتية عبر الباركود (QR)": "Customer QR Self-Orders",
+  "التنبيه الصوتي مفعّل": "Sound Alerts On",
+  "التنبيه الصوتي مكتوم": "Sound Alerts Muted",
+  "تم الإرسال للمطبخ ✓": "Sent to Kitchen ✓",
+  "إرسال للمطبخ": "Send to Kitchen",
+  "أُرسل للكاشير (بانتظار الدفع) ✓": "Sent to Cashier (Awaiting Payment) ✓",
+  "فتح الطاولة": "Open Table",
+  "رفض": "Reject",
+  "شاشة الفرن والمطبخ (KDS)": "Kitchen & Oven Display (KDS)",
+  "يرجى مراجعة شاشة المطبخ وتجهيز الطلب فوراً.": "Please check the kitchen screen and prepare the order immediately.",
+  "شاشة المطبخ (KDS) — تنبيه متزامن": "Kitchen Display (KDS) — Synced Alert",
+  "Restocash — يعمل حتى مع قفل الشاشة في الجيب": "Restocash — Works even with locked screen in pocket",
+  "تم تحديث حالة الطلب إلى جاهز للتسليم.": "Order status updated to Ready for Delivery.",
+  "تم حذف الطلب وإلغاؤه نهائياً بنجاح.": "Order permanently deleted and cancelled.",
+  "تم حذف كافة الطلبات": "All Orders Deleted",
+  "تم مسح وإلغاء جميع الطلبات المعلقة نهائياً من النظام وقاعدة البيانات.":
+    "All pending orders permanently cleared from system and database.",
+  "تم تحديث بيانات الطلب بنجاح.": "Order details updated successfully.",
+  "تم إيقاف وضع الجيب": "Pocket Mode Disabled",
+  "التنبيهات الصوتية ستعمل عند فتح الشاشة فقط.": "Sound alerts will play only while screen is open.",
+  "تم تفعيل تنبيه الجيب والشاشة المقفولة": "Pocket & Lock-Screen Alert Enabled",
+  "سيظل التنبيه الصوتي وإشعار الهاتف متزامناً مع المطبخ حتى عند إطفاء الشاشة أو وضع الهاتف في الجيب.":
+    "Audio alerts and notifications will stay synced even with screen locked in pocket.",
+  "يبقي صوت المطبخ وإشعارات الهاتف متزامنة حتى عند قفل الشاشة":
+    "Keeps kitchen audio and phone notifications synced even when screen is locked",
+  "الشاشة المقفولة متزامنة ✓": "Lock-Screen Synced ✓",
+  "وضع الجيب نشط ✓": "Pocket Mode Active ✓",
+  "تفعيل تنبيه الجيب والشاشة المقفولة": "Enable Pocket & Lock-Screen Alert",
+  "🔔 اختبار تنبيه المطبخ المتزامن": "🔔 Test Synced Kitchen Alert",
+  "صوت وإشعار المطبخ يعمل بنجاح حتى مع الشاشة المقفولة.":
+    "Kitchen sound and notification work even with screen locked.",
+  "تم إرسال تنبيه تجريبي": "Test Alert Sent",
+  "تم تشغيل صوت المطبخ + إشعار الهاتف التجريبي.": "Played kitchen sound + test mobile notification.",
+  "الصوت يعمل": "Sound On",
+  "لا توجد طلبات معلقة في الفرن حالياً": "No pending orders in oven right now",
+  "ملاحظات أو تعليمات خاصة...": "Special notes or instructions...",
+  "لا توجد تعليمات تحضير مسجلة لهذا الصنف.": "No preparation instructions recorded for this item.",
+  "الكمية المطلوبة بالطلب:": "Ordered Quantity:",
+  "تخصيصات العميل على هذا الطلب": "Customer Customizations on This Order",
+  "طريقة وخطوات التحضير": "Preparation Method & Steps",
+  "لا توجد مسببات حساسية مسجلة": "No allergens recorded",
+  "الفرن": "Oven",
+  "نظام نقطة بيع Restocash لإدارة الأصناف والطلبات والفواتير.": "Restocash POS for managing items, orders, and invoices.",
+  "لا توجد وردية مطعم مفتوحة حالياً! يجب فتح وردية أولاً لتسجيل المبيعات.":
+    "No restaurant shift is currently open! Please open a shift first to record sales.",
+  "بعض المكونات غير متوفرة في مخزن الفرن والمطبخ. سيتم الخصم بالسالب.":
+    "Some ingredients are out of stock in kitchen warehouse. Stock will be deducted negatively.",
+  "خدمة صالة:": "Dine-in Service:",
+  "رسوم توصيل:": "Delivery Fee:",
+  "خدمة الصالة": "Dine-in Service",
+  "رسوم التوصيل": "Delivery Fee",
+  "تم تصفير المبيعات وحذف كافة الطلبات المعلقة نهائياً 🧹": "Sales reset and all pending orders cleared 🧹",
+  "تم مسح جميع الطلبات والعمليات المعلقة من النظام وقاعدة البيانات ومزامنة المسح مع كل الأجهزة.":
+    "All pending orders and operations cleared and synced across devices.",
+  "حدث خطأ أثناء التصفير": "Error while resetting",
+  "تعذر تحميل الطلبات:": "Could not load orders:",
+  "لا توجد طلبات لتصديرها": "No orders to export",
+  "عدد الأصناف": "Items Count",
+  "الملخص": "Summary",
+  "وضع المعاينة (الوردية مغلقة)": "Preview Mode (Shift Closed)",
+  "بيانات الوردية النشطة": "Active Shift Details",
+  "تبديل / إدارة الوردية": "Switch / Manage Shift",
+  "الدخول للوردية النشطة": "Enter Active Shift",
+  "مرحباً بك في نظام نقاط البيع": "Welcome to Point of Sale",
+  "محدد": "Selected",
+  "تخصيص الخيارات والملاحظة...": "Customize options & note...",
+  "يجب فتح وردية أولاً (اضغط لفتح وردية)": "Open a shift first (click to open shift)",
+  "طباعة مباشرة": "Direct Print",
+  "تم إرسال الإيصال مباشرة إلى الطابعة الحرارية المتصلة 🖨️": "Receipt sent directly to connected thermal printer 🖨️",
+  "جاري إرسال أمر الطباعة": "Sending print command",
+  "جاري فتح نافذة طباعة الإيصال 🖨️": "Opening receipt print window 🖨️",
+  "ويف / معفاة (0.00)": "Waived / Complimentary (0.00)",
+  "فواتير وورديات المطعم": "Restaurant Invoices & Shifts",
+  "تم تصدير التقرير إلى Excel": "Report exported to Excel",
+  "تعذر تصدير ملف Excel": "Failed to export Excel file",
+  "تقرير ورديات وفواتير كاشير المطعم": "Restaurant Cashier Shifts & Invoices Report",
+  "إجمالي الفواتير": "Total Invoices",
+  "الفواتير المكتملة": "Completed Invoices",
+  "المرتجعات": "Returns / Refunds",
+  "ويف / معفاة (القيمة 0.00 — بدون إرجاع المخزون)": "Waived / Complimentary (0.00 — No Inventory Return)",
+  "بحث برقم الفاتورة أو الوردية أو الكاشير...": "Search by invoice #, shift, or cashier...",
+  "مغلقة": "Closed",
+  "بطاقة بنكية": "Bank Card",
+  "إجراء": "Action",
+  "مكون": "Ingredient",
+  "الاسم بالعربية": "Arabic Name",
+  "مبلغ": "Amount",
+  "رقم": "Number",
+  "منذ": "Ago",
+  "الآن": "Now",
+  "نعم": "Yes",
+  "لا": "No",
+  "أو": "or",
+  "و": "and",
+  "من": "from",
+  "إلى": "to",
+  "في": "in",
+  "مع": "with",
+  "عن": "for",
+  "حسب": "by",
+  "بدون": "Without",
+  "عام": "General",
+  "خاص": "Private",
+  "جديد": "New",
+  "حالي": "Current",
+  "سابق": "Previous",
+  "نشط": "Active",
+  "مفتوح": "Open",
+  "مغلق": "Closed",
+  "مغلق / مقفل": "Closed",
+  "فوري": "Instant",
+  "مباشر": "Direct",
+  "تلقائي": "Auto",
+  "يدوي": "Manual",
+  "دقيقة": "min",
+  "دقائق": "mins",
+  "ثانية": "sec",
+  "ثواني": "secs",
+  "ساعة": "hour",
+  "ساعات": "hours",
 };
 
 const ARABIC_CHAR_REGEX = /[\u0600-\u06FF]/;
+const ARABIC_WORD_REGEX = /[\u0600-\u06FF]+/g;
+
+// Word-level fallback lexicon (used when compound sentences still contain single Arabic words)
+const ARABIC_WORD_FALLBACK: Record<string, string> = {
+  طاولة: "Table",
+  طاولات: "Tables",
+  صالة: "Hall",
+  داخلية: "Indoor",
+  خارجية: "Outdoor",
+  تراس: "Terrace",
+  عائلات: "Families",
+  حديقة: "Garden",
+  مطعم: "Restaurant",
+  مطبخ: "Kitchen",
+  فرن: "Oven",
+  كابتن: "Captain",
+  كاشير: "Cashier",
+  عميل: "Customer",
+  عملاء: "Customers",
+  زبون: "Customer",
+  طلب: "Order",
+  طلبات: "Orders",
+  صنف: "Item",
+  أصناف: "Items",
+  اصناف: "Items",
+  فئة: "Category",
+  فئات: "Categories",
+  قسم: "Section",
+  أقسام: "Sections",
+  سلة: "Cart",
+  فاتورة: "Invoice",
+  فواتير: "Invoices",
+  إيصال: "Receipt",
+  ايصال: "Receipt",
+  سند: "Voucher",
+  سندات: "Vouchers",
+  قيد: "Entry",
+  قيود: "Entries",
+  خزينة: "Treasury",
+  خزنة: "Safe",
+  خزائن: "Treasuries",
+  وردية: "Shift",
+  ورديات: "Shifts",
+  شيفت: "Shift",
+  مخزن: "Warehouse",
+  مخازن: "Warehouses",
+  مستودع: "Warehouse",
+  مورد: "Supplier",
+  موردين: "Suppliers",
+  موظف: "Employee",
+  موظفين: "Employees",
+  مستخدم: "User",
+  مستخدمين: "Users",
+  عقد: "Contract",
+  عقود: "Contracts",
+  محل: "Shop",
+  محلات: "Shops",
+  وحدة: "Unit",
+  مستأجر: "Tenant",
+  إيجار: "Rent",
+  تأمين: "Deposit",
+  حساب: "Account",
+  حسابات: "Accounts",
+  تقرير: "Report",
+  تقارير: "Reports",
+  رصيد: "Balance",
+  أرصدة: "Balances",
+  مبلغ: "Amount",
+  قيمة: "Value",
+  إجمالي: "Total",
+  صافي: "Net",
+  فرعي: "Subtotal",
+  ضريبة: "Tax",
+  خصم: "Discount",
+  عملة: "Currency",
+  عملات: "Currencies",
+  معامل: "Rate",
+  صرف: "Exchange",
+  سعر: "Price",
+  أسعار: "Prices",
+  تكلفة: "Cost",
+  ربح: "Profit",
+  كمية: "Quantity",
+  عدد: "Count",
+  رقم: "No.",
+  كود: "Code",
+  باركود: "Barcode",
+  اسم: "Name",
+  بيان: "Description",
+  وصف: "Description",
+  ملاحظة: "Note",
+  ملاحظات: "Notes",
+  تفاصيل: "Details",
+  حالة: "Status",
+  تاريخ: "Date",
+  وقت: "Time",
+  مدة: "Duration",
+  فترة: "Period",
+  يوم: "Day",
+  أيام: "Days",
+  شهر: "Month",
+  سنة: "Year",
+  اليوم: "Today",
+  أمس: "Yesterday",
+  الآن: "Now",
+  دقيقة: "min",
+  دقائق: "mins",
+  ثانية: "sec",
+  ساعة: "hr",
+  جديد: "New",
+  قديم: "Old",
+  حالي: "Current",
+  سابق: "Previous",
+  قادم: "Next",
+  تالي: "Next",
+  مفتوح: "Open",
+  مفتوحة: "Open",
+  مغلق: "Closed",
+  مغلقة: "Closed",
+  مقفل: "Locked",
+  مقفلة: "Locked",
+  نشط: "Active",
+  نشطة: "Active",
+  متاح: "Available",
+  متاحة: "Available",
+  مشغول: "Occupied",
+  محجوز: "Reserved",
+  تنظيف: "Cleaning",
+  جاهز: "Ready",
+  جاهزة: "Ready",
+  معلق: "Pending",
+  معلقة: "Pending",
+  تحضير: "Prep",
+  تجهيز: "Prep",
+  مكتمل: "Completed",
+  مكتملة: "Completed",
+  ملغي: "Cancelled",
+  مرتجع: "Return",
+  مرتجعات: "Returns",
+  مسودة: "Draft",
+  معتمد: "Approved",
+  مرحل: "Posted",
+  مرحلة: "Posted",
+  مرسل: "Sent",
+  إرسال: "Send",
+  تسليم: "Deliver",
+  استلام: "Receive",
+  تحصيل: "Collect",
+  دفع: "Pay",
+  سداد: "Payment",
+  قبض: "Receipt",
+  تحويل: "Transfer",
+  ترحيل: "Post",
+  حفظ: "Save",
+  تعديل: "Edit",
+  تحديث: "Update",
+  إضافة: "Add",
+  حذف: "Delete",
+  إزالة: "Remove",
+  إلغاء: "Cancel",
+  تأكيد: "Confirm",
+  رفض: "Reject",
+  إغلاق: "Close",
+  فتح: "Open",
+  عرض: "View",
+  معاينة: "Preview",
+  طباعة: "Print",
+  تصدير: "Export",
+  استيراد: "Import",
+  بحث: "Search",
+  تصفية: "Filter",
+  فلترة: "Filter",
+  تحديد: "Select",
+  اختيار: "Select",
+  اختر: "Select",
+  تنبيه: "Alert",
+  إشعار: "Notification",
+  صوت: "Sound",
+  جرس: "Bell",
+  مفعل: "Enabled",
+  معطل: "Disabled",
+  مكتوم: "Muted",
+  متزامن: "Synced",
+  متصل: "Online",
+  غير: "Not",
+  لا: "No",
+  نعم: "Yes",
+  كل: "All",
+  جميع: "All",
+  كافة: "All",
+  أي: "Any",
+  بعض: "Some",
+  فقط: "Only",
+  أيضاً: "Also",
+  بين: "Between",
+  من: "from",
+  إلى: "to",
+  في: "in",
+  على: "on",
+  عن: "about",
+  مع: "with",
+  بدون: "No",
+  قبل: "before",
+  بعد: "after",
+  خلال: "during",
+  عند: "at",
+  أو: "or",
+  و: "and",
+  تم: "Completed",
+  فشل: "Failed",
+  تعذر: "Could not",
+  خطأ: "Error",
+  تحذير: "Warning",
+  نجاح: "Success",
+  بنجاح: "successfully",
+  يرجى: "Please",
+  برجاء: "Please",
+  تأكد: "Ensure",
+  أدخل: "Enter",
+  إدخال: "Entry",
+  اضغط: "Click",
+  انقر: "Click",
+  لـ: "for",
+  بـ: "with",
+  كـ: "as",
+  هنا: "here",
+  هذا: "this",
+  هذه: "this",
+  تلك: "that",
+  ذلك: "that",
+  سفري: "Takeaway",
+  توصيل: "Delivery",
+  محلي: "Local",
+  سحابي: "Cloud",
+  مباشر: "Direct",
+  فوري: "Instant",
+  تلقائي: "Auto",
+  يدوي: "Manual",
+  نقدي: "Cash",
+  كاش: "Cash",
+  بطاقة: "Card",
+  شبكة: "POS",
+  فيزا: "Visa",
+  بنك: "Bank",
+  بنكي: "Bank",
+  بنكية: "Bank",
+  محفظة: "Wallet",
+  آجل: "Credit",
+  دولار: "USD",
+  أمريكي: "US",
+  جنيه: "Pound",
+  مصري: "Egyptian",
+  سوداني: "Sudanese",
+  جنوب: "South",
+  السودان: "Sudan",
+  // Culinary words
+  برجر: "Burger",
+  تشيز: "Cheese",
+  جبنة: "Cheese",
+  جبن: "Cheese",
+  موزاريلا: "Mozzarella",
+  شيدر: "Cheddar",
+  فيتا: "Feta",
+  بيتزا: "Pizza",
+  سوبريم: "Supreme",
+  مارجريتا: "Margherita",
+  بيبروني: "Pepperoni",
+  ساندويتش: "Sandwich",
+  شاورما: "Shawarma",
+  كباب: "Kebab",
+  كفتة: "Kofta",
+  مشاوي: "Grills",
+  مشوي: "Grilled",
+  مشوية: "Grilled",
+  مقلي: "Fried",
+  مقلية: "Fried",
+  مقرمش: "Crispy",
+  لحم: "Beef",
+  بقري: "Beef",
+  ضاني: "Lamb",
+  دجاج: "Chicken",
+  فراخ: "Chicken",
+  فرخة: "Chicken",
+  سمك: "Fish",
+  جمبري: "Shrimp",
+  أرز: "Rice",
+  مكرونة: "Pasta",
+  باستا: "Pasta",
+  بطاطس: "Fries",
+  سلطة: "Salad",
+  شوربة: "Soup",
+  حمص: "Hummus",
+  طحينة: "Tahini",
+  بابا: "Baba",
+  غنوج: "Ghanoush",
+  خبز: "Bread",
+  عيش: "Bread",
+  صاج: "Saj",
+  بصل: "Onion",
+  طماطم: "Tomato",
+  فلفل: "Pepper",
+  خيار: "Cucumber",
+  خس: "Lettuce",
+  زيتون: "Olives",
+  مشروم: "Mushroom",
+  ثوم: "Garlic",
+  صوص: "Sauce",
+  كاتشب: "Ketchup",
+  مايونيز: "Mayonnaise",
+  شطة: "Chili",
+  ليمون: "Lemon",
+  نعناع: "Mint",
+  زيت: "Oil",
+  ملح: "Salt",
+  سكر: "Sugar",
+  عصير: "Juice",
+  مانجو: "Mango",
+  برتقال: "Orange",
+  فراولة: "Strawberry",
+  جوافة: "Guava",
+  رمان: "Pomegranate",
+  ليموناضة: "Lemonade",
+  بيبسي: "Pepsi",
+  سبرايت: "Sprite",
+  فانتا: "Fanta",
+  ماء: "Water",
+  مياه: "Water",
+  معدنية: "Mineral",
+  ثلج: "Ice",
+  كوب: "Cup",
+  شاي: "Tea",
+  قهوة: "Coffee",
+  تركي: "Turkish",
+  اسبريسو: "Espresso",
+  كابتشينو: "Cappuccino",
+  لاتيه: "Latte",
+  نسكافيه: "Nescafe",
+  حليب: "Milk",
+  لبن: "Milk",
+  كنافة: "Kunafa",
+  بسبوسة: "Basbousa",
+  قشطة: "Cream",
+  عسل: "Honey",
+  شيكولاتة: "Chocolate",
+  فانيليا: "Vanilla",
+  آيس: "Ice",
+  كريم: "Cream",
+  كيك: "Cake",
+  تورتة: "Cake",
+  دبل: "Double",
+  كبير: "Large",
+  وسط: "Medium",
+  صغير: "Small",
+  وجبة: "Meal",
+  كومبو: "Combo",
+  طازج: "Fresh",
+  طازجة: "Fresh",
+  باردة: "Cold",
+  ساخن: "Hot",
+  ساخنة: "Hot",
+  دافئ: "Warm",
+  سادة: "Plain",
+  حار: "Spicy",
+  إضافي: "Extra",
+  إضافية: "Extra",
+  زيادة: "Extra",
+  جانبي: "Side",
+  جانبية: "Side",
+  عائلي: "Family",
+  خاصة: "Special",
+  خاص: "Special",
+  فاخر: "Gourmet",
+  عربي: "Arabic",
+  عربية: "Arabic",
+};
+
+const ARABIC_LETTER_TRANSLIT: Record<string, string> = {
+  ا: "a",
+  أ: "a",
+  إ: "e",
+  آ: "a",
+  ء: "",
+  ؤ: "o",
+  ئ: "e",
+  ب: "b",
+  ت: "t",
+  ث: "th",
+  ج: "g",
+  ح: "h",
+  خ: "kh",
+  د: "d",
+  ذ: "dh",
+  ر: "r",
+  ز: "z",
+  س: "s",
+  ش: "sh",
+  ص: "s",
+  ض: "d",
+  ط: "t",
+  ظ: "z",
+  ع: "a",
+  غ: "gh",
+  ف: "f",
+  ق: "q",
+  ك: "k",
+  ل: "l",
+  م: "m",
+  ن: "n",
+  ه: "h",
+  ة: "a",
+  و: "w",
+  ي: "y",
+  ى: "a",
+  "٠": "0",
+  "١": "1",
+  "٢": "2",
+  "٣": "3",
+  "٤": "4",
+  "٥": "5",
+  "٦": "6",
+  "٧": "7",
+  "٨": "8",
+  "٩": "9",
+  "،": ",",
+  "؛": ";",
+  "؟": "?",
+};
+
+function transliterateArabicWord(word: string): string {
+  const clean = word.replace(/[\u064B-\u065F\u0670\u0640]/g, "");
+  if (!clean) return "";
+
+  const normalized = normalizeArabicKey(clean);
+  if (ARABIC_WORD_FALLBACK[clean]) return ARABIC_WORD_FALLBACK[clean];
+  if (ARABIC_WORD_FALLBACK[normalized]) return ARABIC_WORD_FALLBACK[normalized];
+
+  // Try stripping common single-letter or "ال" prefixes
+  if (clean.startsWith("ال") && clean.length > 3) {
+    const stem = clean.slice(2);
+    const stemNorm = normalizeArabicKey(stem);
+    if (ARABIC_WORD_FALLBACK[stem]) return ARABIC_WORD_FALLBACK[stem];
+    if (ARABIC_WORD_FALLBACK[stemNorm]) return ARABIC_WORD_FALLBACK[stemNorm];
+  }
+  const prefixMap: Record<string, string> = {
+    و: "and ",
+    ب: "with ",
+    ل: "for ",
+    ك: "as ",
+  };
+  const firstChar = clean[0];
+  if (prefixMap[firstChar] && clean.length > 2) {
+    const rest = clean.slice(1);
+    const restStem = rest.startsWith("ال") && rest.length > 3 ? rest.slice(2) : rest;
+    const hit =
+      ARABIC_WORD_FALLBACK[rest] ||
+      ARABIC_WORD_FALLBACK[normalizeArabicKey(rest)] ||
+      ARABIC_WORD_FALLBACK[restStem] ||
+      ARABIC_WORD_FALLBACK[normalizeArabicKey(restStem)];
+    if (hit) return `${prefixMap[firstChar]}${hit}`;
+  }
+
+  let out = "";
+  for (const ch of clean) {
+    out += ARABIC_LETTER_TRANSLIT[ch] ?? "";
+  }
+  if (!out) return "";
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
+function normalizeArabicDigitsAndPunctuation(str: string): string {
+  return str
+    .replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)))
+    .replace(/،/g, ", ")
+    .replace(/؛/g, "; ")
+    .replace(/؟/g, "?");
+}
+
+function applyPatternTranslations(str: string): string {
+  let out = normalizeArabicDigitsAndPunctuation(str);
+  out = out
+    .replace(/\[طاولة:\s*([^\]]+)\]/g, (_, n) => `[Table: ${n.trim() === "سفري" || n.trim() === "عام" ? "Takeaway" : n.trim()}]`)
+    .replace(/\[المكان:\s*([^\]]+)\]/g, (_, z) => `[Zone: ${z.trim()}]`)
+    .replace(/\[العميل:\s*([^\]]+)\]/g, (_, c) => `[Customer: ${c.trim()}]`)
+    .replace(/طاولة\s*(?:رقم|#)?\s*[:#]?\s*(\d+)/g, "Table $1")
+    .replace(/منذ\s*(\d+)\s*(?:دقيقة|دقائق|د)\b/g, "$1m ago")
+    .replace(/(\d+)\s*د(?![\u0600-\u06FFa-zA-Z])/g, "$1m")
+    .replace(/(\d+)\s*ث(?![\u0600-\u06FFa-zA-Z])/g, "$1s")
+    .replace(/(\d+)\s*س(?![\u0600-\u06FFa-zA-Z])/g, "$1h")
+    .replace(/(\d+)\s*(?:طلب\s*نشط|طلبات\s*نشطة)/g, "$1 Active Orders")
+    .replace(/(\d+)\s*(?:طلب مسجل|طلبات|طلب)/g, (_, n) => `${n} ${Number(n) === 1 ? "Order" : "Orders"}`)
+    .replace(/(\d+)\s*(?:صنف\s*مخزني|أصناف|اصناف|صنف)/g, (_, n) => `${n} ${Number(n) === 1 ? "Item" : "Items"}`)
+    .replace(/(\d+)\s*حجز\s*محم[ّ]?ل/g, "$1 reservations loaded")
+    .replace(/ج\.ج\.س|ج\.س/g, "SSP")
+    .replace(/ج\.م/g, "EGP")
+    .replace(/(\d[\d,.]*)\s*متر(?:\s*مربع)?/g, "$1 sqm");
+  return out;
+}
 
 function normalizeArabicKey(str: string): string {
   return str
@@ -2493,7 +3376,7 @@ const nodeOriginalTextMap = new WeakMap<Node, string>();
 const nodeLastTranslatedMap = new WeakMap<Node, string>();
 const elementOriginalAttributesMap = new WeakMap<
   HTMLElement,
-  { placeholder?: string; title?: string; ariaLabel?: string }
+  { placeholder?: string; title?: string; ariaLabel?: string; alt?: string }
 >();
 
 export class TranslationService {
@@ -2572,10 +3455,19 @@ export class TranslationService {
       return `${leading}${directHit}${trailing}`;
     }
 
-    let translated = arabicText;
+    let translated = applyPatternTranslations(arabicText);
+
+    const postPatternTrimmed = translated.trim();
+    const postPatternHit =
+      AR_TO_EN_DICTIONARY[postPatternTrimmed] ||
+      NORMALIZED_AR_TO_EN[normalizeArabicKey(postPatternTrimmed)];
+    if (postPatternHit) {
+      return postPatternHit;
+    }
+
     for (const [arPhrase, enPhrase] of PHRASE_ENTRIES) {
       if (translated.includes(arPhrase)) {
-        translated = translated.split(arPhrase).join(enPhrase);
+        translated = translated.split(arPhrase).join(` ${enPhrase} `);
       }
     }
 
@@ -2587,7 +3479,12 @@ export class TranslationService {
       }
     }
 
-    return translated;
+    // Guarantee ZERO remaining Arabic characters in English output
+    if (ARABIC_CHAR_REGEX.test(translated)) {
+      translated = translated.replace(ARABIC_WORD_REGEX, (word) => transliterateArabicWord(word));
+    }
+
+    return translated.replace(/\s{2,}/g, " ").trim();
   }
 
   /**
@@ -2725,11 +3622,11 @@ export class TranslationService {
         }
       });
 
-      // Handle title & aria-label on el and its descendants
+      // Handle title, aria-label & alt on el and its descendants
       const attrElements = el.querySelectorAll
-        ? Array.from(el.querySelectorAll("[title], [aria-label]"))
+        ? Array.from(el.querySelectorAll("[title], [aria-label], img[alt]"))
         : [];
-      if (el.title || el.getAttribute?.("aria-label")) attrElements.push(el);
+      if (el.title || el.getAttribute?.("aria-label") || el.getAttribute?.("alt")) attrElements.push(el);
 
       attrElements.forEach((attrEl) => {
         const tEl = attrEl as HTMLElement;
@@ -2742,6 +3639,10 @@ export class TranslationService {
         if (aria && (existing.ariaLabel === undefined || ARABIC_CHAR_REGEX.test(aria))) {
           existing.ariaLabel = aria;
         }
+        const alt = tEl.getAttribute("alt");
+        if (alt && (existing.alt === undefined || ARABIC_CHAR_REGEX.test(alt))) {
+          existing.alt = alt;
+        }
         elementOriginalAttributesMap.set(tEl, existing);
 
         if (existing.title) {
@@ -2752,6 +3653,12 @@ export class TranslationService {
           const nextAria = this.translateTextString(existing.ariaLabel);
           if (tEl.getAttribute("aria-label") !== nextAria) {
             tEl.setAttribute("aria-label", nextAria);
+          }
+        }
+        if (existing.alt) {
+          const nextAlt = this.translateTextString(existing.alt);
+          if (tEl.getAttribute("alt") !== nextAlt) {
+            tEl.setAttribute("alt", nextAlt);
           }
         }
       });
@@ -2793,9 +3700,9 @@ export class TranslationService {
       });
 
       const attrElements = el.querySelectorAll
-        ? Array.from(el.querySelectorAll("[title], [aria-label]"))
+        ? Array.from(el.querySelectorAll("[title], [aria-label], img[alt]"))
         : [];
-      if (el.title || el.getAttribute?.("aria-label")) attrElements.push(el);
+      if (el.title || el.getAttribute?.("aria-label") || el.getAttribute?.("alt")) attrElements.push(el);
 
       attrElements.forEach((attrEl) => {
         const tEl = attrEl as HTMLElement;
@@ -2806,6 +3713,9 @@ export class TranslationService {
           }
           if (orig?.ariaLabel) {
             tEl.setAttribute("aria-label", orig.ariaLabel);
+          }
+          if (orig?.alt) {
+            tEl.setAttribute("alt", orig.alt);
           }
         }
       });
@@ -2877,7 +3787,7 @@ export class TranslationService {
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["placeholder", "title", "aria-label"],
+      attributeFilter: ["placeholder", "title", "aria-label", "alt"],
     });
 
     // Re-translate automatically after client-side route transitions
@@ -2902,4 +3812,14 @@ export class TranslationService {
 }
 
 export const translator = new TranslationService();
+
+/**
+ * Always translates any Arabic text to clean English with ZERO Arabic characters,
+ * regardless of global app_lang (used by self-contained bilingual pages such as /menu).
+ */
+export function translateToEnglish(text: string | undefined | null): string {
+  if (!text || typeof text !== "string") return "";
+  return translator.translateTextString(text);
+}
+
 

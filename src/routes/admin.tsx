@@ -209,9 +209,8 @@ function defaultPermissionsForRole(role: string): Record<string, boolean> {
   return getDefaultPermissionsForRole(role);
 }
 
-function hasAnyTrueValue(obj: Record<string, any> | null | undefined): boolean {
-  if (!obj || typeof obj !== "object") return false;
-  return Object.values(obj).some((v) => v === true);
+function hasExplicitPermissionMap(obj: Record<string, any> | null | undefined): boolean {
+  return Boolean(obj && typeof obj === "object" && Object.keys(obj).length > 0);
 }
 
 function permissionsForUser(
@@ -232,7 +231,7 @@ function permissionsForUser(
     normalizedRole === "super_admin" ||
     normalizedUsername === "admin";
 
-  if (hasAnyTrueValue(current)) {
+  if (hasExplicitPermissionMap(current)) {
     if (isAdmin || current.super_admin_full_access === true) {
       return {
         ...defaultPermissionsForRole("super_admin"),
@@ -301,14 +300,14 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
   });
 
   const explicitPerms =
-    (localRecord && hasAnyTrueValue(localRecord.permissions) ? localRecord.permissions : null) ||
-    (localRecord && hasAnyTrueValue(state.userPermissions?.[localRecord.username])
+    (localRecord && hasExplicitPermissionMap(localRecord.permissions) ? localRecord.permissions : null) ||
+    (localRecord && hasExplicitPermissionMap(state.userPermissions?.[localRecord.username])
       ? state.userPermissions[localRecord.username]
       : null) ||
-    (hasAnyTrueValue(state.userPermissions?.[username])
+    (hasExplicitPermissionMap(state.userPermissions?.[username])
       ? state.userPermissions[username]
       : null) ||
-    (hasAnyTrueValue(state.userPermissions?.[normalized])
+    (hasExplicitPermissionMap(state.userPermissions?.[normalized])
       ? state.userPermissions[normalized]
       : null);
 
@@ -322,7 +321,7 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
     if (isRootAdmin && (!Array.isArray(state.users) || state.users.length === 0)) {
       const explicitAdminPerms =
         explicitPerms ||
-        (hasAnyTrueValue(state.userPermissions?.["admin"]) ? state.userPermissions["admin"] : null);
+        (hasExplicitPermissionMap(state.userPermissions?.["admin"]) ? state.userPermissions["admin"] : null);
       return {
         email: storedUser.includes("@") ? storedUser : "admin@restocash.com",
         username: username || "admin",
@@ -471,9 +470,9 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         const activeUsername = String(profile.username).toLowerCase();
         const activeRole = String(profile.role || "cashier").toLowerCase();
         const rawPerms = (profile.permissions || {}) as Record<string, any>;
-        const explicitPerms = hasAnyTrueValue(rawPerms)
+        const explicitPerms = hasExplicitPermissionMap(rawPerms)
           ? rawPerms
-          : (hasAnyTrueValue(erpStore.getState().userPermissions?.[activeUsername])
+          : (hasExplicitPermissionMap(erpStore.getState().userPermissions?.[activeUsername])
               ? erpStore.getState().userPermissions[activeUsername]
               : null);
 
@@ -567,8 +566,20 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         } = await Promise.race([sessionPromise, timeoutPromise]);
         if (!mounted) return;
 
-        // 1. Always prefer an active Supabase Auth session if present
-        if (session?.user?.id) {
+        // 1. Prefer Supabase Auth session ONLY when it matches the active local user (or when no local user is stored)
+        const sessionEmail = String(session?.user?.email || "").trim().toLowerCase();
+        const sessionUname = String(
+          session?.user?.user_metadata?.username || localUsernameFromStorage(sessionEmail),
+        )
+          .trim()
+          .toLowerCase();
+        const storedNorm = String(localUser || "").trim().toLowerCase();
+        const sessionMatchesLocal =
+          !storedNorm ||
+          (!!sessionEmail && sessionEmail === storedNorm) ||
+          (!!sessionUname && sessionUname === localUsernameFromStorage(storedNorm));
+
+        if (session?.user?.id && sessionMatchesLocal) {
           const validSupabaseCache = getCachedSupabaseAuthValidation(session);
           if (validSupabaseCache) {
             setUser(validSupabaseCache.activeUser);

@@ -302,9 +302,13 @@ function SystemUpdatePage() {
     "Update Restocash: System sync & improvements",
   );
   const [isPushing, setIsPushing] = useState(false);
+  const [autoReleaseOnPush, setAutoReleaseOnPush] = useState(true);
   const [pushResult, setPushResult] = useState<{
     success?: boolean;
     message?: string;
+    version?: string;
+    tagName?: string;
+    releaseUrl?: string | null;
     output?: string;
     error?: string;
   } | null>(null);
@@ -362,14 +366,29 @@ function SystemUpdatePage() {
           token: githubToken.trim(),
           repo: updateSettings.repo,
           commitMessage: pushCommitMsg.trim() || `Update Restocash v${CURRENT_VERSION}`,
+          autoRelease: autoReleaseOnPush,
+          bumpPart: "patch",
         }),
       });
 
       const data = await res.json();
       if (res.ok && data.success) {
-        setPushResult({ success: true, message: data.message, output: data.output });
+        setPushResult({
+          success: true,
+          message: data.message,
+          version: data.version,
+          tagName: data.tagName,
+          releaseUrl: data.releaseUrl,
+          output: data.output,
+        });
+        if (data.tagName) {
+          setReleaseTagName(data.tagName);
+          setReleaseTitle(`Restocash ERP ${data.tagName}`);
+        }
         toast({
-          title: "تم الرفع إلى GitHub بنجاح! 🚀",
+          title: data.tagName
+            ? `تم الرفع وإصدار ${data.tagName} على GitHub! 🚀`
+            : "تم الرفع إلى GitHub بنجاح! 🚀",
           description: data.message,
         });
         githubUpdateService.checkForUpdates(true).catch(() => {});
@@ -1212,6 +1231,21 @@ function SystemUpdatePage() {
                           />
                         </div>
 
+                        <div className="flex items-center justify-between gap-3 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl px-3 py-2">
+                          <div className="space-y-0.5">
+                            <div className="text-xs font-black text-emerald-900 dark:text-emerald-200">
+                              إنشاء نسخة وإصدار رقم جديد أوتوماتيكياً عند الدفع
+                            </div>
+                            <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-medium">
+                              يرفع رقم الإصدار ويطلق Release رسمي لتشعر به النسخة المحلية فوراً
+                            </div>
+                          </div>
+                          <Switch
+                            checked={autoReleaseOnPush}
+                            onCheckedChange={setAutoReleaseOnPush}
+                          />
+                        </div>
+
                         <Button
                           onClick={handlePushToGitHub}
                           disabled={isPushing}
@@ -1219,14 +1253,29 @@ function SystemUpdatePage() {
                         >
                           <UploadCloud size={16} className={isPushing ? "animate-bounce" : ""} />
                           {isPushing
-                            ? "جاري رفع التحديثات إلى GitHub..."
-                            : `رفع التحديثات إلى ${updateSettings.repo} الآن`}
+                            ? "جاري رفع التحديثات وإصدار النسخة..."
+                            : autoReleaseOnPush
+                              ? `رفع وإصدار نسخة جديدة إلى ${updateSettings.repo}`
+                              : `رفع التحديثات إلى ${updateSettings.repo} الآن`}
                         </Button>
 
                         {pushResult?.success && (
-                          <div className="p-3 bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-200 rounded-xl text-xs font-bold flex items-center gap-2">
-                            <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-                            <span>{pushResult.message}</span>
+                          <div className="p-3 bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-200 rounded-xl text-xs font-bold space-y-2">
+                            <div className="flex items-center gap-2">
+                              <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                              <span>{pushResult.message}</span>
+                            </div>
+                            {pushResult.releaseUrl && (
+                              <a
+                                href={pushResult.releaseUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1.5 bg-emerald-700 text-white px-2.5 py-1 rounded-lg text-[11px] font-bold hover:bg-emerald-800 transition-colors"
+                              >
+                                <ExternalLink size={12} />
+                                عرض الإصدار {pushResult.tagName} على GitHub
+                              </a>
+                            )}
                           </div>
                         )}
 

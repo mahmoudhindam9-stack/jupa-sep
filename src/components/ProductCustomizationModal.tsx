@@ -7,6 +7,7 @@ import {
   getLineUnitPrice,
   resolveProductCustomizationConfig,
 } from "@/shared/utils/productOptions";
+import { translateToEnglish } from "@/shared/services/translationService";
 
 export interface ConfiguredCartSelection {
   lineKey: string;
@@ -132,6 +133,13 @@ export function ProductCustomizationModal({
     });
   };
 
+  const displayItemName =
+    lang === "ar"
+      ? item.name_ar
+      : ((item as any).name_en && !/[\u0600-\u06FF]/.test(String((item as any).name_en))
+          ? String((item as any).name_en)
+          : translateToEnglish(item.name_ar));
+
   return (
     <div
       className="fixed inset-0 z-[99995] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in"
@@ -148,7 +156,7 @@ export function ProductCustomizationModal({
             {item.image_url ? (
               <img
                 src={item.image_url}
-                alt={item.name_ar}
+                alt={displayItemName}
                 className="w-12 h-12 rounded-xl object-cover shrink-0 border border-border"
                 referrerPolicy="no-referrer"
               />
@@ -158,7 +166,7 @@ export function ProductCustomizationModal({
               </div>
             )}
             <div className="min-w-0">
-              <h3 className="font-black text-base truncate">{item.name_ar}</h3>
+              <h3 className="font-black text-base truncate">{displayItemName}</h3>
               <p className="text-xs font-bold text-primary tabular-nums">
                 {formatPrice(Number(item.price || 0))}
               </p>
@@ -197,7 +205,13 @@ export function ProductCustomizationModal({
                       }`}
                     >
                       {active && <Check size={13} />}
-                      <span>{lang === "ar" ? opt.label_ar : opt.label_en || opt.label_ar}</span>
+                      <span>
+                        {lang === "ar"
+                          ? opt.label_ar
+                          : opt.label_en && !/[\u0600-\u06FF]/.test(opt.label_en)
+                            ? opt.label_en
+                            : translateToEnglish(opt.label_ar)}
+                      </span>
                     </button>
                   );
                 })}
@@ -230,7 +244,11 @@ export function ProductCustomizationModal({
                       <span className="flex items-center gap-1.5 truncate">
                         {active && <Check size={13} className="text-emerald-600 shrink-0" />}
                         <span className="truncate">
-                          {lang === "ar" ? add.name_ar : add.name_en || add.name_ar}
+                          {lang === "ar"
+                            ? add.name_ar
+                            : add.name_en && !/[\u0600-\u06FF]/.test(add.name_en)
+                              ? add.name_en
+                              : translateToEnglish(add.name_ar)}
                         </span>
                       </span>
                       {addPrice > 0 && (

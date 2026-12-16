@@ -485,7 +485,7 @@ function GateSecurityScannerPage() {
               }}
               className="inline-flex min-h-9 items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              {isEn ? "العربية" : "English"}
+              {isEn ? "Arabic" : "English"}
             </button>
 
             <Link

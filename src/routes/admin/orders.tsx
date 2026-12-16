@@ -20,6 +20,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { useSettings, translations } from "@/hooks/use-settings";
+import { translateToEnglish } from "@/shared/services/translationService";
 import { resolveOrderCurrencySnapshot, formatOrderAmount } from "@/shared/utils/productOptions";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -64,11 +65,14 @@ function ElapsedTimer({
   createdAt,
   status,
   deliveredAt,
+  lang = "ar",
 }: {
   createdAt: string;
   status: string;
   deliveredAt?: string | null;
+  lang?: "ar" | "en";
 }) {
+  const isAr = lang !== "en";
   const [minutes, setMinutes] = useState(0);
   const isFinished =
     ["served", "delivered", "completed", "cancelled"].includes(status) || Boolean(deliveredAt);
@@ -96,7 +100,7 @@ function ElapsedTimer({
     return deliveredAt ? (
       <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full border border-teal-300 bg-teal-50 text-teal-700 tabular-nums">
         <CheckCircle size={11} />
-        {minutes} د
+        {isAr ? `${minutes} د` : `${minutes}m`}
       </span>
     ) : null;
   }
@@ -117,23 +121,24 @@ function ElapsedTimer({
       className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full border ${colorClass}`}
     >
       <Clock size={11} />
-      منذ {minutes} د
+      {isAr ? `منذ ${minutes} د` : `${minutes}m ago`}
     </span>
   );
 }
 
 function OrdersPage() {
   const { lang, exchangeRates } = useSettings();
+  const isAr = lang !== "en";
   const t = translations[lang] || translations["ar"];
   const { toast } = useToast();
 
   const statusLabels: Record<string, string> = {
-    pending: t.status_pending || "قيد الانتظار",
-    preparing: t.status_preparing || "جاري التحضير",
-    ready: t.status_ready || "جاهز",
-    delivered: "تم التسليم",
-    served: t.status_served || "مكتمل",
-    cancelled: "ملغي / مرتجع",
+    pending: t.status_pending || (isAr ? "قيد الانتظار" : "Pending"),
+    preparing: t.status_preparing || (isAr ? "جاري التحضير" : "Preparing"),
+    ready: t.status_ready || (isAr ? "جاهز" : "Ready"),
+    delivered: isAr ? "تم التسليم" : "Delivered",
+    served: t.status_served || (isAr ? "مكتمل" : "Completed"),
+    cancelled: isAr ? "ملغي / مرتجع" : "Cancelled / Returned",
   };
 
   const orderTypeLabels: Record<string, string> = {
@@ -211,12 +216,15 @@ function OrdersPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "orders"] });
-      toast({ title: "تم التحديث", description: "تم تحديث حالة الطلب بنجاح." });
+      toast({
+        title: isAr ? "تم التحديث" : "Updated",
+        description: isAr ? "تم تحديث حالة الطلب بنجاح." : "Order status updated successfully.",
+      });
     },
     onError: (err: any) => {
       toast({
-        title: "خطأ",
-        description: err.message || "فشل تحديث الحالة",
+        title: isAr ? "خطأ" : "Error",
+        description: err.message || (isAr ? "فشل تحديث الحالة" : "Failed to update status"),
         variant: "destructive",
       });
     },
@@ -229,10 +237,17 @@ function OrdersPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "orders"] });
-      toast({ title: "تم الحذف", description: "تم حذف الطلب بنجاح." });
+      toast({
+        title: isAr ? "تم الحذف" : "Deleted",
+        description: isAr ? "تم حذف الطلب بنجاح." : "Order deleted successfully.",
+      });
     },
     onError: (err: any) => {
-      toast({ title: "خطأ", description: err.message || "فشل حذف الطلب", variant: "destructive" });
+      toast({
+        title: isAr ? "خطأ" : "Error",
+        description: err.message || (isAr ? "فشل حذف الطلب" : "Failed to delete order"),
+        variant: "destructive",
+      });
     },
   });
 
@@ -243,12 +258,17 @@ function OrdersPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "orders"] });
-      toast({ title: "تم الحذف", description: "تم حذف جميع الطلبات نهائياً بنجاح." });
+      toast({
+        title: isAr ? "تم الحذف" : "Deleted",
+        description: isAr
+          ? "تم حذف جميع الطلبات نهائياً بنجاح."
+          : "All orders permanently deleted.",
+      });
     },
     onError: (err: any) => {
       toast({
-        title: "خطأ",
-        description: err.message || "فشل حذف جميع الطلبات",
+        title: isAr ? "خطأ" : "Error",
+        description: err.message || (isAr ? "فشل حذف جميع الطلبات" : "Failed to delete all orders"),
         variant: "destructive",
       });
     },
@@ -261,13 +281,16 @@ function OrdersPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "orders"] });
-      toast({ title: "تم التعديل", description: "تم تحديث الطلب بنجاح." });
+      toast({
+        title: isAr ? "تم التعديل" : "Updated",
+        description: isAr ? "تم تحديث الطلب بنجاح." : "Order updated successfully.",
+      });
       setEditingOrder(null);
     },
     onError: (err: any) => {
       toast({
-        title: "خطأ",
-        description: err.message || "فشل تعديل الطلب",
+        title: isAr ? "خطأ" : "Error",
+        description: err.message || (isAr ? "فشل تعديل الطلب" : "Failed to update order"),
         variant: "destructive",
       });
     },
@@ -300,27 +323,29 @@ function OrdersPage() {
   })();
 
   return (
-    <div className="p-4 space-y-3 bg-background text-foreground min-h-screen">
+    <div className="p-4 space-y-3 bg-background text-foreground min-h-screen" dir={isAr ? "rtl" : "ltr"}>
       {/* Compact Single-Row Header, Filter & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-card px-4 py-3 rounded-2xl shadow-xs border border-border">
         <div className="flex items-center gap-3 flex-wrap">
           <h1 className="text-base sm:text-lg font-black text-foreground tracking-tight">
-            إدارة ومتابعة الطلبات
+            {isAr ? "إدارة ومتابعة الطلبات" : "Orders Management"}
           </h1>
           <Badge variant="outline" className="font-mono text-xs font-bold">
-            {orders.length} طلب
+            {isAr ? `${orders.length} طلب` : `${orders.length} orders`}
           </Badge>
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
           <div className="flex items-center gap-2">
-            <Label className="text-xs font-bold shrink-0">الحالة:</Label>
+            <Label className="text-xs font-bold shrink-0">
+              {isAr ? "الحالة:" : "Status:"}
+            </Label>
             <select
-              className="h-8 rounded-xl border border-input bg-background px-2.5 text-xs font-bold focus:outline-none focus:ring-1 focus:ring-primary text-right"
+              className={`h-8 rounded-xl border border-input bg-background px-2.5 text-xs font-bold focus:outline-none focus:ring-1 focus:ring-primary ${isAr ? "text-right" : "text-left"}`}
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
             >
-              <option value="">جميع الحالات</option>
+              <option value="">{isAr ? "جميع الحالات" : "All Statuses"}</option>
               {Object.entries(statusLabels).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
@@ -339,25 +364,29 @@ function OrdersPage() {
                 className="h-8 px-3 gap-1.5 font-bold rounded-xl shadow-xs text-xs"
               >
                 <Trash2 size={14} />
-                حذف الكل
+                {isAr ? "حذف الكل" : "Delete All"}
               </Button>
             </AlertDialogTrigger>
-            <AlertDialogContent className="text-right rounded-3xl">
+            <AlertDialogContent className={`${isAr ? "text-right" : "text-left"} rounded-3xl`} dir={isAr ? "rtl" : "ltr"}>
               <AlertDialogHeader>
-                <AlertDialogTitle className="font-black text-right">
-                  هل أنت متأكد من حذف جميع الطلبات؟
+                <AlertDialogTitle className={`font-black ${isAr ? "text-right" : "text-left"}`}>
+                  {isAr ? "هل أنت متأكد من حذف جميع الطلبات؟" : "Delete all orders?"}
                 </AlertDialogTitle>
-                <AlertDialogDescription className="text-right">
-                  سيتم حذف كافة الطلبات من قاعدة البيانات نهائياً.
+                <AlertDialogDescription className={isAr ? "text-right" : "text-left"}>
+                  {isAr
+                    ? "سيتم حذف كافة الطلبات من قاعدة البيانات نهائياً."
+                    : "All orders will be permanently deleted from the database."}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter className="gap-2">
-                <AlertDialogCancel className="rounded-xl">إلغاء</AlertDialogCancel>
+                <AlertDialogCancel className="rounded-xl">
+                  {isAr ? "إلغاء" : "Cancel"}
+                </AlertDialogCancel>
                 <AlertDialogAction
                   onClick={() => deleteAllOrders.mutate()}
                   className="bg-destructive hover:bg-destructive/90 rounded-xl text-white"
                 >
-                  نعم، احذف الكل
+                  {isAr ? "نعم، احذف الكل" : "Yes, Delete All"}
                 </AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
@@ -370,11 +399,16 @@ function OrdersPage() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {orders.length === 0 ? (
             <div className="col-span-full bg-white rounded-3xl border border-border/60 p-12 text-center text-muted-foreground text-xs font-bold">
-              لا توجد طلبات مطابقة للبحث الحالي.
+              {isAr ? "لا توجد طلبات مطابقة للبحث الحالي." : "No orders matching your filter."}
             </div>
           ) : (
             orders.map((o) => {
               const table = o.table_id ? tablesMap.get(o.table_id) : null;
+              const rawTableDisplay = table
+                ? table.name || (isAr ? `طاولة ${table.number}` : `Table ${table.number}`)
+                : "-";
+              const tableDisplay =
+                table && !isAr ? translateToEnglish(rawTableDisplay) : rawTableDisplay;
               return (
                 <div
                   key={o.id}
@@ -389,14 +423,14 @@ function OrdersPage() {
                     </Badge>
                   </div>
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>{table ? table.name || `طاولة ${table.number}` : "-"}</span>
+                    <span>{tableDisplay}</span>
                     <span className="font-black text-emerald-600 text-sm">
                       {formatOrderPrice(o)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-2 border-t">
                     <select
-                      className="h-8 rounded-lg border border-input bg-background px-2 text-xs font-bold focus:ring-1 focus:ring-primary text-right"
+                      className={`h-8 rounded-lg border border-input bg-background px-2 text-xs font-bold focus:ring-1 focus:ring-primary ${isAr ? "text-right" : "text-left"}`}
                       value={o.status}
                       onChange={(e) => updateStatus.mutate({ id: o.id, status: e.target.value })}
                     >
@@ -414,7 +448,7 @@ function OrdersPage() {
                           className="h-8 px-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white border-teal-600 text-[11px] font-black"
                           onClick={() => updateStatus.mutate({ id: o.id, status: "delivered" })}
                         >
-                          تسليم
+                          {isAr ? "تسليم" : "Deliver"}
                         </Button>
                       )}
                       <Button
@@ -422,7 +456,7 @@ function OrdersPage() {
                         size="icon"
                         className="h-8 w-8 rounded-xl text-blue-600 hover:bg-blue-50"
                         onClick={() => setSelectedOrder(o)}
-                        title="عرض التفاصيل"
+                        title={isAr ? "عرض التفاصيل" : "View Details"}
                       >
                         <Eye size={14} />
                       </Button>
@@ -435,7 +469,7 @@ function OrdersPage() {
                           setEditNotes(o.notes || "");
                           setEditTotal(o.total ? o.total.toString() : "0");
                         }}
-                        title="تعديل الطلب"
+                        title={isAr ? "تعديل الطلب" : "Edit Order"}
                       >
                         <Pencil size={14} />
                       </Button>
@@ -444,7 +478,7 @@ function OrdersPage() {
                         size="icon"
                         className="h-8 w-8 rounded-xl shadow-xs"
                         onClick={() => deleteOrder.mutate(o.id)}
-                        title="حذف الطلب"
+                        title={isAr ? "حذف الطلب" : "Delete Order"}
                       >
                         <Trash2 size={14} />
                       </Button>
@@ -458,28 +492,33 @@ function OrdersPage() {
       ) : (
         <div className="bg-white rounded-3xl border border-border/60 shadow-xs overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="w-full text-right border-collapse">
+            <table className={`w-full ${isAr ? "text-right" : "text-left"} border-collapse`}>
               <thead>
                 <tr className="border-b bg-slate-50/75 text-xs text-muted-foreground font-bold">
-                  <th className="p-4">رقم الطلب</th>
-                  <th className="p-4">الوقت والمدة</th>
-                  <th className="p-4">نوع الطلب</th>
-                  <th className="p-4">الطاولة / العميل</th>
-                  <th className="p-4">الإجمالي</th>
-                  <th className="p-4">الحالة</th>
-                  <th className="p-4 text-center">الإجراءات</th>
+                  <th className="p-4">{isAr ? "رقم الطلب" : "Order #"}</th>
+                  <th className="p-4">{isAr ? "الوقت والمدة" : "Time & Duration"}</th>
+                  <th className="p-4">{isAr ? "نوع الطلب" : "Order Type"}</th>
+                  <th className="p-4">{isAr ? "الطاولة / العميل" : "Table / Customer"}</th>
+                  <th className="p-4">{isAr ? "الإجمالي" : "Total"}</th>
+                  <th className="p-4">{isAr ? "الحالة" : "Status"}</th>
+                  <th className="p-4 text-center">{isAr ? "الإجراءات" : "Actions"}</th>
                 </tr>
               </thead>
               <tbody className="divide-y text-xs font-semibold">
                 {orders.length === 0 && (
                   <tr>
                     <td colSpan={7} className="text-center py-16 text-muted-foreground">
-                      لا توجد طلبات مطابقة للبحث الحالي.
+                      {isAr ? "لا توجد طلبات مطابقة للبحث الحالي." : "No orders matching your filter."}
                     </td>
                   </tr>
                 )}
                 {orders.map((o) => {
                   const table = o.table_id ? tablesMap.get(o.table_id) : null;
+                  const rawTableDisplay = table
+                    ? table.name || (isAr ? `طاولة ${table.number}` : `Table ${table.number}`)
+                    : "-";
+                  const tableDisplay =
+                    table && !isAr ? translateToEnglish(rawTableDisplay) : rawTableDisplay;
                   return (
                     <tr key={o.id} className="hover:bg-slate-50/50 transition">
                       <td className="p-4 font-black text-slate-900">
@@ -488,7 +527,7 @@ function OrdersPage() {
                       <td className="p-4">
                         <div className="text-slate-800">
                           {o.created_at
-                            ? new Date(o.created_at).toLocaleTimeString("ar-EG", {
+                            ? new Date(o.created_at).toLocaleTimeString(isAr ? "ar-EG" : "en-US", {
                                 hour: "2-digit",
                                 minute: "2-digit",
                               })
@@ -499,6 +538,7 @@ function OrdersPage() {
                             createdAt={o.created_at}
                             status={o.status}
                             deliveredAt={(o as any).delivered_at}
+                            lang={lang}
                           />
                         </div>
                       </td>
@@ -507,15 +547,13 @@ function OrdersPage() {
                           {orderTypeLabels[o.order_type] || o.order_type}
                         </Badge>
                       </td>
-                      <td className="p-4 font-bold text-slate-800">
-                        {table ? table.name || `طاولة ${table.number}` : "-"}
-                      </td>
+                      <td className="p-4 font-bold text-slate-800">{tableDisplay}</td>
                       <td className="p-4 font-black text-emerald-600">
                         {formatOrderPrice(o)}
                       </td>
                       <td className="p-4">
                         <select
-                          className="h-8 rounded-lg border border-input bg-background px-2 text-xs font-bold focus:ring-1 focus:ring-primary text-right"
+                          className={`h-8 rounded-lg border border-input bg-background px-2 text-xs font-bold focus:ring-1 focus:ring-primary ${isAr ? "text-right" : "text-left"}`}
                           value={o.status}
                           onChange={(e) =>
                             updateStatus.mutate({ id: o.id, status: e.target.value })
@@ -537,7 +575,7 @@ function OrdersPage() {
                               className="h-8 px-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white border-teal-600 text-[11px] font-black"
                               onClick={() => updateStatus.mutate({ id: o.id, status: "delivered" })}
                             >
-                              تسليم
+                              {isAr ? "تسليم" : "Deliver"}
                             </Button>
                           )}
                           <Button
@@ -545,7 +583,7 @@ function OrdersPage() {
                             size="icon"
                             className="h-8 w-8 rounded-xl text-blue-600 hover:bg-blue-50"
                             onClick={() => setSelectedOrder(o)}
-                            title="عرض التفاصيل"
+                            title={isAr ? "عرض التفاصيل" : "View Details"}
                           >
                             <Eye size={15} />
                           </Button>
@@ -558,7 +596,7 @@ function OrdersPage() {
                               setEditNotes(o.notes || "");
                               setEditTotal(o.total ? o.total.toString() : "0");
                             }}
-                            title="تعديل الطلب"
+                            title={isAr ? "تعديل الطلب" : "Edit Order"}
                           >
                             <Pencil size={15} />
                           </Button>
@@ -567,7 +605,7 @@ function OrdersPage() {
                             size="icon"
                             className="h-8 w-8 rounded-xl shadow-xs"
                             onClick={() => deleteOrder.mutate(o.id)}
-                            title="حذف الطلب"
+                            title={isAr ? "حذف الطلب" : "Delete Order"}
                           >
                             <Trash2 size={15} />
                           </Button>
@@ -585,61 +623,84 @@ function OrdersPage() {
       {/* Details Modal */}
       {selectedOrder && (
         <Dialog open={!!selectedOrder} onOpenChange={(open) => !open && setSelectedOrder(null)}>
-          <DialogContent className="max-w-md text-right rounded-3xl">
+          <DialogContent className={`max-w-md ${isAr ? "text-right" : "text-left"} rounded-3xl`} dir={isAr ? "rtl" : "ltr"}>
             <DialogHeader>
-              <DialogTitle className="text-right text-lg font-black block border-b pb-2">
-                تفاصيل الطلب #{String(selectedOrder.order_number || selectedOrder.id).slice(-6)}
+              <DialogTitle className={`${isAr ? "text-right" : "text-left"} text-lg font-black block border-b pb-2`}>
+                {isAr
+                  ? `تفاصيل الطلب #${String(selectedOrder.order_number || selectedOrder.id).slice(-6)}`
+                  : `Order Details #${String(selectedOrder.order_number || selectedOrder.id).slice(-6)}`}
               </DialogTitle>
             </DialogHeader>
             <div className="space-y-4 py-2 text-xs font-medium">
               <div className="flex justify-between">
-                <span className="text-muted-foreground">التاريخ والوقت:</span>
+                <span className="text-muted-foreground">
+                  {isAr ? "التاريخ والوقت:" : "Date & Time:"}
+                </span>
                 <span className="font-bold">
                   {selectedOrder.created_at
-                    ? new Date(selectedOrder.created_at).toLocaleString("ar-EG")
+                    ? new Date(selectedOrder.created_at).toLocaleString(isAr ? "ar-EG" : "en-US")
                     : "-"}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">نوع الطلب:</span>
+                <span className="text-muted-foreground">
+                  {isAr ? "نوع الطلب:" : "Order Type:"}
+                </span>
                 <span className="font-bold">
                   {orderTypeLabels[selectedOrder.order_type] || selectedOrder.order_type}
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground">طريقة الدفع:</span>
-                <span className="font-bold">{selectedOrder.payment_method || "كاش"}</span>
+                <span className="text-muted-foreground">
+                  {isAr ? "طريقة الدفع:" : "Payment Method:"}
+                </span>
+                <span className="font-bold">
+                  {selectedOrder.payment_method
+                    ? isAr
+                      ? selectedOrder.payment_method
+                      : translateToEnglish(selectedOrder.payment_method)
+                    : isAr
+                      ? "كاش"
+                      : "Cash"}
+                </span>
               </div>
               {selectedOrder.notes && (
                 <div className="p-2.5 bg-amber-50 rounded-xl text-amber-900 border border-amber-200">
-                  <span className="font-bold block mb-1">ملاحظات:</span>
-                  {selectedOrder.notes}
+                  <span className="font-bold block mb-1">{isAr ? "ملاحظات:" : "Notes:"}</span>
+                  {isAr ? selectedOrder.notes : translateToEnglish(selectedOrder.notes)}
                 </div>
               )}
               <div className="border-t pt-3">
-                <div className="font-bold text-slate-800 mb-2">الأصناف:</div>
+                <div className="font-bold text-slate-800 mb-2">
+                  {isAr ? "الأصناف:" : "Items:"}
+                </div>
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {Array.isArray(selectedOrder.items) &&
-                    selectedOrder.items.map((item: any, idx: number) => (
-                      <div
-                        key={idx}
-                        className="flex justify-between items-center bg-slate-50 p-2 rounded-xl"
-                      >
-                        <span>
-                          {item.name_ar || item.name} (x{item.quantity})
-                        </span>
-                        <span className="font-black">
-                          {Number((item.price || 0) * item.quantity).toFixed(2)} $
-                        </span>
-                      </div>
-                    ))}
+                    selectedOrder.items.map((item: any, idx: number) => {
+                      const rawName = item.name_ar || item.name || "صنف";
+                      const enName =
+                        item.name_en && !/[\u0600-\u06FF]/.test(String(item.name_en))
+                          ? String(item.name_en)
+                          : translateToEnglish(rawName);
+                      return (
+                        <div
+                          key={idx}
+                          className="flex justify-between items-center bg-slate-50 p-2 rounded-xl"
+                        >
+                          <span>
+                            {isAr ? rawName : enName} (x{item.quantity})
+                          </span>
+                          <span className="font-black">
+                            {Number((item.price || 0) * item.quantity).toFixed(2)} $
+                          </span>
+                        </div>
+                      );
+                    })}
                 </div>
               </div>
               <div className="border-t pt-3 flex justify-between items-center text-sm font-black">
-                <span>الإجمالي الكلي:</span>
-                <span className="text-emerald-600">
-                  {formatOrderPrice(selectedOrder)}
-                </span>
+                <span>{isAr ? "الإجمالي الكلي:" : "Grand Total:"}</span>
+                <span className="text-emerald-600">{formatOrderPrice(selectedOrder)}</span>
               </div>
             </div>
           </DialogContent>
@@ -649,24 +710,28 @@ function OrdersPage() {
       {/* Edit Modal */}
       {editingOrder && (
         <Dialog open={!!editingOrder} onOpenChange={(open) => !open && setEditingOrder(null)}>
-          <DialogContent className="max-w-md text-right rounded-3xl">
+          <DialogContent className={`max-w-md ${isAr ? "text-right" : "text-left"} rounded-3xl`} dir={isAr ? "rtl" : "ltr"}>
             <DialogHeader>
-              <DialogTitle className="text-right text-lg font-black block border-b pb-2">
-                تعديل الطلب #{String(editingOrder.order_number || editingOrder.id).slice(-6)}
+              <DialogTitle className={`${isAr ? "text-right" : "text-left"} text-lg font-black block border-b pb-2`}>
+                {isAr
+                  ? `تعديل الطلب #${String(editingOrder.order_number || editingOrder.id).slice(-6)}`
+                  : `Edit Order #${String(editingOrder.order_number || editingOrder.id).slice(-6)}`}
               </DialogTitle>
             </DialogHeader>
             <div className="space-y-4 py-2">
               <div className="space-y-1.5">
-                <Label className="text-xs font-bold">ملاحظات الطلب</Label>
+                <Label className="text-xs font-bold">
+                  {isAr ? "ملاحظات الطلب" : "Order Notes"}
+                </Label>
                 <Input
                   value={editNotes}
                   onChange={(e) => setEditNotes(e.target.value)}
-                  placeholder="ملاحظات..."
+                  placeholder={isAr ? "ملاحظات..." : "Notes..."}
                   className="rounded-xl"
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="text-xs font-bold">الإجمالي</Label>
+                <Label className="text-xs font-bold">{isAr ? "الإجمالي" : "Total"}</Label>
                 <Input
                   type="number"
                   value={editTotal}
@@ -681,7 +746,7 @@ function OrdersPage() {
                   onClick={() => setEditingOrder(null)}
                   className="rounded-xl"
                 >
-                  إلغاء
+                  {isAr ? "إلغاء" : "Cancel"}
                 </Button>
                 <Button
                   onClick={() =>
@@ -693,7 +758,7 @@ function OrdersPage() {
                   }
                   className="rounded-xl"
                 >
-                  حفظ التعديلات
+                  {isAr ? "حفظ التعديلات" : "Save Changes"}
                 </Button>
               </div>
             </div>

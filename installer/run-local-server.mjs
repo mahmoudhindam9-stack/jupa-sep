@@ -547,8 +547,21 @@ async function checkAndApplyGitHubUpdates(options = {}) {
       }
     }
 
-    // Also compare remote package.json version to catch updates even if commit marker was never initialized
+    // Compare GitHub releases/latest (instant) AND remote package.json version so local installs feel every new release immediately
     let remotePkgVersion = "";
+    let remoteReleaseTag = "";
+    try {
+      const latestRelease = await fetchJson(
+        `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+      );
+      const rawTag = String(latestRelease?.tag_name || latestRelease?.name || "").trim();
+      if (rawTag) {
+        remoteReleaseTag = rawTag.replace(/^[vV]/, "").split("-")[0];
+      }
+    } catch {
+      // non-fatal
+    }
+
     try {
       const remotePkg = await fetchJson(
         `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/package.json?_t=${Date.now()}`,
@@ -558,9 +571,27 @@ async function checkAndApplyGitHubUpdates(options = {}) {
       // non-fatal
     }
 
+    const isSemverNewer = (candidate, current) => {
+      if (!candidate || !current) return false;
+      const p1 = candidate.replace(/^[vV]/, "").split(".").map((n) => parseInt(n, 10) || 0);
+      const p2 = current.replace(/^[vV]/, "").split(".").map((n) => parseInt(n, 10) || 0);
+      for (let i = 0; i < 3; i++) {
+        if ((p1[i] || 0) > (p2[i] || 0)) return true;
+        if ((p1[i] || 0) < (p2[i] || 0)) return false;
+      }
+      return false;
+    };
+
+    const effectiveRemoteVersion = isSemverNewer(remoteReleaseTag, remotePkgVersion || "0.0.0")
+      ? remoteReleaseTag
+      : remotePkgVersion || remoteReleaseTag;
+
     const localVersion = readLocalVersion();
     const versionMismatch =
-      Boolean(remotePkgVersion) && Boolean(localVersion) && remotePkgVersion !== localVersion;
+      Boolean(effectiveRemoteVersion) &&
+      Boolean(localVersion) &&
+      (isSemverNewer(effectiveRemoteVersion, localVersion) ||
+        effectiveRemoteVersion !== localVersion);
 
     if (IS_PACKAGED) {
       lastUpdateStatus = versionMismatch ? "update_available" : "up_to_date";
@@ -571,7 +602,7 @@ async function checkAndApplyGitHubUpdates(options = {}) {
         reason: versionMismatch ? "packaged_exe_release_available" : "up_to_date",
         commitSha: remoteSha,
         localVersion,
-        remoteVersion: remotePkgVersion || localVersion,
+        remoteVersion: effectiveRemoteVersion || localVersion,
         releaseUrl: `https://github.com/${GITHUB_REPO}/releases`,
       };
     }
@@ -582,7 +613,7 @@ async function checkAndApplyGitHubUpdates(options = {}) {
     }
 
     appendUpdaterLog(
-      `Applying GitHub update (${currentCommitSha ? currentCommitSha.slice(0, 7) : "initial"} -> ${remoteSha.slice(0, 7)}, local v${localVersion} -> remote v${remotePkgVersion || localVersion})`,
+      `Applying GitHub update (${currentCommitSha ? currentCommitSha.slice(0, 7) : "initial"} -> ${remoteSha.slice(0, 7)}, local v${localVersion} -> remote v${effectiveRemoteVersion || localVersion})`,
     );
     console.log(
       `[Restocash Auto-Updater] New GitHub update detected (${remoteSha.slice(0, 7)}). Applying automatically while preserving all user data...`,

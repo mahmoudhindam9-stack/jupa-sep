@@ -57,6 +57,7 @@ import { printerService } from "@/shared/services/printerService";
 import { buildDreamParkJubaLogoSvg } from "@/shared/utils/dreamParkLogo";
 import * as XLSX from "xlsx";
 import { useSettings, translations } from "@/hooks/use-settings";
+import { translateToEnglish } from "@/shared/services/translationService";
 import { menuService } from "@/features/menu/services/menuService";
 import { inventoryService } from "@/features/inventory/services/inventoryService";
 import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
@@ -2511,7 +2512,13 @@ function Index() {
                       )}
                       <div className="flex-1 min-w-0">
                         <div className="flex items-start justify-between gap-2">
-                          <h5 className="font-bold text-sm line-clamp-1">{c.item.name_ar}</h5>
+                          <h5 className="font-bold text-sm line-clamp-1">
+                            {lang === "en"
+                              ? ((c.item as any).name_en && !/[\u0600-\u06FF]/.test((c.item as any).name_en)
+                                  ? (c.item as any).name_en
+                                  : translateToEnglish(c.item.name_ar))
+                              : c.item.name_ar}
+                          </h5>
                           <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
@@ -2546,10 +2553,14 @@ function Index() {
                                 className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-900 text-[10px] font-bold"
                               >
                                 {typeof opt === "string"
-                                  ? opt
+                                  ? lang === "en"
+                                    ? translateToEnglish(opt)
+                                    : opt
                                   : lang === "ar"
                                     ? opt.label_ar
-                                    : opt.label_en || opt.label_ar}
+                                    : (opt.label_en && !/[\u0600-\u06FF]/.test(opt.label_en)
+                                        ? opt.label_en
+                                        : translateToEnglish(opt.label_ar || opt.label_en || ""))}
                               </span>
                             ))}
                           </div>
@@ -2562,7 +2573,16 @@ function Index() {
                                 key={idx}
                                 className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 text-[10px] font-bold"
                               >
-                                +{typeof add === "string" ? add : add.name_ar || add.name}
+                                +
+                                {typeof add === "string"
+                                  ? lang === "en"
+                                    ? translateToEnglish(add)
+                                    : add
+                                  : lang === "en"
+                                    ? ((add.name_en && !/[\u0600-\u06FF]/.test(add.name_en)
+                                        ? add.name_en
+                                        : translateToEnglish(add.name_ar || add.name || add.name_en || "")))
+                                    : add.name_ar || add.name}
                               </span>
                             ))}
                           </div>
@@ -2577,14 +2597,18 @@ function Index() {
                                 setCustomizingItem(c.item);
                               }}
                             >
-                              <span className="text-amber-700 font-extrabold shrink-0">ملاحظة:</span>
-                              <span className="truncate">{c.notes}</span>
+                              <span className="text-amber-700 font-extrabold shrink-0">
+                                {lang === "ar" ? "ملاحظة:" : "Note:"}
+                              </span>
+                              <span className="truncate">
+                                {lang === "en" ? translateToEnglish(c.notes) : c.notes}
+                              </span>
                             </div>
                             <button
                               type="button"
                               onClick={() => updateItemNotes(c.lineKey, "")}
                               className="text-amber-700 hover:text-rose-600 p-0.5 rounded transition shrink-0"
-                              title="حذف الملاحظة"
+                              title={lang === "ar" ? "حذف الملاحظة" : "Remove note"}
                             >
                               <X size={12} />
                             </button>

@@ -7,6 +7,8 @@ import { resolveOrderCurrencySnapshot, formatOrderAmount } from "@/shared/utils/
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
+import { useSettings } from "@/hooks/use-settings";
+import { translateToEnglish } from "@/shared/services/translationService";
 import { playCaptainAlertSound } from "@/shared/utils/captainAlertSound";
 import {
   BellRing,
@@ -62,7 +64,8 @@ export function playCaptainNotificationSound(isUrgent = false) {
   playCaptainAlertSound(isUrgent ? "call_captain" : "new_order");
 }
 
-export function parseSelfOrderMetadata(order: any) {
+export function parseSelfOrderMetadata(order: any, lang: "ar" | "en" = "ar") {
+  const isEn = lang === "en";
   const notesStr = String(order?.notes || "");
   const firstItemMeta = Array.isArray(order?.items) ? order.items[0]?.meta : null;
 
@@ -78,22 +81,30 @@ export function parseSelfOrderMetadata(order: any) {
     (tableMatch ? tableMatch[1].trim() : "") ||
     (/^\d+$/.test(strippedNum) ? strippedNum : "");
 
-  const tableName =
+  const rawTableName =
     order?.table_name ||
     firstItemMeta?.table_name ||
-    (tableNumber && tableNumber !== "999" ? `طاولة ${tableNumber}` : "طلب عام / سفري");
+    (tableNumber && tableNumber !== "999"
+      ? isEn
+        ? `Table ${tableNumber}`
+        : `طاولة ${tableNumber}`
+      : isEn
+        ? "General / Takeaway Order"
+        : "طلب عام / سفري");
+  const tableName = isEn ? translateToEnglish(rawTableName) : rawTableName;
 
-  const zone =
+  const rawZone =
     order?.zone ||
     firstItemMeta?.zone ||
     (zoneMatch ? zoneMatch[1].trim() : "");
+  const zone = isEn && rawZone ? translateToEnglish(rawZone) : rawZone;
 
   const customerName =
     order?.customer_name ||
     firstItemMeta?.customer_name ||
     (customerMatch ? customerMatch[1].trim() : "");
 
-  const cleanNotes = notesStr
+  const rawCleanNotes = notesStr
     .replace(/\[SELF_ORDER_PENDING_CAPTAIN\]/g, "")
     .replace(/\[SELF_ORDER_ACTIVE\]/g, "")
     .replace(/\[SENT_TO_KITCHEN\]/g, "")
@@ -104,8 +115,14 @@ export function parseSelfOrderMetadata(order: any) {
     .replace(/\[المكان:[^\]]+\]/g, "")
     .replace(/\[العميل:[^\]]+\]/g, "")
     .trim();
+  const cleanNotes = isEn
+    ? rawCleanNotes
+      ? translateToEnglish(rawCleanNotes)
+      : "Self-order via Customer QR"
+    : rawCleanNotes || "طلب ذاتي عبر باركود العميل";
 
-  const locationDisplay = [tableName, zone].filter(Boolean).join(" — ");
+  const rawLoc = [tableName, zone].filter(Boolean).join(" — ");
+  const locationDisplay = rawLoc || (isEn ? "General Table" : "طاولة عامة");
 
   const sentToKitchen =
     Boolean(order?.sentToKitchen) ||
@@ -125,8 +142,8 @@ export function parseSelfOrderMetadata(order: any) {
     tableName,
     zone,
     customerName,
-    cleanNotes: cleanNotes || "طلب ذاتي عبر باركود العميل",
-    locationDisplay: locationDisplay || "طاولة عامة",
+    cleanNotes,
+    locationDisplay,
     sentToKitchen,
     sentToCashier,
   };
@@ -137,6 +154,8 @@ export function CaptainSelfOrderPanel({
 }: {
   onOpenTableOrder?: (tableId: string, tableNumber: number, tableName: string) => void;
 }) {
+  const { lang } = useSettings();
+  const isAr = lang !== "en";
   const queryClient = useQueryClient();
   const { toast } = useToast();
   const [currency, setCurrency] = useState<Record<string, string>>({});
@@ -177,11 +196,11 @@ export function CaptainSelfOrderPanel({
             }
             const firstItem = Array.isArray(row.items) ? row.items[0] : null;
             if (notesStr.includes("[TABLE_ASSISTANCE_CALL]") || firstItem?.is_assistance_call) {
-              const meta = parseSelfOrderMetadata(row);
+              const meta = parseSelfOrderMetadata(row, lang);
               dbAlerts.push({
                 id: row.id,
                 table_id: meta.tableId,
-                table_number: meta.tableNumber === 999 ? "عام" : meta.tableNumber,
+                table_number: meta.tableNumber === 999 ? "General" : meta.tableNumber,
                 table_name: meta.tableName,
                 zone: meta.zone,
                 request_type:
@@ -284,7 +303,7 @@ export function CaptainSelfOrderPanel({
     for (const ord of orders) {
       if (!seenOrderIdsRef.current.has(ord.id)) {
         seenOrderIdsRef.current.add(ord.id);
-        const meta = parseSelfOrderMetadata(ord);
+        const meta = parseSelfOrderMetadata(ord, lang);
         const alreadyInLocal = existingLocalOrders.find((lo) => lo.id === ord.id);
 
         if (!alreadyInLocal) {
@@ -300,6 +319,7 @@ export function CaptainSelfOrderPanel({
               item: line?.item || {
                 id: line?.menu_item_id || line?.id || `item-${idx}`,
                 name_ar: line?.name_ar || line?.name || "صنف",
+                name_en: line?.name_en,
                 price: Number(line?.price ?? 0),
                 category_id: line?.category_id || "all",
                 image_url: line?.image_url || null,
@@ -332,9 +352,14 @@ export function CaptainSelfOrderPanel({
           }
 
           const snap = resolveOrderCurrencySnapshot(ord, "USD");
+          const itemCnt = Array.isArray(ord.items) ? ord.items.length : 0;
           toast({
-            title: `🔔 طلب عميل جديد — ${meta.locationDisplay}`,
-            description: `إجمالي الطلب: ${formatOrderAmount(Number(ord.total || 0), snap.paymentCurrency, snap.paymentExchangeRate, "ar")} (${Array.isArray(ord.items) ? ord.items.length : 0} أصناف)`,
+            title: isAr
+              ? `🔔 طلب عميل جديد — ${meta.locationDisplay}`
+              : `🔔 New Customer Order — ${meta.locationDisplay}`,
+            description: isAr
+              ? `إجمالي الطلب: ${formatOrderAmount(Number(ord.total || 0), snap.paymentCurrency, snap.paymentExchangeRate, "ar")} (${itemCnt} أصناف)`
+              : `Order Total: ${formatOrderAmount(Number(ord.total || 0), snap.paymentCurrency, snap.paymentExchangeRate, "en")} (${itemCnt} items)`,
           });
         }
       }
@@ -346,22 +371,37 @@ export function CaptainSelfOrderPanel({
         if (soundEnabled) {
           playCaptainNotificationSound(true);
         }
-        const loc = [
-          alertItem.table_name || `طاولة ${alertItem.table_number}`,
-          alertItem.zone,
-        ]
-          .filter(Boolean)
-          .join(" — ");
+        const rawTblLabel =
+          alertItem.table_name ||
+          (isAr ? `طاولة ${alertItem.table_number}` : `Table ${alertItem.table_number}`);
+        const displayTblLabel = isAr ? rawTblLabel : translateToEnglish(rawTblLabel);
+        const displayZone = alertItem.zone
+          ? isAr
+            ? alertItem.zone
+            : translateToEnglish(alertItem.zone)
+          : "";
+        const loc = [displayTblLabel, displayZone].filter(Boolean).join(" — ");
+        const alertNote = alertItem.notes
+          ? isAr
+            ? alertItem.notes
+            : translateToEnglish(alertItem.notes)
+          : "";
         toast({
           title:
             alertItem.request_type === "request_bill"
-              ? `🧾 طلب الفاتورة — ${loc}`
-              : `🙋‍♂️ استدعاء الكابتن — ${loc}`,
-          description: alertItem.notes || "العميل يطلب المساعدة على الطاولة الآن.",
+              ? isAr
+                ? `🧾 طلب الفاتورة — ${loc}`
+                : `🧾 Bill Request — ${loc}`
+              : isAr
+                ? `🙋‍♂️ استدعاء الكابتن — ${loc}`
+                : `🙋‍♂️ Captain Call — ${loc}`,
+          description:
+            alertNote ||
+            (isAr ? "العميل يطلب المساعدة على الطاولة الآن." : "Customer is requesting assistance at the table."),
         });
       }
     }
-  }, [orders, assistanceAlerts, ordersQuery.isSuccess, soundEnabled, toast]);
+  }, [orders, assistanceAlerts, ordersQuery.isSuccess, soundEnabled, toast, isAr, lang]);
 
   useEffect(() => {
     const ch = supabase
@@ -466,7 +506,7 @@ export function CaptainSelfOrderPanel({
 
   // Button 1: Send ONLY to Kitchen (without sending to Cashier yet, and never creating a duplicate row)
   const sendOrderToKitchenOnly = async (order: any) => {
-    const meta = parseSelfOrderMetadata(order);
+    const meta = parseSelfOrderMetadata(order, lang);
     seenOrderIdsRef.current.add(order.id);
 
     const existingLocal = tableOrdersStore
@@ -531,14 +571,16 @@ export function CaptainSelfOrderPanel({
 
     queryClient.invalidateQueries({ queryKey: ["captain-self-orders"] });
     toast({
-      title: "تم الإرسال إلى المطبخ 👨‍🍳",
-      description: `تم إرسال طلب (${meta.locationDisplay}) إلى شاشة المطبخ والفرن للتجهيز.`,
+      title: isAr ? "تم الإرسال إلى المطبخ 👨‍🍳" : "Sent to Kitchen 👨‍🍳",
+      description: isAr
+        ? `تم إرسال طلب (${meta.locationDisplay}) إلى شاشة المطبخ والفرن للتجهيز.`
+        : `Order (${meta.locationDisplay}) sent to Kitchen & Oven screen.`,
     });
   };
 
   // Button 2: Send ONLY to Cashier (and keep visible until Cashier completes payment & receives cash)
   const sendOrderToCashierOnly = async (order: any) => {
-    const meta = parseSelfOrderMetadata(order);
+    const meta = parseSelfOrderMetadata(order, lang);
     seenOrderIdsRef.current.add(order.id);
 
     const existingLocal = tableOrdersStore
@@ -611,8 +653,10 @@ export function CaptainSelfOrderPanel({
 
     queryClient.invalidateQueries({ queryKey: ["captain-self-orders"] });
     toast({
-      title: "تم الإرسال إلى الكاشير 💰",
-      description: `تم تحويل طلب (${meta.locationDisplay}) إلى الكاشير، وسيختفي تلقائياً فور إنهاء الطلب واستلام النقدية.`,
+      title: isAr ? "تم الإرسال إلى الكاشير 💰" : "Sent to Cashier 💰",
+      description: isAr
+        ? `تم تحويل طلب (${meta.locationDisplay}) إلى الكاشير، وسيختفي تلقائياً فور إنهاء الطلب واستلام النقدية.`
+        : `Order (${meta.locationDisplay}) forwarded to Cashier and will clear once paid.`,
     });
   };
 
@@ -625,21 +669,27 @@ export function CaptainSelfOrderPanel({
     tableOrdersStore.removeOrder(order.id);
     queryClient.invalidateQueries({ queryKey: ["captain-self-orders"] });
     toast({
-      title: "تم إلغاء الطلب الذاتي",
+      title: isAr ? "تم إلغاء الطلب الذاتي" : "Self-order cancelled",
       variant: "destructive",
     });
   };
 
   return (
-    <section className="max-w-7xl mx-auto w-full px-4 mt-3 space-y-3" dir="rtl">
+    <section className="max-w-7xl mx-auto w-full px-4 mt-3 space-y-3" dir={isAr ? "rtl" : "ltr"}>
       {/* Compact Live Monitor Bar when no orders are waiting */}
       {orders.length === 0 && assistanceAlerts.length === 0 && (
         <div className="rounded-2xl border border-slate-200 bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-700">
             <BellRing size={15} className="text-indigo-600" />
-            <span>مستقبل طلبات العملاء الذاتية (QR) وتنبيهات الطاولات نشط هنا في شاشة الكابتن</span>
+            <span>
+              {isAr
+                ? "مستقبل طلبات العملاء الذاتية (QR) وتنبيهات الطاولات نشط هنا في شاشة الكابتن"
+                : "Customer QR Self-Orders & Table Alerts receiver active here"}
+            </span>
             <span className="text-slate-400">·</span>
-            <span className="text-emerald-700 font-semibold">لا توجد طلبات معلقة حالياً</span>
+            <span className="text-emerald-700 font-semibold">
+              {isAr ? "لا توجد طلبات معلقة حالياً" : "No pending orders"}
+            </span>
           </div>
           <div className="flex items-center gap-2">
             <Button
@@ -649,14 +699,18 @@ export function CaptainSelfOrderPanel({
               onClick={() => {
                 playCaptainNotificationSound(false);
                 toast({
-                  title: "🔔 تجربة جرس إشعارات الكابتن",
-                  description: "التنبيه الصوتي يعمل بنجاح وسيصدر تلقائياً فور وصول أي طلب من العميل.",
+                  title: isAr
+                    ? "🔔 تجربة جرس إشعارات الكابتن"
+                    : "🔔 Captain Alert Bell Test",
+                  description: isAr
+                    ? "التنبيه الصوتي يعمل بنجاح وسيصدر تلقائياً فور وصول أي طلب من العميل."
+                    : "Audio alert is working and will ring automatically when a customer order arrives.",
                 });
               }}
               className="h-7 text-[11px] font-bold gap-1"
             >
               <Volume2 size={13} className="text-indigo-600" />
-              تجربة الجرس
+              {isAr ? "تجربة الجرس" : "Test Bell"}
             </Button>
             <Button
               type="button"
@@ -666,7 +720,7 @@ export function CaptainSelfOrderPanel({
               className="h-7 text-[11px] font-bold gap-1"
             >
               <RefreshCw size={12} />
-              تحديث
+              {isAr ? "تحديث" : "Refresh"}
             </Button>
           </div>
         </div>
@@ -679,18 +733,29 @@ export function CaptainSelfOrderPanel({
             <div className="flex items-center gap-2">
               <BellRing size={18} className="text-amber-700 animate-bounce" />
               <h2 className="font-black text-sm sm:text-base text-amber-950">
-                تنبيهات الطاولات المباشرة ({assistanceAlerts.length})
+                {isAr
+                  ? `تنبيهات الطاولات المباشرة (${assistanceAlerts.length})`
+                  : `Live Table Alerts (${assistanceAlerts.length})`}
               </h2>
             </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
             {assistanceAlerts.map((alert) => {
-              const loc = [
-                alert.table_name || `طاولة ${alert.table_number}`,
-                alert.zone,
-              ]
-                .filter(Boolean)
-                .join(" — ");
+              const rawTblName =
+                alert.table_name ||
+                (isAr ? `طاولة ${alert.table_number}` : `Table ${alert.table_number}`);
+              const displayTbl = isAr ? rawTblName : translateToEnglish(rawTblName);
+              const displayZone = alert.zone
+                ? isAr
+                  ? alert.zone
+                  : translateToEnglish(alert.zone)
+                : "";
+              const loc = [displayTbl, displayZone].filter(Boolean).join(" — ");
+              const alertNotes = alert.notes
+                ? isAr
+                  ? alert.notes
+                  : translateToEnglish(alert.notes)
+                : "";
               return (
                 <div
                   key={alert.id}
@@ -700,16 +765,22 @@ export function CaptainSelfOrderPanel({
                     <div className="flex items-center gap-2">
                       <span className="font-black text-sm text-slate-900">
                         {alert.request_type === "request_bill"
-                          ? "🧾 طلب الحساب / الفاتورة"
-                          : "🙋‍♂️ استدعاء الكابتن للطاولة"}
+                          ? isAr
+                            ? "🧾 طلب الحساب / الفاتورة"
+                            : "🧾 Bill / Check Request"
+                          : isAr
+                            ? "🙋‍♂️ استدعاء الكابتن للطاولة"
+                            : "🙋‍♂️ Table Calling Captain"}
                       </span>
                     </div>
                     <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800">
                       <MapPin size={13} />
-                      <span>المكان: {loc}</span>
+                      <span>
+                        {isAr ? "المكان:" : "Location:"} {loc}
+                      </span>
                     </div>
-                    {alert.notes && (
-                      <div className="text-xs text-slate-600">{alert.notes}</div>
+                    {alertNotes && (
+                      <div className="text-xs text-slate-600">{alertNotes}</div>
                     )}
                   </div>
                   <Button
@@ -718,7 +789,7 @@ export function CaptainSelfOrderPanel({
                     className="bg-amber-600 hover:bg-amber-700 text-white font-bold h-8 text-xs shrink-0 gap-1"
                   >
                     <CheckCircle2 size={14} />
-                    تمت الاستجابة
+                    {isAr ? "تمت الاستجابة" : "Responded"}
                   </Button>
                 </div>
               );
@@ -735,14 +806,16 @@ export function CaptainSelfOrderPanel({
               <div className="flex items-center gap-2">
                 <BellRing size={18} className="text-indigo-700" />
                 <h2 className="font-black text-lg text-indigo-950">
-                  طلبات العملاء الذاتية عبر الباركود (QR)
+                  {isAr ? "طلبات العملاء الذاتية عبر الباركود (QR)" : "Customer QR Self-Orders"}
                 </h2>
                 <span className="text-xs font-black text-indigo-700 bg-indigo-100 px-2.5 py-0.5 rounded-lg tabular-nums">
-                  {orders.length} طلب نشط
+                  {isAr ? `${orders.length} طلب نشط` : `${orders.length} active`}
                 </span>
               </div>
               <p className="text-xs text-indigo-700 mt-1">
-                يمكنك إرسال الطلب للمطبخ للتجهيز أو للكاشير للتحصيل بشكل منفصل، وسيختفي الطلب تلقائياً بعد إنهاء الكاشير للطلب واستلام النقدية.
+                {isAr
+                  ? "يمكنك إرسال الطلب للمطبخ للتجهيز أو للكاشير للتحصيل بشكل منفصل، وسيختفي الطلب تلقائياً بعد إنهاء الكاشير للطلب واستلام النقدية."
+                  : "Send orders separately to Kitchen for preparation or Cashier for checkout. They clear automatically once paid."}
               </p>
             </div>
 
@@ -756,12 +829,12 @@ export function CaptainSelfOrderPanel({
               {soundEnabled ? (
                 <>
                   <Volume2 size={14} className="text-emerald-600" />
-                  <span>التنبيه الصوتي مفعّل</span>
+                  <span>{isAr ? "التنبيه الصوتي مفعّل" : "Sound Alerts On"}</span>
                 </>
               ) : (
                 <>
                   <VolumeX size={14} className="text-slate-400" />
-                  <span>التنبيه الصوتي مكتوم</span>
+                  <span>{isAr ? "التنبيه الصوتي مكتوم" : "Sound Alerts Muted"}</span>
                 </>
               )}
             </Button>
@@ -773,13 +846,13 @@ export function CaptainSelfOrderPanel({
               const selected = currency[order.id] || snap.paymentCurrency;
               const selectedRateVal =
                 rate[order.id] ?? (selected === snap.paymentCurrency ? snap.paymentExchangeRate : 1);
-              const meta = parseSelfOrderMetadata(order);
+              const meta = parseSelfOrderMetadata(order, lang);
               const isSentToKitchen = Boolean(order.sentToKitchen) || meta.sentToKitchen;
               const isSentToCashier = Boolean(order.sentToCashier) || meta.sentToCashier;
               const shortNo =
                 order.order_number || String(order.id || "").replace(/^ord_/, "").slice(0, 8);
               const createdTime = order.created_at
-                ? new Date(order.created_at).toLocaleTimeString("ar-EG", {
+                ? new Date(order.created_at).toLocaleTimeString(isAr ? "ar-EG" : "en-US", {
                     hour: "2-digit",
                     minute: "2-digit",
                   })
@@ -794,23 +867,23 @@ export function CaptainSelfOrderPanel({
                     <div className="space-y-1.5">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-black text-base text-slate-900 tabular-nums">
-                          طلب #{shortNo}
+                          {isAr ? `طلب #${shortNo}` : `Order #${shortNo}`}
                         </span>
                         <span className="text-slate-300">·</span>
                         <span className="inline-flex items-center gap-1 text-xs font-black text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
                           <MapPin size={13} className="text-emerald-600" />
-                          المكان: {meta.locationDisplay}
+                          {isAr ? "المكان:" : "Location:"} {meta.locationDisplay}
                         </span>
                         {isSentToKitchen && (
                           <span className="inline-flex items-center gap-1 text-xs font-black text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
                             <ChefHat size={13} className="text-amber-600" />
-                            في المطبخ 👨‍🍳
+                            {isAr ? "في المطبخ 👨‍🍳" : "In Kitchen 👨‍🍳"}
                           </span>
                         )}
                         {isSentToCashier && (
                           <span className="inline-flex items-center gap-1 text-xs font-black text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-1 rounded-lg">
                             <Send size={12} className="text-indigo-600" />
-                            مرسل للكاشير (في انتظار الدفع) 💰
+                            {isAr ? "مرسل للكاشير (في انتظار الدفع) 💰" : "Sent to Cashier (Awaiting Payment) 💰"}
                           </span>
                         )}
                         {createdTime && (
@@ -826,7 +899,7 @@ export function CaptainSelfOrderPanel({
 
                       {meta.customerName && (
                         <div className="text-xs font-bold text-slate-700">
-                          العميل: {meta.customerName}
+                          {isAr ? "العميل:" : "Customer:"} {meta.customerName}
                         </div>
                       )}
                       {meta.cleanNotes && (
@@ -882,7 +955,13 @@ export function CaptainSelfOrderPanel({
                         }
                       >
                         <ChefHat size={14} />
-                        {isSentToKitchen ? "تم الإرسال للمطبخ ✓" : "إرسال للمطبخ"}
+                        {isSentToKitchen
+                          ? isAr
+                            ? "تم الإرسال للمطبخ ✓"
+                            : "Sent to Kitchen ✓"
+                          : isAr
+                            ? "إرسال للمطبخ"
+                            : "Send to Kitchen"}
                       </Button>
 
                       {/* Separate Button 2: Send to Cashier */}
@@ -897,7 +976,13 @@ export function CaptainSelfOrderPanel({
                         }
                       >
                         <Send size={13} />
-                        {isSentToCashier ? "أُرسل للكاشير (بانتظار الدفع) ✓" : "إرسال للكاشير"}
+                        {isSentToCashier
+                          ? isAr
+                            ? "أُرسل للكاشير (بانتظار الدفع) ✓"
+                            : "Sent to Cashier (Unpaid) ✓"
+                          : isAr
+                            ? "إرسال للكاشير"
+                            : "Send to Cashier"}
                       </Button>
 
                       {onOpenTableOrder && (
@@ -910,7 +995,7 @@ export function CaptainSelfOrderPanel({
                           className="h-9 font-bold gap-1 text-xs"
                         >
                           <Receipt size={13} />
-                          فتح الطاولة
+                          {isAr ? "فتح الطاولة" : "Open Table"}
                         </Button>
                       )}
 
@@ -921,7 +1006,7 @@ export function CaptainSelfOrderPanel({
                         className="h-9 text-rose-600 hover:text-rose-700 hover:bg-rose-50 font-bold gap-1 text-xs"
                       >
                         <XCircle size={14} />
-                        رفض
+                        {isAr ? "رفض" : "Reject"}
                       </Button>
                     </div>
                   </div>
@@ -931,16 +1016,33 @@ export function CaptainSelfOrderPanel({
                     <div className="pt-2 border-t border-slate-100">
                       <div className="flex flex-wrap gap-2">
                         {order.items.map((line: any, idx: number) => {
-                          const itemName =
-                            line?.item?.name_ar || line?.name_ar || line?.name || "صنف";
+                          const rawNameAr = line?.item?.name_ar || line?.name_ar || line?.name || "صنف";
+                          const rawNameEn = line?.item?.name_en || line?.name_en;
+                          const itemName = isAr
+                            ? rawNameAr
+                            : rawNameEn && !/[\u0600-\u06FF]/.test(String(rawNameEn))
+                              ? String(rawNameEn)
+                              : translateToEnglish(rawNameAr);
                           const qty = Number(line?.quantity ?? 1);
                           const additions = Array.isArray(line?.selectedAdditions)
                             ? line.selectedAdditions
-                                .map((a: any) => a?.name_ar || a?.name || "")
+                                .map((a: any) => {
+                                  if (typeof a === "string") return isAr ? a : translateToEnglish(a);
+                                  if (isAr) return a?.name_ar || a?.name || "";
+                                  const en = a?.name_en;
+                                  return en && !/[\u0600-\u06FF]/.test(String(en))
+                                    ? String(en)
+                                    : translateToEnglish(a?.name_ar || a?.name || "");
+                                })
                                 .filter(Boolean)
                                 .join(" + ")
                             : "";
-                          const lineNote = line?.notes || line?.note || "";
+                          const rawNote = line?.notes || line?.note || "";
+                          const lineNote = rawNote
+                            ? isAr
+                              ? rawNote
+                              : translateToEnglish(rawNote)
+                            : "";
                           return (
                             <div
                               key={idx}
@@ -957,7 +1059,7 @@ export function CaptainSelfOrderPanel({
                               )}
                               {lineNote && (
                                 <span className="text-amber-700 font-semibold">
-                                  — ملاحظة: {lineNote}
+                                  — {isAr ? "ملاحظة:" : "Note:"} {lineNote}
                                 </span>
                               )}
                             </div>
@@ -965,12 +1067,12 @@ export function CaptainSelfOrderPanel({
                         })}
                       </div>
                       <div className="mt-2 text-xs font-black text-slate-700 tabular-nums">
-                        الإجمالي:{" "}
+                        {isAr ? "الإجمالي:" : "Total:"}{" "}
                         {formatOrderAmount(
                           Number(order.total || 0),
                           selected,
                           selected === "USD" ? 1 : Number(selectedRateVal) || 1,
-                          "ar",
+                          lang,
                         )}
                         {selected !== "USD" ? ` ($${Number(order.total || 0).toFixed(2)})` : ""}
                       </div>

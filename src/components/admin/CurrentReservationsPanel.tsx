@@ -701,10 +701,10 @@ export function CurrentReservationsPanel() {
                           variant="outline"
                           onClick={() => printReceipt(res, "ar")}
                           className="h-7 px-2 text-[11px] font-bold gap-1"
-                          title="طباعة إيصال بالعربية (نصف A4)"
+                          title={isEn ? "Print Arabic Receipt (Half A4)" : "طباعة إيصال بالعربية (نصف A4)"}
                         >
                           <Printer className="h-3 w-3" />
-                          عربي
+                          {isEn ? "AR" : "عربي"}
                         </Button>
                         <Button
                           type="button"

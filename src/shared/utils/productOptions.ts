@@ -1,4 +1,5 @@
 import { MenuItem, MenuItemAddition, QuickOption } from "@/shared/types";
+import { translateToEnglish } from "@/shared/services/translationService";
 
 export interface ProductQuickOptionsResult {
   quickOptions: QuickOption[];
@@ -117,31 +118,31 @@ export function resolveProductCustomizationConfig(
   let fallbackOptions: QuickOption[] = [];
   let fallbackAdditions: MenuItemAddition[] = [];
 
-  if (/ماء|مياه|water/i.test(name)) {
+  if (/^(ماء|مياه|water|sparkling water)$/i.test(name.trim()) || /^water$/i.test(cat.trim())) {
     fallbackOptions = WATER_QUICK_OPTIONS;
     fallbackAdditions = [];
-  } else if (/قهوة|شاي|نسكافيه|كابتشينو|espresso|coffee|tea/i.test(name)) {
+  } else if (/قهوة|شاي|نسكافيه|كابتشينو|espresso|coffee|tea|latte|late|mathiato|moca|cappuccino|americano|hot milk|hot chocolate/i.test(name) || /hot drinks/i.test(cat)) {
     fallbackOptions = HOT_DRINK_QUICK_OPTIONS;
     fallbackAdditions = [];
-  } else if (/كولا|كوكاكولا|بيبسي|عصير|soda|cola|juice|مشروب/i.test(name) || /مشروبات/.test(cat)) {
+  } else if (/كولا|كوكاكولا|بيبسي|عصير|soda|cola|juice|مشروب|mojito|pina colada|syprite|cooler|smoothie|watermelon|pineapple|orange|lemon|passion|mango|avocado|strawberry|red bull/i.test(name) || /مشروبات|juice|smoothie|mocktail|soda/i.test(cat)) {
     fallbackOptions = COLD_DRINK_QUICK_OPTIONS;
     fallbackAdditions = [];
-  } else if (/بيتزا|pizza/i.test(name) || /بيتزا/.test(cat)) {
+  } else if (/بيتزا|pizza/i.test(name) || /بيتزا|pizza/i.test(cat)) {
     fallbackOptions = PIZZA_QUICK_OPTIONS;
     fallbackAdditions = PIZZA_ADDITIONS;
-  } else if (/برجر|ساندويتش|شاورما|burger|sandwich/i.test(name) || /برجر/.test(cat)) {
+  } else if (/برجر|ساندويتش|شاورما|burger|sandwich|shawarma|rollex|chappatti/i.test(name) || /برجر|burger|sandwich/i.test(cat)) {
     fallbackOptions = BURGER_QUICK_OPTIONS;
     fallbackAdditions = BURGER_ADDITIONS;
-  } else if (/مشاوي|كباب|فراخ|كفتة|grill|kebab/i.test(name) || /مشويات/.test(cat)) {
+  } else if (/مشاوي|كباب|فراخ|كفتة|grill|kebab|half chicken|full chicken|chicken wings|chicken roll|sausage/i.test(name) || /مشويات/i.test(cat)) {
     fallbackOptions = GRILL_QUICK_OPTIONS;
     fallbackAdditions = GRILL_ADDITIONS;
-  } else if (/سلطة|salad/i.test(name) || /سلطات/.test(cat)) {
+  } else if (/fruit salad|fruit platter|سلطة|salad/i.test(name) || /سلطات|fruits/i.test(cat)) {
     fallbackOptions = SALAD_QUICK_OPTIONS;
     fallbackAdditions = SALAD_ADDITIONS;
-  } else if (/بطاطس|حمص|بابا غنوج|مقبلات/i.test(name) || /مقبلات/.test(cat)) {
+  } else if (/بطاطس|حمص|بابا غنوج|مقبلات|chips|sambusa/i.test(name) || /مقبلات|extras/i.test(cat)) {
     fallbackOptions = APPETIZER_QUICK_OPTIONS;
     fallbackAdditions = [];
-  } else if (/كنافة|أم علي|ام علي|بسبوسة|حلو/i.test(name) || /حلويات/.test(cat)) {
+  } else if (/ice cream|ice-cream|popcorn|candy|كنافة|أم علي|ام علي|بسبوسة|حلو/i.test(name) || /حلويات|ice-cream|popcorn/i.test(cat)) {
     fallbackOptions = DESSERT_QUICK_OPTIONS;
     fallbackAdditions = DESSERT_ADDITIONS;
   } else {
@@ -205,22 +206,46 @@ export function formatLineCustomizationSummary(line: {
   selectedOptions?: Array<QuickOption | string>;
   selectedAdditions?: Array<MenuItemAddition | any>;
   notes?: string;
+  lang?: "ar" | "en";
 }): string {
+  const isEn = line.lang === "en";
   const parts: string[] = [];
   if (Array.isArray(line.selectedOptions) && line.selectedOptions.length > 0) {
     const optNames = line.selectedOptions
-      .map((o) => (typeof o === "string" ? o : o.label_ar || o.label_en || ""))
+      .map((o) => {
+        if (typeof o === "string") {
+          return isEn ? translateToEnglish(o) : o;
+        }
+        if (isEn) {
+          const explicitEn = o.label_en && !/[\u0600-\u06FF]/.test(o.label_en) ? o.label_en : "";
+          return explicitEn || translateToEnglish(o.label_ar || o.label_en || "");
+        }
+        return o.label_ar || o.label_en || "";
+      })
       .filter(Boolean);
     if (optNames.length > 0) parts.push(optNames.join(" • "));
   }
   if (Array.isArray(line.selectedAdditions) && line.selectedAdditions.length > 0) {
     const addNames = line.selectedAdditions
-      .map((a) => `+${typeof a === "string" ? a : a.name_ar || a.name || ""}`)
+      .map((a) => {
+        if (typeof a === "string") {
+          const val = isEn ? translateToEnglish(a) : a;
+          return val ? `+${val}` : "";
+        }
+        if (isEn) {
+          const explicitEn = a.name_en && !/[\u0600-\u06FF]/.test(a.name_en) ? a.name_en : "";
+          const label = explicitEn || translateToEnglish(a.name_ar || a.name || a.name_en || "");
+          return label ? `+${label}` : "";
+        }
+        const label = a.name_ar || a.name || a.name_en || "";
+        return label ? `+${label}` : "";
+      })
       .filter(Boolean);
-    if (addNames.length > 0) parts.push(addNames.join("، "));
+    if (addNames.length > 0) parts.push(addNames.join(isEn ? ", " : "، "));
   }
   if (line.notes && line.notes.trim()) {
-    parts.push(line.notes.trim());
+    const cleanNote = line.notes.trim();
+    parts.push(isEn ? translateToEnglish(cleanNote) : cleanNote);
   }
   return parts.join(" | ");
 }
