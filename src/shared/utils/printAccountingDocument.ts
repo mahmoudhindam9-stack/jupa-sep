@@ -2,6 +2,8 @@ import { translator, type AppLanguage } from "@/shared/services/translationServi
 import { isSafeImageSrc } from "@/shared/utils/imageUpload";
 import {
   applyDefaultLetterheadToHtml,
+  applyMonochromePrintStyleToHtml,
+  isContractDocumentHtml,
   preloadDefaultLetterheadDataUrl,
   waitForDocumentImages,
 } from "@/shared/utils/printLetterhead";
@@ -29,11 +31,15 @@ export function printAccountingDocument(options: {
   rows: Record<string, unknown>[];
   totals?: { label: string; value: string }[];
   documentNo?: string;
+  topSummaryHtml?: string;
   summaryHtml?: string;
   metaItems?: { label: string; value: string }[];
+  noTranslateColumns?: string[];
   landscape?: boolean;
 }) {
   if (typeof window === "undefined") return false;
+
+  const noTranslateSet = new Set(options.noTranslateColumns || []);
 
   const head = options.columns
     .map(
@@ -46,10 +52,13 @@ export function printAccountingDocument(options: {
     .map(
       (row) =>
         `<tr>${options.columns
-          .map(
-            (column) =>
-              `<td style="text-align:${column.align || "right"}">${escapeHtml(row[column.key])}</td>`,
-          )
+          .map((column) => {
+            const isVerbatim = noTranslateSet.has(column.key);
+            const attrs = isVerbatim
+              ? ` class="no-translate" dir="auto" style="text-align:${column.align || "right"};white-space:pre-wrap;word-break:break-word"`
+              : ` style="text-align:${column.align || "right"}"`;
+            return `<td${attrs}>${escapeHtml(row[column.key])}</td>`;
+          })
           .join("")}</tr>`,
     )
     .join("");
@@ -72,21 +81,20 @@ export function printAccountingDocument(options: {
 
   const htmlContent = `<!doctype html><html lang="ar"><head><meta charset="utf-8"/><title>${escapeHtml(options.title)}</title><style>
   @page{size:A4 ${pageOrientation};margin:12mm}
-  body{font-family:Tahoma,Arial,sans-serif;color:#0f172a;margin:0;padding:16px;background:#fff;direction:rtl;text-align:right}
-  h1{font-size:20px;margin:0 0 4px;color:#1e293b;text-align:center}
-  .sub{color:#475569;font-size:12px;margin-bottom:14px;text-align:center}
-  .meta{display:flex;justify-content:space-between;font-size:12px;margin-bottom:12px;border-bottom:2px solid #0284c7;padding-bottom:8px;font-weight:bold}
-  .meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px;margin-bottom:12px;font-size:11px}
+  body{font-family:Tahoma,Arial,sans-serif;color:#000000;margin:0;padding:16px;background:#ffffff;direction:rtl;text-align:right;filter:grayscale(100%)}
+  h1{font-size:20px;margin:0 0 4px;color:#000000;text-align:center}
+  .sub{color:#000000;font-size:12px;margin-bottom:14px;text-align:center}
+  .meta{display:flex;justify-content:space-between;font-size:12px;margin-bottom:12px;border-bottom:2px solid #000000;padding-bottom:8px;font-weight:bold}
+  .meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;background:#f5f5f5;border:1px solid #000000;border-radius:8px;padding:10px;margin-bottom:12px;font-size:11px}
   .meta-item{display:flex;justify-content:space-between;gap:6px}
-  .meta-label{color:#64748b}
+  .meta-label{color:#000000}
   table{width:100%;border-collapse:collapse;font-size:11px;margin-top:10px}
-  th{background:#f1f5f9;color:#0f172a;font-weight:bold;padding:8px;border:1px solid #cbd5e1}
-  td{border:1px solid #cbd5e1;padding:8px;vertical-align:top}
+  th{background:#eeeeee;color:#000000;font-weight:bold;padding:8px;border:1px solid #000000}
+  td{border:1px solid #000000;padding:8px;vertical-align:top;color:#000000}
   .totals{margin-top:16px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
-  .total{border:1px solid #cbd5e1;border-radius:6px;padding:10px;background:#f8fafc;display:flex;justify-content:space-between;font-size:12px}
-  .signatures{margin-top:40px;display:grid;grid-template-columns:repeat(3,1fr);gap:20px;text-align:center;font-size:12px;color:#475569}
-  .sig-line{border-top:1px dashed #94a3b8;margin-top:35px;padding-top:6px;font-weight:bold}
-  .footer{margin-top:30px;font-size:10px;color:#64748b;display:flex;justify-content:space-between;border-top:1px solid #e2e8f0;padding-top:10px}
+  .total{border:1px solid #000000;border-radius:6px;padding:10px;background:#ffffff;display:flex;justify-content:space-between;font-size:12px}
+  .signatures{margin-top:40px;display:grid;grid-template-columns:repeat(3,1fr);gap:20px;text-align:center;font-size:12px;color:#000000}
+  .sig-line{border-top:1px dashed #000000;margin-top:35px;padding-top:6px;font-weight:bold}
   @media print{
     body{print-color-adjust:exact;-webkit-print-color-adjust:exact}
   }
@@ -96,17 +104,17 @@ export function printAccountingDocument(options: {
     <span>تاريخ الطباعة: ${escapeHtml(new Date().toLocaleDateString("ar-EG") + " " + new Date().toLocaleTimeString("ar-EG"))}</span>
   </div>
   <h1>${escapeHtml(options.title)}</h1>
-  <div class="sub">${escapeHtml(options.subtitle || "سند وتقرير مالي رسمي - Restocash ERP")}</div>
+  ${options.subtitle ? `<div class="sub">${escapeHtml(options.subtitle)}</div>` : ""}
+  ${options.topSummaryHtml ? options.topSummaryHtml : ""}
   ${metaGrid ? `<div class="meta-grid">${metaGrid}</div>` : ""}
   <table><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${options.columns.length}" style="text-align:center">لا توجد بيانات</td></tr>`}</tbody></table>
   ${totals ? `<div class="totals">${totals}</div>` : ""}
-  ${options.summaryHtml ? `<div class="summary-section" style="margin-top:16px; border:1px solid #cbd5e1; padding:10px; border-radius:6px; background-color:#f8fafc;">${options.summaryHtml}</div>` : ""}
+  ${options.summaryHtml ? `<div class="summary-section" style="margin-top:16px; border:1px solid #000000; padding:10px; border-radius:6px; background-color:#ffffff;">${options.summaryHtml}</div>` : ""}
   <div class="signatures">
     <div><div class="sig-line">إعداد المحاسب / المسؤول</div></div>
     <div><div class="sig-line">المراجعة والتدقيق</div></div>
     <div><div class="sig-line">اعتماد الإدارة المالية</div></div>
   </div>
-  <div class="footer"><span>مستند محاسبي صادر من نظام Restocash ERP</span><span>صفحة 1 من 1</span></div>
   </body></html>`;
 
   return printRawHtml(htmlContent);
@@ -144,9 +152,9 @@ export interface HalfA4VoucherPrintOptions {
 
 export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): string {
   const isReceipt = options.voucherType === "receipt";
-  const accentColor = isReceipt ? "#047857" : "#be123c";
-  const accentBg = isReceipt ? "#ecfdf5" : "#fff1f2";
-  const accentBorder = isReceipt ? "#6ee7b7" : "#fda4af";
+  const accentColor = "#000000";
+  const accentBg = "#ffffff";
+  const accentBorder = "#000000";
   const typeBadgeText = isReceipt ? "سند قبض" : "سند صرف";
   const amountFormatted = Number(options.amount || 0).toLocaleString("en-US", {
     maximumFractionDigits: 2,
@@ -184,8 +192,8 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     : `<table>
         <thead>
           <tr>
-            <th style="width:24%">البند / التصنيف</th>
-            <th style="width:24%">الحساب المحاسبي</th>
+            <th style="width:22%">البند / التصنيف</th>
+            <th style="width:22%">الحساب المحاسبي</th>
             <th>البيان والتفاصيل</th>
             <th style="width:18%;text-align:left">المبلغ</th>
           </tr>
@@ -194,7 +202,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
           <tr>
             <td style="font-weight:bold">${escapeHtml(options.category)}</td>
             <td>${escapeHtml(options.accountName)}</td>
-            <td>${escapeHtml(options.description || "—")}</td>
+            <td class="no-translate" dir="auto" style="white-space:pre-wrap;word-break:break-word">${escapeHtml(options.description || "—")}</td>
             <td style="text-align:left;font-family:monospace;font-weight:900;color:${accentColor}">
               ${amountFormatted} ${escapeHtml(options.currency)}
             </td>
@@ -219,10 +227,11 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       width: 210mm;
       min-height: 148mm;
       background: #ffffff;
-      color: #0f172a;
+      color: #000000;
       font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
       direction: rtl;
       text-align: right;
+      filter: grayscale(100%);
     }
     .half-a4-top-slot {
       position: relative;
@@ -239,21 +248,21 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     }
     .voucher-sheet {
       width: 100%;
-      height: 140mm;
-      max-height: 140mm;
-      border: 1.8px solid #0f172a;
+      min-height: 140mm;
+      border: 1.8px solid #000000;
       border-radius: 6px;
       padding: 7px 11px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       page-break-inside: avoid;
+      background: #ffffff;
     }
     .voucher-header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 2px solid ${accentColor};
+      border-bottom: 2px solid #000000;
       padding-bottom: 6px;
       margin-bottom: 7px;
       gap: 8px;
@@ -261,12 +270,12 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     .brand-title {
       font-size: 14px;
       font-weight: 900;
-      color: #0f172a;
+      color: #000000;
       line-height: 1.2;
     }
     .brand-sub {
       font-size: 9px;
-      color: #64748b;
+      color: #000000;
       margin-top: 2px;
     }
     .type-center {
@@ -284,7 +293,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     }
     .status-sub {
       font-size: 9px;
-      color: #475569;
+      color: #000000;
       margin-top: 2px;
       font-weight: bold;
     }
@@ -292,7 +301,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       text-align: left;
       font-size: 9.5px;
       line-height: 1.45;
-      color: #334155;
+      color: #000000;
     }
     .amount-banner {
       display: flex;
@@ -313,7 +322,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     }
     .amount-meta {
       font-size: 9.5px;
-      color: #334155;
+      color: #000000;
       font-weight: bold;
       display: flex;
       gap: 10px;
@@ -323,8 +332,8 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 5px;
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
+      background: #f5f5f5;
+      border: 1px solid #000000;
       border-radius: 5px;
       padding: 6px 8px;
       margin-bottom: 7px;
@@ -333,12 +342,12 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     .info-cell .lbl {
       display: block;
       font-size: 8.5px;
-      color: #64748b;
+      color: #000000;
       margin-bottom: 1px;
     }
     .info-cell .val {
       font-weight: bold;
-      color: #0f172a;
+      color: #000000;
       word-break: break-word;
     }
     table {
@@ -348,18 +357,19 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       margin-bottom: 6px;
     }
     th {
-      background: #f1f5f9;
-      color: #0f172a;
+      background: #eeeeee;
+      color: #000000;
       font-weight: bold;
       padding: 5px 6px;
-      border: 1px solid #cbd5e1;
+      border: 1px solid #000000;
       text-align: right;
       font-size: 9.5px;
     }
     td {
-      border: 1px solid #cbd5e1;
+      border: 1px solid #000000;
       padding: 5px 6px;
       vertical-align: top;
+      color: #000000;
     }
     .signatures {
       display: grid;
@@ -367,23 +377,14 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       gap: 14px;
       text-align: center;
       font-size: 10px;
-      color: #334155;
+      color: #000000;
       margin-top: 8px;
     }
     .sig-line {
-      border-top: 1px dashed #64748b;
+      border-top: 1px dashed #000000;
       margin-top: 22px;
       padding-top: 4px;
       font-weight: bold;
-    }
-    .footer {
-      margin-top: 6px;
-      padding-top: 4px;
-      border-top: 1px solid #e2e8f0;
-      display: flex;
-      justify-content: space-between;
-      font-size: 8.5px;
-      color: #64748b;
     }
     @media print {
       body {
@@ -400,7 +401,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       <div class="voucher-header">
         <div>
           <div class="brand-title">${escapeHtml(options.entityTitle)}</div>
-          <div class="brand-sub">Restocash ERP ${options.departmentLabel ? `• ${escapeHtml(options.departmentLabel)}` : ""}</div>
+          ${options.departmentLabel ? `<div class="brand-sub">${escapeHtml(options.departmentLabel)}</div>` : ""}
         </div>
         <div class="type-center">
           <div class="type-badge">${typeBadgeText}</div>
@@ -414,7 +415,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
 
       <div class="amount-banner">
         <div>
-          <div style="font-size:9px;color:#475569;font-weight:bold">${isReceipt ? "المبلغ المقبوض:" : "المبلغ المصروف:"}</div>
+          <div style="font-size:9px;color:#000000;font-weight:bold">${isReceipt ? "المبلغ المقبوض:" : "المبلغ المصروف:"}</div>
           <div class="amount-main">${amountFormatted} ${escapeHtml(options.currency)}</div>
         </div>
         <div class="amount-meta">
@@ -458,11 +459,6 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
         <div><div class="sig-line">${isReceipt ? "المودِع / الدافع" : "المستلم"}</div></div>
         <div><div class="sig-line">أمين الخزينة / المحاسب</div></div>
         <div><div class="sig-line">اعتماد الإدارة</div></div>
-      </div>
-
-      <div class="footer">
-        <span>سند رسمي صادر من نظام Restocash ERP — نموذج نصف ورقة A4 علوي (210×148mm)</span>
-        <span>مرجع: #${escapeHtml(options.documentNo)}</span>
       </div>
     </div>
   </div>
@@ -561,10 +557,11 @@ export function buildHalfA4ReservationReceiptHtml(
       width: 210mm;
       min-height: 148mm;
       background: #ffffff;
-      color: #0f172a;
+      color: #000000;
       font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
       direction: ${dir};
       text-align: ${alignStart};
+      filter: grayscale(100%);
     }
     .half-a4-top-slot {
       position: relative;
@@ -583,94 +580,86 @@ export function buildHalfA4ReservationReceiptHtml(
       width: 100%;
       height: 140mm;
       max-height: 140mm;
-      border: 1.8px solid #0f172a;
+      border: 1.8px solid #000000;
       border-radius: 6px;
       padding: 8px 12px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
+      background: #ffffff;
     }
     .header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 2px solid #0f766e;
+      border-bottom: 2px solid #000000;
       padding-bottom: 6px;
       margin-bottom: 6px;
       gap: 8px;
     }
-    .brand { font-size: 14px; font-weight: 900; color: #0f172a; }
-    .brand-sub { font-size: 9px; color: #64748b; margin-top: 2px; }
+    .brand { font-size: 14px; font-weight: 900; color: #000000; }
+    .brand-sub { font-size: 9px; color: #000000; margin-top: 2px; }
     .badge {
       display: inline-block;
-      background: #f0fdfa;
-      color: #0f766e;
-      border: 1.5px solid #5eead4;
+      background: #ffffff;
+      color: #000000;
+      border: 1.5px solid #000000;
       border-radius: 6px;
       padding: 3px 14px;
       font-size: 13px;
       font-weight: 900;
     }
-    .status-line { font-size: 9px; color: #475569; margin-top: 2px; font-weight: bold; }
-    .doc-meta { text-align: ${alignEnd}; font-size: 9.5px; line-height: 1.45; color: #334155; }
+    .status-line { font-size: 9px; color: #000000; margin-top: 2px; font-weight: bold; }
+    .doc-meta { text-align: ${alignEnd}; font-size: 9.5px; line-height: 1.45; color: #000000; }
     .amount-bar {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      background: #f0fdfa;
-      border: 1px solid #99f6e4;
+      background: #ffffff;
+      border: 1px solid #000000;
       border-radius: 6px;
       padding: 6px 10px;
       margin-bottom: 6px;
     }
-    .amount-big { font-size: 16px; font-weight: 900; font-family: monospace; color: #0f766e; }
+    .amount-big { font-size: 16px; font-weight: 900; font-family: monospace; color: #000000; }
     .info-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 5px;
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
+      background: #f5f5f5;
+      border: 1px solid #000000;
       border-radius: 5px;
       padding: 6px 8px;
       margin-bottom: 6px;
       font-size: 9.5px;
     }
-    .info-cell .lbl { display: block; font-size: 8.5px; color: #64748b; margin-bottom: 1px; }
-    .info-cell .val { font-weight: bold; color: #0f172a; }
+    .info-cell .lbl { display: block; font-size: 8.5px; color: #000000; margin-bottom: 1px; }
+    .info-cell .val { font-weight: bold; color: #000000; }
     table { width: 100%; border-collapse: collapse; font-size: 10px; margin-bottom: 6px; }
     th {
-      background: #f1f5f9;
-      color: #0f172a;
+      background: #eeeeee;
+      color: #000000;
       font-weight: bold;
       padding: 5px 6px;
-      border: 1px solid #cbd5e1;
+      border: 1px solid #000000;
       text-align: ${alignStart};
       font-size: 9.5px;
     }
-    td { border: 1px solid #cbd5e1; padding: 5px 6px; }
+    td { border: 1px solid #000000; padding: 5px 6px; color: #000000; }
     .signatures {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
       gap: 14px;
       text-align: center;
       font-size: 10px;
-      color: #334155;
+      color: #000000;
       margin-top: 6px;
     }
     .sig-line {
-      border-top: 1px dashed #64748b;
+      border-top: 1px dashed #000000;
       margin-top: 20px;
       padding-top: 4px;
       font-weight: bold;
-    }
-    .footer {
-      margin-top: 5px;
-      padding-top: 4px;
-      border-top: 1px solid #e2e8f0;
-      display: flex;
-      justify-content: space-between;
-      font-size: 8.5px;
-      color: #64748b;
     }
     @media print {
       body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
@@ -683,7 +672,7 @@ export function buildHalfA4ReservationReceiptHtml(
       <div>
         <div class="header">
           <div>
-            <div class="brand">Restocash ERP</div>
+            <div class="brand">Dream Park Juba</div>
             <div class="brand-sub">${isEn ? "Financial Management — Reservations Desk" : "الإدارة المالية — قسم الحجوزات"}</div>
           </div>
           <div style="text-align:center">
@@ -698,11 +687,12 @@ export function buildHalfA4ReservationReceiptHtml(
 
         <div class="amount-bar">
           <div>
-            <div style="font-size:9px;color:#475569;font-weight:bold">${isEn ? "Total Reservation Deposit Received:" : "إجمالي مبلغ الحجز المستلم:"}</div>
+            <div style="font-size:9px;color:#000000;font-weight:bold">${isEn ? "Total Reservation Deposit Received:" : "إجمالي مبلغ الحجز المستلم:"}</div>
             <div class="amount-big">${fmtAmt(options.totalAmount)} ${escapeHtml(options.currency)}</div>
           </div>
-          <div style="font-size:9.5px;color:#334155;font-weight:bold;text-align:${alignEnd}">
+          <div style="font-size:9.5px;color:#000000;font-weight:bold;text-align:${alignEnd}">
             <div>${isEn ? "Treasury:" : "الخزينة:"} ${escapeHtml(options.treasuryName)}</div>
+            <div>${isEn ? `Remaining: ${fmtAmt(remaining)} ${escapeHtml(options.currency)}` : `المتبقي للتصفية: ${fmtAmt(remaining)} ${escapeHtml(options.currency)}`}</div>
             ${
               options.exchangeRate && Number(options.exchangeRate) > 0 && options.currency !== "USD"
                 ? `<div>${isEn ? "Rate:" : "المعامل:"} $1 = ${Number(options.exchangeRate).toLocaleString("en-US")} ${escapeHtml(options.currency)}</div>`
@@ -741,12 +731,12 @@ export function buildHalfA4ReservationReceiptHtml(
           <tbody>
             <tr>
               <td style="font-weight:bold">${isEn ? "Park Entry Tickets (Park Shift)" : "حجز تذاكر الدخول (وردية الحديقة)"}</td>
-              <td style="text-align:${alignEnd};font-family:monospace;font-weight:bold;color:#047857">${fmtAmt(options.parkAmount)} ${escapeHtml(options.currency)}</td>
-              <td rowspan="2" style="vertical-align:top">${escapeHtml(options.description || "—")}</td>
+              <td style="text-align:${alignEnd};font-family:monospace;font-weight:bold;color:#000000">${fmtAmt(options.parkAmount)} ${escapeHtml(options.currency)}</td>
+              <td rowspan="2" class="no-translate" dir="auto" style="vertical-align:top;white-space:pre-wrap;word-break:break-word">${escapeHtml(options.description || "—")}</td>
             </tr>
             <tr>
               <td style="font-weight:bold">${isEn ? "Restaurant Booking (Restaurant Shift)" : "حجز المطعم (وردية المطعم)"}</td>
-              <td style="text-align:${alignEnd};font-family:monospace;font-weight:bold;color:#0369a1">${fmtAmt(options.restaurantAmount)} ${escapeHtml(options.currency)}</td>
+              <td style="text-align:${alignEnd};font-family:monospace;font-weight:bold;color:#000000">${fmtAmt(options.restaurantAmount)} ${escapeHtml(options.currency)}</td>
             </tr>
           </tbody>
         </table>
@@ -757,10 +747,6 @@ export function buildHalfA4ReservationReceiptHtml(
           <div><div class="sig-line">${isEn ? "Customer Signature" : "توقيع العميل"}</div></div>
           <div><div class="sig-line">${isEn ? "Treasury / Accountant" : "أمين الخزينة / المحاسب"}</div></div>
           <div><div class="sig-line">${isEn ? "Management Approval" : "اعتماد الإدارة"}</div></div>
-        </div>
-        <div class="footer">
-          <span>${isEn ? "Restocash ERP — Top Half-A4 Reservation Receipt (210×148mm)" : "نظام Restocash ERP — إيصال حجز نصف ورقة A4 علوي (210×148mm)"}</span>
-          <span>${isEn ? `Remaining: ${fmtAmt(remaining)} ${escapeHtml(options.currency)}` : `المتبقي للتصفية: ${fmtAmt(remaining)} ${escapeHtml(options.currency)}`}</span>
         </div>
       </div>
     </div>
@@ -833,12 +819,9 @@ export function printEmployeeCustodyDocument(custody: {
         ? `صرف الفرق المستحق للموظف من الخزينة (${escapeHtml(custody.settlement_treasury_name || custody.treasury_name)}): ${fmt(absDiff)} ${curr}`
         : `تطابق تام — لا يوجد فرق نقدي (0.00 ${curr})`;
 
-  const outcomeBg =
-    diff > 0.005 ? "#ecfdf5" : diff < -0.005 ? "#fff7ed" : "#f1f5f9";
-  const outcomeBorder =
-    diff > 0.005 ? "#10b981" : diff < -0.005 ? "#f59e0b" : "#94a3b8";
-  const outcomeColor =
-    diff > 0.005 ? "#065f46" : diff < -0.005 ? "#9a3412" : "#1e293b";
+  const outcomeBg = "#ffffff";
+  const outcomeBorder = "#000000";
+  const outcomeColor = "#000000";
 
   const lines = Array.isArray(custody.purchase_lines) ? custody.purchase_lines : [];
   const rowsHtml = lines
@@ -847,8 +830,8 @@ export function printEmployeeCustodyDocument(custody: {
       <tr>
         <td style="text-align:center;font-weight:bold;">${line.line_number || idx + 1}</td>
         <td>
-          <div style="font-weight:700;color:#0f172a;">${escapeHtml(line.description)}</div>
-          ${line.notes ? `<div style="font-size:10px;color:#64748b;margin-top:2px;">${escapeHtml(line.notes)}</div>` : ""}
+          <div style="font-weight:700;color:#000000;">${escapeHtml(line.description)}</div>
+          ${line.notes ? `<div style="font-size:10px;color:#000000;margin-top:2px;">${escapeHtml(line.notes)}</div>` : ""}
         </td>
         <td style="text-align:center;">${escapeHtml(line.receipt_number || "—")}</td>
         <td style="text-align:center;">${escapeHtml(line.purchase_date || "—")}</td>
@@ -866,13 +849,13 @@ export function printEmployeeCustodyDocument(custody: {
   const attachmentsHtml =
     attachments.length > 0
       ? `
-    <div style="margin-top:16px;border:1px solid #cbd5e1;border-radius:8px;padding:12px;background:#f8fafc;">
-      <div style="font-size:12px;font-weight:800;color:#0f172a;margin-bottom:8px;">
+    <div style="margin-top:16px;border:1px solid #000000;border-radius:8px;padding:12px;background:#ffffff;">
+      <div style="font-size:12px;font-weight:800;color:#000000;margin-bottom:8px;">
         المستندات والفواتير المرفقة بالعهدة (${attachments.length} مرفق)
       </div>
       ${
         otherAttachments.length > 0
-          ? `<ul style="margin:0 0 8px 0;padding-right:18px;font-size:11px;color:#334155;">
+          ? `<ul style="margin:0 0 8px 0;padding-right:18px;font-size:11px;color:#000000;">
               ${otherAttachments.map((a) => `<li>${escapeHtml(a.name)}</li>`).join("")}
             </ul>`
           : ""
@@ -884,9 +867,9 @@ export function printEmployeeCustodyDocument(custody: {
                 .slice(0, 6)
                 .map(
                   (img) => `
-                  <div style="border:1px solid #cbd5e1;border-radius:6px;padding:4px;background:#fff;text-align:center;">
-                    <img src="${img.data_url}" alt="${escapeHtml(img.name)}" style="max-height:110px;max-width:100%;object-fit:contain;border-radius:4px;" />
-                    <div style="font-size:9px;color:#64748b;margin-top:3px;word-break:break-all;">${escapeHtml(img.name)}</div>
+                  <div style="border:1px solid #000000;border-radius:6px;padding:4px;background:#fff;text-align:center;">
+                    <img src="${img.data_url}" alt="${escapeHtml(img.name)}" style="max-height:110px;max-width:100%;object-fit:contain;border-radius:4px;filter:grayscale(100%);" />
+                    <div style="font-size:9px;color:#000000;margin-top:3px;word-break:break-all;">${escapeHtml(img.name)}</div>
                   </div>`,
                 )
                 .join("")}
@@ -900,38 +883,37 @@ export function printEmployeeCustodyDocument(custody: {
   <title>${isSettled ? "مستند تسوية عهدة موظف" : "بيان عهدة موظف"} - ${escapeHtml(custody.custody_number)}</title>
   <style>
     @page{size:A4 portrait;margin:12mm}
-    body{font-family:Tahoma,Arial,sans-serif;color:#0f172a;margin:0;padding:14px;background:#fff;direction:rtl;text-align:right}
-    .header{display:flex;justify-content:space-between;align-items:center;border-bottom:3px solid #0f172a;padding-bottom:10px;margin-bottom:14px}
-    .brand{font-size:18px;font-weight:900;color:#0f172a}
-    .badge{display:inline-block;padding:4px 12px;border-radius:6px;font-size:11px;font-weight:800;background:${isSettled ? "#dcfce7" : "#fef3c7"};color:${isSettled ? "#166534" : "#92400e"};border:1px solid ${isSettled ? "#86efac" : "#fcd34d"}}
-    .meta-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:8px;padding:10px;margin-bottom:14px;font-size:11px}
-    .meta-cell .lbl{color:#64748b;display:block;font-size:10px;margin-bottom:2px}
-    .meta-cell .val{font-weight:800;color:#0f172a}
+    body{font-family:Tahoma,Arial,sans-serif;color:#000000;margin:0;padding:14px;background:#fff;direction:rtl;text-align:right;filter:grayscale(100%)}
+    .header{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #000000;padding-bottom:10px;margin-bottom:14px}
+    .brand{font-size:18px;font-weight:900;color:#000000}
+    .badge{display:inline-block;padding:4px 12px;border-radius:6px;font-size:11px;font-weight:800;background:#ffffff;color:#000000;border:1px solid #000000}
+    .meta-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;background:#f5f5f5;border:1px solid #000000;border-radius:8px;padding:10px;margin-bottom:14px;font-size:11px}
+    .meta-cell .lbl{color:#000000;display:block;font-size:10px;margin-bottom:2px}
+    .meta-cell .val{font-weight:800;color:#000000}
     table{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px}
-    th{background:#0f172a;color:#fff;font-weight:700;padding:8px 6px;border:1px solid #0f172a}
-    td{border:1px solid #cbd5e1;padding:7px 6px;vertical-align:top}
-    tr:nth-child(even) td{background:#f8fafc}
+    th{background:#eeeeee;color:#000000;font-weight:700;padding:8px 6px;border:1px solid #000000}
+    td{border:1px solid #000000;padding:7px 6px;vertical-align:top;color:#000000}
+    tr:nth-child(even) td{background:#fafafa}
     .totals-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
-    .tot-card{border:1px solid #cbd5e1;border-radius:8px;padding:10px;background:#f8fafc}
-    .tot-card .lbl{font-size:10px;color:#64748b;display:block;margin-bottom:4px}
-    .tot-card .val{font-size:15px;font-weight:900;font-family:monospace}
+    .tot-card{border:1px solid #000000;border-radius:8px;padding:10px;background:#ffffff}
+    .tot-card .lbl{font-size:10px;color:#000000;display:block;margin-bottom:4px}
+    .tot-card .val{font-size:15px;font-weight:900;font-family:monospace;color:#000000}
     .outcome-box{margin-top:12px;padding:12px;border-radius:8px;background:${outcomeBg};border:1.5px solid ${outcomeBorder};color:${outcomeColor};font-size:12px;font-weight:800;display:flex;justify-content:space-between;align-items:center}
-    .signatures{margin-top:34px;display:grid;grid-template-columns:repeat(4,1fr);gap:14px;text-align:center;font-size:11px;color:#334155}
-    .sig-line{border-top:1.5px dashed #64748b;margin-top:38px;padding-top:6px;font-weight:800}
-    .footer{margin-top:26px;font-size:10px;color:#64748b;display:flex;justify-content:space-between;border-top:1px solid #e2e8f0;padding-top:8px}
+    .signatures{margin-top:34px;display:grid;grid-template-columns:repeat(4,1fr);gap:14px;text-align:center;font-size:11px;color:#000000}
+    .sig-line{border-top:1.5px dashed #000000;margin-top:38px;padding-top:6px;font-weight:800}
     @media print{body{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
   </style></head><body>
     <div class="header">
       <div>
-        <div class="brand">Restocash ERP — الإدارة المالية</div>
-        <div style="font-size:13px;font-weight:800;color:#334155;margin-top:2px;">
+        <div class="brand">الإدارة المالية — عهد الموظفين</div>
+        <div style="font-size:13px;font-weight:800;color:#000000;margin-top:2px;">
           ${isSettled ? "مستند تسوية وإقفال عهدة موظف رسمي" : "بيان عهدة موظف ومشتريات قيد التسوية"}
         </div>
       </div>
       <div style="text-align:left;">
         <div class="badge">${isSettled ? "مُسوّاة ومُرحّلة محاسبياً" : "عهدة مفتوحة قيد التنفيذ"}</div>
         <div style="font-size:11px;font-weight:800;margin-top:4px;font-family:monospace;">${escapeHtml(custody.custody_number)}</div>
-        <div style="font-size:10px;color:#64748b;">تاريخ الطباعة: ${escapeHtml(new Date().toLocaleDateString("ar-EG"))}</div>
+        <div style="font-size:10px;color:#000000;">تاريخ الطباعة: ${escapeHtml(new Date().toLocaleDateString("ar-EG"))}</div>
       </div>
     </div>
 
@@ -953,7 +935,7 @@ export function printEmployeeCustodyDocument(custody: {
       }
     </div>
 
-    <div style="font-size:12px;font-weight:800;margin-bottom:4px;color:#0f172a;">
+    <div style="font-size:12px;font-weight:800;margin-bottom:4px;color:#000000;">
       كشف فواتير ومشتريات العهدة (بنفس عملة العهدة: ${curr})
     </div>
     <table>
@@ -971,7 +953,7 @@ export function printEmployeeCustodyDocument(custody: {
       <tbody>
         ${
           rowsHtml ||
-          `<tr><td colspan="7" style="text-align:center;padding:18px;color:#64748b;">لم يتم تسجيل بنود مشتريات على هذه العهدة</td></tr>`
+          `<tr><td colspan="7" style="text-align:center;padding:18px;color:#000000;">لم يتم تسجيل بنود مشتريات على هذه العهدة</td></tr>`
         }
       </tbody>
     </table>
@@ -979,15 +961,15 @@ export function printEmployeeCustodyDocument(custody: {
     <div class="totals-grid">
       <div class="tot-card">
         <span class="lbl">مبلغ العهدة المنصرف</span>
-        <span class="val" style="color:#0f172a;">${fmt(custody.amount)} ${curr}</span>
+        <span class="val">${fmt(custody.amount)} ${curr}</span>
       </div>
       <div class="tot-card">
         <span class="lbl">إجمالي المشتريات والمصروفات</span>
-        <span class="val" style="color:#2563eb;">${fmt(custody.total_purchases)} ${curr}</span>
+        <span class="val">${fmt(custody.total_purchases)} ${curr}</span>
       </div>
       <div class="tot-card">
         <span class="lbl">صافي الفرق (العهدة - المشتريات)</span>
-        <span class="val" style="color:${outcomeColor};">${diff >= 0 ? "+" : "-"}${fmt(absDiff)} ${curr}</span>
+        <span class="val">${diff >= 0 ? "+" : "-"}${fmt(absDiff)} ${curr}</span>
       </div>
     </div>
 
@@ -998,7 +980,7 @@ export function printEmployeeCustodyDocument(custody: {
 
     ${
       custody.settlement_notes || custody.notes
-        ? `<div style="margin-top:10px;padding:8px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:11px;background:#fff;">
+        ? `<div style="margin-top:10px;padding:8px 10px;border:1px solid #000000;border-radius:6px;font-size:11px;background:#fff;">
             <strong>ملاحظات:</strong> ${escapeHtml(custody.settlement_notes || custody.notes)}
           </div>`
         : ""
@@ -1007,15 +989,10 @@ export function printEmployeeCustodyDocument(custody: {
     ${attachmentsHtml}
 
     <div class="signatures">
-      <div><div class="sig-line">الموظف مستلم العهدة</div><div style="font-size:9.5px;color:#64748b;margin-top:2px;">${escapeHtml(custody.employee_name)}</div></div>
-      <div><div class="sig-line">أمين الخزينة</div><div style="font-size:9.5px;color:#64748b;margin-top:2px;">الاسم والتوقيع</div></div>
-      <div><div class="sig-line">المحاسب المسؤول</div><div style="font-size:9.5px;color:#64748b;margin-top:2px;">المراجعة والترحيل</div></div>
-      <div><div class="sig-line">اعتماد المدير المالي</div><div style="font-size:9.5px;color:#64748b;margin-top:2px;">التوقيع والختم</div></div>
-    </div>
-
-    <div class="footer">
-      <span>مستند عهدة معتمد صادر من نظام Restocash ERP</span>
-      <span>رقم العهدة: ${escapeHtml(custody.custody_number)}</span>
+      <div><div class="sig-line">الموظف مستلم العهدة</div><div style="font-size:9.5px;color:#000000;margin-top:2px;">${escapeHtml(custody.employee_name)}</div></div>
+      <div><div class="sig-line">أمين الخزينة</div><div style="font-size:9.5px;color:#000000;margin-top:2px;">الاسم والتوقيع</div></div>
+      <div><div class="sig-line">المحاسب المسؤول</div><div style="font-size:9.5px;color:#000000;margin-top:2px;">المراجعة والترحيل</div></div>
+      <div><div class="sig-line">اعتماد المدير المالي</div><div style="font-size:9.5px;color:#000000;margin-top:2px;">التوقيع والختم</div></div>
     </div>
   </body></html>`;
 
@@ -1043,9 +1020,12 @@ export function printRawHtml(
       ? translator.translateHtmlDocument(htmlContent, "en")
       : htmlContent;
 
-    let letterheadEnabled = !disableLetterhead;
+    const isContract = isContractDocumentHtml(localizedBaseHtml);
+    let letterheadEnabled = isContract && !disableLetterhead;
     const buildRenderedHtml = () =>
-      applyDefaultLetterheadToHtml(localizedBaseHtml, { enabled: letterheadEnabled });
+      applyMonochromePrintStyleToHtml(
+        applyDefaultLetterheadToHtml(localizedBaseHtml, { enabled: letterheadEnabled }),
+      );
 
     let renderedHtml = buildRenderedHtml();
 
@@ -1082,9 +1062,13 @@ export function printRawHtml(
       <div>
         <div style="font-size:14px;font-weight:800;color:#fff;">${escapeHtml(docTitle)}</div>
         <div style="font-size:11px;color:#94a3b8;">${
-          isEn
-            ? "Live Document Preview — Official BICL BAHGAT Letterhead Ready"
-            : "معاينة حية قبل الطباعة — الورقة الرسمية الافتراضية مفعّلة وجاهزة للطباعة أو الحفظ PDF"
+          isContract
+            ? isEn
+              ? "Live Contract Preview — B&W Official Letterhead Ready"
+              : "معاينة حية للعقد — أبيض وأسود بالورقة الرسمية للعقود"
+            : isEn
+              ? "Live B&W Print Preview — Clean Paper Without Header/Footer"
+              : "معاينة حية للطباعة أبيض وأسود — بدون هيدر أو فوتر"
         }</div>
       </div>
     `;
@@ -1103,11 +1087,11 @@ export function printRawHtml(
         : `${btnStyleBase}background:#1e293b;color:#cbd5e1;border:1px solid #475569;`;
       letterheadBtn.innerHTML = letterheadEnabled
         ? isEn
-          ? "📄 Official Paper: ON"
-          : "📄 الورقة الرسمية: مفعّلة"
+          ? "📄 Contract Letterhead: ON"
+          : "📄 ترويسة العقد الرسمية: مفعّلة"
         : isEn
-          ? "📄 Official Paper: OFF"
-          : "📄 الورقة الرسمية: معطّلة";
+          ? "📄 Contract Letterhead: OFF"
+          : "📄 ترويسة العقد الرسمية: معطّلة";
     };
     syncLetterheadBtn();
 
@@ -1131,7 +1115,9 @@ export function printRawHtml(
     closeBtn.style.cssText = `${btnStyleBase}background:#e11d48;color:#ffffff;`;
     closeBtn.innerHTML = isEn ? "✕ Close Preview" : "✕ إغلاق المعاينة";
 
-    actionsWrap.appendChild(letterheadBtn);
+    if (isContract) {
+      actionsWrap.appendChild(letterheadBtn);
+    }
     actionsWrap.appendChild(printBtn);
     actionsWrap.appendChild(popupBtn);
     actionsWrap.appendChild(downloadBtn);
@@ -1292,12 +1278,12 @@ export function printImportReportDocument(reportData: any) {
 
       return `<tr>
       <td style="text-align:center">${i + 1}</td>
-      <td style="font-weight:bold;color:#1e40af">${escapeHtml(je.reference || je.id || "-")}</td>
+      <td style="font-weight:bold;color:#000000">${escapeHtml(je.reference || je.id || "-")}</td>
       <td>${escapeHtml(je.date || "-")}</td>
       <td>${escapeHtml(je.description || "-")}</td>
       <td style="text-align:center">${escapeHtml(currList)}</td>
       <td style="text-align:left;font-weight:bold">$${baseTotal.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-      <td style="text-align:center;font-weight:bold;color:${isB ? "#15803d" : "#b91c1c"}">${isB ? "متزن ✓" : "غير متزن ⚠️"}</td>
+      <td style="text-align:center;font-weight:bold;color:#000000">${isB ? "متزن ✓" : "غير متزن ⚠️"}</td>
     </tr>`;
     })
     .join("");
@@ -1305,7 +1291,7 @@ export function printImportReportDocument(reportData: any) {
   const accountsRowsHtml = newlyCreatedAccounts
     .map((acc: any) => {
       return `<tr>
-      <td style="font-weight:bold;color:#1e40af">${escapeHtml(acc.code)}</td>
+      <td style="font-weight:bold;color:#000000">${escapeHtml(acc.code)}</td>
       <td>${escapeHtml(acc.name_ar || acc.name)}</td>
       <td>${escapeHtml(acc.type || "-")}</td>
       <td style="text-align:center">${escapeHtml(acc.currency || "USD")}</td>
@@ -1315,28 +1301,27 @@ export function printImportReportDocument(reportData: any) {
 
   const htmlContent = `<!doctype html><html lang="ar"><head><meta charset="utf-8"/><title>تقرير استيراد القيود المحاسبية</title><style>
   @page{size:A4 portrait;margin:12mm}
-  body{font-family:Tahoma,Arial,sans-serif;color:#0f172a;margin:0;padding:16px;background:#fff;direction:rtl;text-align:right}
-  h1{font-size:20px;margin:0 0 4px;color:#1e293b;text-align:center}
-  .sub{color:#475569;font-size:12px;margin-bottom:18px;text-align:center}
+  body{font-family:Tahoma,Arial,sans-serif;color:#000000;margin:0;padding:16px;background:#fff;direction:rtl;text-align:right;filter:grayscale(100%)}
+  h1{font-size:20px;margin:0 0 4px;color:#000000;text-align:center}
+  .sub{color:#000000;font-size:12px;margin-bottom:18px;text-align:center}
   .summary-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:20px}
-  .summary-card{border:1px solid #cbd5e1;border-radius:6px;padding:10px;background:#f8fafc;text-align:center}
-  .summary-card .val{font-size:16px;font-weight:bold;color:#0284c7;margin-top:4px}
-  .summary-card .lbl{font-size:11px;color:#64748b}
-  .section-title{font-size:13px;font-weight:bold;margin-top:16px;margin-bottom:8px;color:#0f172a;border-bottom:2px solid #0284c7;padding-bottom:4px}
+  .summary-card{border:1px solid #000000;border-radius:6px;padding:10px;background:#ffffff;text-align:center}
+  .summary-card .val{font-size:16px;font-weight:bold;color:#000000;margin-top:4px}
+  .summary-card .lbl{font-size:11px;color:#000000}
+  .section-title{font-size:13px;font-weight:bold;margin-top:16px;margin-bottom:8px;color:#000000;border-bottom:2px solid #000000;padding-bottom:4px}
   table{width:100%;border-collapse:collapse;font-size:11px;margin-top:8px}
-  th{background:#f1f5f9;color:#0f172a;font-weight:bold;padding:8px;border:1px solid #cbd5e1;text-align:right}
-  td{border:1px solid #cbd5e1;padding:8px;vertical-align:top}
-  .footer{margin-top:30px;font-size:10px;color:#64748b;display:flex;justify-content:space-between;border-top:1px solid #e2e8f0;padding-top:10px}
+  th{background:#eeeeee;color:#000000;font-weight:bold;padding:8px;border:1px solid #000000;text-align:right}
+  td{border:1px solid #000000;padding:8px;vertical-align:top;color:#000000}
   @media print{
     body{print-color-adjust:exact;-webkit-print-color-adjust:exact}
   }
   </style></head><body>
   <h1>تقرير نتائج استيراد وحفظ القيود المحاسبية</h1>
-  <div class="sub">نظام Restocash ERP — تاريخ الطباعة: ${new Date().toLocaleDateString("ar-EG")} ${new Date().toLocaleTimeString("ar-EG")}</div>
+  <div class="sub">تاريخ الطباعة: ${new Date().toLocaleDateString("ar-EG")} ${new Date().toLocaleTimeString("ar-EG")}</div>
   
   <div class="summary-grid">
     <div class="summary-card"><div class="lbl">إجمالي القيود المحفوظة</div><div class="val">${reportData.savedEntriesCount || 0}</div></div>
-    <div class="summary-card"><div class="lbl">القيود المتزنة</div><div class="val" style="color:#16a34a">${reportData.balancedEntriesCount || 0}</div></div>
+    <div class="summary-card"><div class="lbl">القيود المتزنة</div><div class="val">${reportData.balancedEntriesCount || 0}</div></div>
     <div class="summary-card"><div class="lbl">الحسابات المضافة حديثاً</div><div class="val">${reportData.newAccountsCreated || 0}</div></div>
     <div class="summary-card"><div class="lbl">إجمالي القيمة المقومة (USD)</div><div class="val">$${(reportData.totalBaseUSD || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</div></div>
   </div>
@@ -1379,11 +1364,6 @@ export function printImportReportDocument(reportData: any) {
   `
       : ""
   }
-
-  <div class="footer">
-    <span>مستند ملخص استيراد صادر من نظام Restocash ERP</span>
-    <span>صفحة 1 من 1</span>
-  </div>
   </body></html>`;
 
   return printRawHtml(htmlContent);
@@ -1514,15 +1494,15 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
   const txRowsHtml = (data.transactions || [])
     .map((tx) => {
       return `<tr>
-        <td style="text-align:center;font-weight:bold;color:#475569">${tx.index}</td>
-        <td style="font-family:monospace;font-weight:bold;color:#1e40af">${escapeHtml(tx.id || "-")}</td>
+        <td style="text-align:center;font-weight:bold;color:#000000">${tx.index}</td>
+        <td style="font-family:monospace;font-weight:bold;color:#000000">${escapeHtml(tx.id || "-")}</td>
         <td style="font-size:10px;white-space:nowrap">${escapeHtml(tx.date || "-")}</td>
-        <td style="text-align:center"><span style="background:#f1f5f9;color:#0f172a;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:bold">${escapeHtml(tx.typeLabel)}</span></td>
+        <td style="text-align:center"><span style="background:#ffffff;color:#000000;border:1px solid #000000;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:bold">${escapeHtml(tx.typeLabel)}</span></td>
         <td style="font-size:10px">${escapeHtml(tx.analyticalAccount || "-")}</td>
         <td style="text-align:center;font-size:10px">${escapeHtml(tx.paymentMethodLabel)} (${escapeHtml(tx.currency)})</td>
-        <td style="text-align:left;font-family:monospace;font-weight:bold;color:#15803d">${tx.inflow > 0 ? `+${tx.inflow.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "-"}</td>
-        <td style="text-align:left;font-family:monospace;font-weight:bold;color:#b91c1c">${tx.outflow > 0 ? `-${tx.outflow.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "-"}</td>
-        <td style="text-align:left;font-family:monospace;font-weight:bold;color:#0f172a">${tx.runningBalance.toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
+        <td style="text-align:left;font-family:monospace;font-weight:bold;color:#000000">${tx.inflow > 0 ? `+${tx.inflow.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "-"}</td>
+        <td style="text-align:left;font-family:monospace;font-weight:bold;color:#000000">${tx.outflow > 0 ? `-${tx.outflow.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "-"}</td>
+        <td style="text-align:left;font-family:monospace;font-weight:bold;color:#000000">${tx.runningBalance.toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         <td style="font-size:10px">${escapeHtml(tx.note || "-")}</td>
         <td style="font-family:monospace;font-size:10px">${escapeHtml(tx.reference || "-")}</td>
         <td style="font-size:10px;text-align:center">${escapeHtml(tx.user || "-")}</td>
@@ -1534,42 +1514,40 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
 
   const htmlContent = `<!doctype html><html lang="ar"><head><meta charset="utf-8"/><title>سند حركة ومقبوضات الخزينة - ${escapeHtml(data.treasuryName)}</title><style>
   @page{size:A4 landscape;margin:8mm}
-  body{font-family:Tahoma,Arial,sans-serif;color:#0f172a;margin:0;padding:12px;background:#fff;direction:rtl;text-align:right}
-  .header-box{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0284c7;padding-bottom:10px;margin-bottom:12px}
-  .header-box .brand{font-size:18px;font-weight:black;color:#0284c7}
-  .header-box .doc-title{font-size:16px;font-weight:bold;color:#1e293b;text-align:center}
-  .header-box .meta-right{font-size:11px;color:#475569;text-align:left}
-  .info-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;background:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px}
+  body{font-family:Tahoma,Arial,sans-serif;color:#000000;margin:0;padding:12px;background:#fff;direction:rtl;text-align:right;filter:grayscale(100%)}
+  .header-box{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #000000;padding-bottom:10px;margin-bottom:12px}
+  .header-box .brand{font-size:18px;font-weight:bold;color:#000000}
+  .header-box .doc-title{font-size:16px;font-weight:bold;color:#000000;text-align:center}
+  .header-box .meta-right{font-size:11px;color:#000000;text-align:left}
+  .info-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;background:#f5f5f5;border:1px solid #000000;border-radius:6px;padding:8px;margin-bottom:10px;font-size:11px}
   .info-item{display:flex;flex-direction:column}
-  .info-item .lbl{color:#64748b;font-size:10px}
-  .info-item .val{font-weight:bold;color:#0f172a}
+  .info-item .lbl{color:#000000;font-size:10px}
+  .info-item .val{font-weight:bold;color:#000000}
   .kpi-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin-bottom:10px}
-  .kpi-card{border:1px solid #cbd5e1;border-radius:6px;padding:8px;background:#fff;text-align:center}
-  .kpi-card .lbl{font-size:10px;color:#64748b;font-weight:bold}
-  .kpi-card .val{font-size:14px;font-weight:bold;font-family:monospace;margin-top:2px}
-  .currencies-bar{display:flex;gap:10px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:6px;padding:6px 12px;font-size:11px;margin-bottom:10px;align-items:center;flex-wrap:wrap}
-  .currencies-bar strong{color:#0284c7}
+  .kpi-card{border:1px solid #000000;border-radius:6px;padding:8px;background:#fff;text-align:center}
+  .kpi-card .lbl{font-size:10px;color:#000000;font-weight:bold}
+  .kpi-card .val{font-size:14px;font-weight:bold;font-family:monospace;margin-top:2px;color:#000000}
+  .currencies-bar{display:flex;gap:10px;background:#ffffff;border:1px solid #000000;border-radius:6px;padding:6px 12px;font-size:11px;margin-bottom:10px;align-items:center;flex-wrap:wrap}
+  .currencies-bar strong{color:#000000}
   table{width:100%;border-collapse:collapse;font-size:10.5px;margin-top:6px}
-  th{background:#0f172a;color:#ffffff;font-weight:bold;padding:6px;border:1px solid #334155;text-align:right;font-size:10px}
-  td{border:1px solid #cbd5e1;padding:5px;vertical-align:middle}
-  tr:nth-child(even){background:#f8fafc}
-  .totals-row{background:#e2e8f0;font-weight:bold;font-family:monospace}
-  .signatures{margin-top:25px;display:grid;grid-template-columns:repeat(4,1fr);gap:15px;text-align:center;font-size:11px;color:#334155}
-  .sig-line{border-top:1px dashed #94a3b8;margin-top:30px;padding-top:4px;font-weight:bold}
-  .footer{margin-top:20px;font-size:9.5px;color:#64748b;display:flex;justify-content:space-between;border-top:1px solid #e2e8f0;padding-top:6px}
+  th{background:#eeeeee;color:#000000;font-weight:bold;padding:6px;border:1px solid #000000;text-align:right;font-size:10px}
+  td{border:1px solid #000000;padding:5px;vertical-align:middle;color:#000000}
+  tr:nth-child(even){background:#fafafa}
+  .totals-row{background:#eeeeee;font-weight:bold;font-family:monospace}
+  .signatures{margin-top:25px;display:grid;grid-template-columns:repeat(4,1fr);gap:15px;text-align:center;font-size:11px;color:#000000}
+  .sig-line{border-top:1px dashed #000000;margin-top:30px;padding-top:4px;font-weight:bold}
   @media print{
     body{print-color-adjust:exact;-webkit-print-color-adjust:exact}
-    th{background:#0f172a !important;color:#fff !important}
+    th{background:#eeeeee !important;color:#000000 !important}
   }
   </style></head><body>
   <div class="header-box">
     <div class="brand">
-      Restocash ERP
-      <div style="font-size:10px;color:#64748b;font-weight:normal">نظام إدارة المطاعم والخزائن المحاسبية</div>
+      كشف حركة الخزينة
     </div>
     <div>
       <div class="doc-title">سند كشف حركة ومقبوضات الخزينة</div>
-      <div style="font-size:11px;color:#0284c7;font-weight:bold;text-align:center">${escapeHtml(data.treasuryName)} (${escapeHtml(data.treasuryCode || "حساب نقدي")})</div>
+      <div style="font-size:11px;color:#000000;font-weight:bold;text-align:center">${escapeHtml(data.treasuryName)} (${escapeHtml(data.treasuryCode || "حساب نقدي")})</div>
     </div>
     <div class="meta-right">
       <div><strong>رقم المستند:</strong> ${escapeHtml(docNo)}</div>
@@ -1586,26 +1564,26 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
   </div>
 
   <div class="kpi-grid">
-    <div class="kpi-card"><div class="lbl">الرصيد الافتتاحي (بداية المدة)</div><div class="val" style="color:#475569">${(data.openingBalance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
-    <div class="kpi-card"><div class="lbl">إجمالي المقبوضات / الوارد (+)</div><div class="val" style="color:#15803d">+${(data.totalInflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
-    <div class="kpi-card"><div class="lbl">إجمالي المدفوعات / الصادر (-)</div><div class="val" style="color:#b91c1c">-${(data.totalOutflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
-    <div class="kpi-card"><div class="lbl">صافي التغير المالي</div><div class="val" style="color:${(data.netMovement || 0) >= 0 ? "#15803d" : "#b91c1c"}">${(data.netMovement || 0) >= 0 ? "+" : ""}${(data.netMovement || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
-    <div class="kpi-card" style="background:#f0fdf4;border-color:#86efac"><div class="lbl" style="color:#166534">الرصيد الختامي الدفتري</div><div class="val" style="color:#15803d">${(data.closingBalance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
+    <div class="kpi-card"><div class="lbl">الرصيد الافتتاحي (بداية المدة)</div><div class="val">${(data.openingBalance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
+    <div class="kpi-card"><div class="lbl">إجمالي المقبوضات / الوارد (+)</div><div class="val">+${(data.totalInflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
+    <div class="kpi-card"><div class="lbl">إجمالي المدفوعات / الصادر (-)</div><div class="val">-${(data.totalOutflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
+    <div class="kpi-card"><div class="lbl">صافي التغير المالي</div><div class="val">${(data.netMovement || 0) >= 0 ? "+" : ""}${(data.netMovement || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
+    <div class="kpi-card"><div class="lbl">الرصيد الختامي الدفتري</div><div class="val">${(data.closingBalance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</div></div>
   </div>
 
   ${
     bd
       ? `<div class="currencies-bar">
       <span><strong>أرصدة العملات الحالية:</strong></span>
-      <span>💵 نقدي (EGP): <strong>${(bd.cashEGP || 0).toLocaleString()} EGP</strong></span>
+      <span>نقدي (EGP): <strong>${(bd.cashEGP || 0).toLocaleString()} EGP</strong></span>
       <span>|</span>
-      <span>💵 نقدي (USD): <strong>${(bd.cashUSD || 0).toLocaleString()} USD</strong></span>
+      <span>نقدي (USD): <strong>${(bd.cashUSD || 0).toLocaleString()} USD</strong></span>
       <span>|</span>
-      <span>💵 نقدي (SSP): <strong>${(bd.cashSSP || 0).toLocaleString()} SSP</strong></span>
+      <span>نقدي (SSP): <strong>${(bd.cashSSP || 0).toLocaleString()} SSP</strong></span>
       <span>|</span>
-      <span>💳 فيزا (USD): <strong>${(bd.cardUSD || 0).toLocaleString()} USD</strong></span>
+      <span>فيزا (USD): <strong>${(bd.cardUSD || 0).toLocaleString()} USD</strong></span>
       <span>|</span>
-      <span>📱 محفظة (SSP): <strong>${(bd.walletSSP || 0).toLocaleString()} SSP</strong></span>
+      <span>محفظة (SSP): <strong>${(bd.walletSSP || 0).toLocaleString()} SSP</strong></span>
     </div>`
       : ""
   }
@@ -1628,16 +1606,16 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
       </tr>
     </thead>
     <tbody>
-      ${txRowsHtml || '<tr><td colspan="12" style="text-align:center;padding:20px;font-weight:bold;color:#64748b">لا توجد حركات مسجلة خلال الفترة المحددة</td></tr>'}
+      ${txRowsHtml || '<tr><td colspan="12" style="text-align:center;padding:20px;font-weight:bold;color:#000000">لا توجد حركات مسجلة خلال الفترة المحددة</td></tr>'}
     </tbody>
     ${
       data.transactions && data.transactions.length > 0
         ? `<tfoot>
       <tr class="totals-row">
         <td colspan="6" style="text-align:left;font-family:Tahoma,sans-serif;padding:6px">الإجماليات الكلية للحركات (${data.transactions.length} حركة):</td>
-        <td style="text-align:left;color:#15803d">+${(data.totalInflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
-        <td style="text-align:left;color:#b91c1c">-${(data.totalOutflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
-        <td style="text-align:left;color:#0f172a">${(data.closingBalance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
+        <td style="text-align:left">+${(data.totalInflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
+        <td style="text-align:left">-${(data.totalOutflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
+        <td style="text-align:left">${(data.closingBalance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         <td colspan="3" style="text-align:center;font-size:10px;font-family:Tahoma,sans-serif">صافي التدفق: ${(data.netMovement || 0) >= 0 ? "+" : ""}${(data.netMovement || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
       </tr>
     </tfoot>`
@@ -1650,12 +1628,6 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
     <div><div class="sig-line">إعداد المحاسب المسؤول</div></div>
     <div><div class="sig-line">المراجعة والتدقيق الداخلي</div></div>
     <div><div class="sig-line">اعتماد المدير المالي العام</div></div>
-  </div>
-
-  <div class="footer">
-    <span>مستند وسند حركة محاسبي معتمد صادر آلياً من نظام Restocash ERP</span>
-    <span>وثيقة رسمية مشفرة برقم مرجعي: ${escapeHtml(docNo)}</span>
-    <span>صفحة 1 من 1</span>
   </div>
   </body></html>`;
 
@@ -1790,57 +1762,59 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
     * { box-sizing: border-box; }
     body {
       font-family: ${isEn ? "'Inter', 'Segoe UI', Arial, sans-serif" : "Tahoma, 'Segoe UI', Arial, sans-serif"};
-      color: #0f172a;
+      color: #000000;
       margin: 0;
       padding: 8px;
       background: #ffffff;
       direction: ${dir};
       text-align: ${alignStart};
+      filter: grayscale(100%);
     }
     .header-box {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 3px solid #0f172a;
+      border-bottom: 2px solid #000000;
       padding-bottom: 10px;
       margin-bottom: 12px;
     }
-    .brand { font-size: 19px; font-weight: 900; color: #0f172a; }
-    .brand-sub { font-size: 10px; color: #475569; margin-top: 2px; }
-    .doc-title { font-size: 17px; font-weight: 900; color: #0f172a; text-align: center; }
+    .brand { font-size: 19px; font-weight: 900; color: #000000; }
+    .brand-sub { font-size: 10px; color: #000000; margin-top: 2px; }
+    .doc-title { font-size: 17px; font-weight: 900; color: #000000; text-align: center; }
     .doc-subtitle {
       font-size: 11px;
       font-weight: bold;
-      color: #0284c7;
+      color: #000000;
       text-align: center;
       margin-top: 3px;
-      background: #e0f2fe;
+      background: #ffffff;
+      border: 1px solid #000000;
       padding: 2px 10px;
       border-radius: 999px;
       display: inline-block;
     }
-    .meta-box { font-size: 10.5px; color: #334155; text-align: ${alignEnd}; line-height: 1.5; }
+    .meta-box { font-size: 10.5px; color: #000000; text-align: ${alignEnd}; line-height: 1.5; }
     .info-bar {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 8px;
-      background: #f8fafc;
-      border: 1.5px solid #cbd5e1;
+      background: #f5f5f5;
+      border: 1.5px solid #000000;
       border-radius: 8px;
       padding: 8px 10px;
       margin-bottom: 10px;
       font-size: 11px;
     }
-    .info-cell .lbl { font-size: 9.5px; color: #64748b; display: block; }
-    .info-cell .val { font-weight: bold; color: #0f172a; font-size: 11.5px; }
+    .info-cell .lbl { font-size: 9.5px; color: #000000; display: block; }
+    .info-cell .val { font-weight: bold; color: #000000; font-size: 11.5px; }
     .instructions-banner {
-      background: #fffbeb;
-      border: 1px dashed #f59e0b;
+      background: #ffffff;
+      border: 1px dashed #000000;
       border-radius: 6px;
       padding: 6px 10px;
       margin-bottom: 10px;
       font-size: 10.5px;
-      color: #92400e;
+      color: #000000;
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -1852,13 +1826,13 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      background: #eff6ff;
-      border: 1.5px solid #93c5fd;
+      background: #f5f5f5;
+      border: 1.5px solid #000000;
       border-radius: 8px;
       padding: 7px 12px;
       margin-bottom: 10px;
       font-size: 11px;
-      color: #1e3a8a;
+      color: #000000;
     }
     .resize-controls {
       display: flex;
@@ -1868,8 +1842,8 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
     }
     .resize-btn {
       background: #ffffff;
-      color: #1e40af;
-      border: 1px solid #93c5fd;
+      color: #000000;
+      border: 1px solid #000000;
       border-radius: 6px;
       padding: 4px 9px;
       font-size: 11px;
@@ -1877,28 +1851,28 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       cursor: pointer;
       font-family: inherit;
     }
-    .resize-btn:hover { background: #dbeafe; }
+    .resize-btn:hover { background: #eeeeee; }
     .resize-btn.primary {
-      background: #0284c7;
+      background: #000000;
       color: #ffffff;
-      border-color: #0284c7;
+      border-color: #000000;
     }
-    .resize-btn.primary:hover { background: #0369a1; }
+    .resize-btn.primary:hover { background: #333333; }
     .resize-range {
       width: 150px;
-      accent-color: #0284c7;
+      accent-color: #000000;
       cursor: ew-resize;
     }
     .resize-readout {
       font-family: monospace;
       font-weight: bold;
       background: #ffffff;
-      border: 1px solid #bfdbfe;
+      border: 1px solid #000000;
       border-radius: 5px;
       padding: 2px 7px;
       min-width: 52px;
       text-align: center;
-      color: #0f172a;
+      color: #000000;
     }
     .table-wrap {
       width: 100%;
@@ -1911,18 +1885,19 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       table-layout: auto;
     }
     th {
-      background: #0f172a;
-      color: #ffffff;
+      background: #eeeeee;
+      color: #000000;
       font-weight: bold;
       padding: 7px 5px;
-      border: 1px solid #0f172a;
+      border: 1px solid #000000;
       font-size: 10px;
       text-align: ${alignStart};
     }
     td {
-      border: 1px solid #94a3b8;
+      border: 1px solid #000000;
       padding: 5px 5px;
       vertical-align: middle;
+      color: #000000;
     }
     th.col-item-name {
       position: relative;
@@ -1945,7 +1920,7 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
     .item-name-text {
       font-weight: bold;
       font-size: 11.5px;
-      color: #0f172a;
+      color: #000000;
       white-space: nowrap;
     }
     .item-thumb {
@@ -1953,9 +1928,10 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       height: 20px;
       border-radius: 4px;
       object-fit: cover;
-      border: 1px solid #cbd5e1;
+      border: 1px solid #000000;
       flex-shrink: 0;
-      background: #f8fafc;
+      background: #ffffff;
+      filter: grayscale(100%);
     }
     .col-resize-handle {
       position: absolute;
@@ -1967,35 +1943,35 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       display: flex;
       align-items: center;
       justify-content: center;
-      background: rgba(56, 189, 248, 0.25);
-      border-${alignStart}: 2px solid #38bdf8;
+      background: rgba(0, 0, 0, 0.1);
+      border-${alignStart}: 2px solid #000000;
       user-select: none;
       touch-action: none;
     }
     .col-resize-handle:hover,
     .col-resize-handle.active {
-      background: rgba(56, 189, 248, 0.55);
+      background: rgba(0, 0, 0, 0.25);
     }
     .col-resize-handle::after {
       content: "";
       width: 2px;
       height: 14px;
-      background: #e0f2fe;
+      background: #000000;
       border-radius: 2px;
     }
-    tr:nth-child(even) { background: #f8fafc; }
+    tr:nth-child(even) { background: #fafafa; }
     tr { page-break-inside: avoid; }
     .check-box-main {
       width: 18px;
       height: 18px;
-      border: 2px solid #0f172a;
+      border: 2px solid #000000;
       border-radius: 4px;
       margin: 0 auto;
       background: #ffffff;
     }
     .write-field {
       height: 22px;
-      border: 1.5px dashed #64748b;
+      border: 1.5px dashed #000000;
       border-radius: 4px;
       background: #ffffff;
     }
@@ -2016,7 +1992,7 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       display: inline-block;
       width: 11px;
       height: 11px;
-      border: 1.5px solid #334155;
+      border: 1.5px solid #000000;
       border-radius: 2px;
       background: #ffffff;
     }
@@ -2024,20 +2000,20 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       display: inline-block;
       padding: 1px 5px;
       font-size: 8.5px;
-      background: #fee2e2;
-      color: #b91c1c;
-      border: 1px solid #fca5a5;
+      background: #ffffff;
+      color: #000000;
+      border: 1px solid #000000;
       border-radius: 4px;
       white-space: nowrap;
     }
     .summary-notes {
       margin-top: 12px;
-      border: 1.5px solid #cbd5e1;
+      border: 1.5px solid #000000;
       border-radius: 8px;
       padding: 8px 12px;
       min-height: 58px;
       font-size: 10.5px;
-      color: #475569;
+      color: #000000;
     }
     .signatures {
       margin-top: 22px;
@@ -2049,24 +2025,15 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       page-break-inside: avoid;
     }
     .sig-line {
-      border-top: 1.5px dashed #475569;
+      border-top: 1.5px dashed #000000;
       margin-top: 34px;
       padding-top: 5px;
       font-weight: bold;
-      color: #0f172a;
-    }
-    .footer {
-      margin-top: 16px;
-      font-size: 9.5px;
-      color: #64748b;
-      display: flex;
-      justify-content: space-between;
-      border-top: 1px solid #cbd5e1;
-      padding-top: 6px;
+      color: #000000;
     }
     @media print {
       body { print-color-adjust: exact; -webkit-print-color-adjust: exact; padding: 0; }
-      th { background: #0f172a !important; color: #ffffff !important; }
+      th { background: #eeeeee !important; color: #000000 !important; }
       .no-print { display: none !important; }
       .table-wrap { overflow: visible !important; }
       th.col-item-name, td.col-item-name {
@@ -2081,7 +2048,7 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
 <body>
   <div class="header-box">
     <div>
-      <div class="brand">Restocash ERP</div>
+      <div class="brand">${isEn ? "Inventory Control" : "الرقابة المخزنية"}</div>
       <div class="brand-sub">${isEn ? "Smart Warehouse & Inventory Control System" : "نظام إدارة المستودعات والرقابة المخزنية الذكية"}</div>
     </div>
     <div style="text-align:center">
@@ -2114,7 +2081,7 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
     </div>
     <div class="info-cell">
       <span class="lbl">${isEn ? "Below Minimum Stock:" : "أصناف دون الحد الأدنى:"}</span>
-      <span class="val" style="color:${lowStockCount > 0 ? "#dc2626" : "#15803d"}">${lowStockCount} ${isEn ? "items" : "صنف"}</span>
+      <span class="val">${lowStockCount} ${isEn ? "items" : "صنف"}</span>
     </div>
     <div class="info-cell">
       <span class="lbl">${
@@ -2146,7 +2113,7 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
   <div class="resize-toolbar no-print">
     <div>
       <strong>${isEn ? "Resize Item Name Column (Single Line):" : "تعديل عرض خانة اسم الصنف (سطر واحد):"}</strong>
-      <span style="margin-inline-start:6px;color:#3b82f6">${isEn ? "Drag the column edge or use the slider before printing" : "اسحب حافة العمود أو استخدم شريط التحكم قبل الطباعة"}</span>
+      <span style="margin-inline-start:6px">${isEn ? "Drag the column edge or use the slider before printing" : "اسحب حافة العمود أو استخدم شريط التحكم قبل الطباعة"}</span>
     </div>
     <div class="resize-controls">
       <button type="button" class="resize-btn" id="btn-dec-width" title="-20px">-</button>
@@ -2194,7 +2161,7 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
       <tbody>
         ${
           rowsHtml ||
-          `<tr><td colspan="${blind ? 9 : 10}" style="text-align:center;padding:24px;font-weight:bold;color:#64748b">${
+          `<tr><td colspan="${blind ? 9 : 10}" style="text-align:center;padding:24px;font-weight:bold;color:#000000">${
             isEn
               ? "No inventory items registered within this scope"
               : "لا توجد أصناف مخزنية مسجلة في هذا النطاق"
@@ -2215,22 +2182,16 @@ export function buildSmartStocktakingSheetHtml(options: SmartStocktakingSheetOpt
   <div class="signatures">
     <div>
       <div class="sig-line">${isEn ? "Warehouse Keeper" : "أمين المستودع المسؤول"}</div>
-      <div style="font-size:9.5px;color:#64748b;margin-top:3px">${isEn ? "Name & Signature" : "الاسم والتوقيع"}</div>
+      <div style="font-size:9.5px;color:#000000;margin-top:3px">${isEn ? "Name & Signature" : "الاسم والتوقيع"}</div>
     </div>
     <div>
       <div class="sig-line">${isEn ? "Field Stocktake Committee Head" : "عضو / رئيس لجنة الجرد الميداني"}</div>
-      <div style="font-size:9.5px;color:#64748b;margin-top:3px">${isEn ? "Name & Signature" : "الاسم والتوقيع"}</div>
+      <div style="font-size:9.5px;color:#000000;margin-top:3px">${isEn ? "Name & Signature" : "الاسم والتوقيع"}</div>
     </div>
     <div>
       <div class="sig-line">${isEn ? "Financial Manager Review & Approval" : "مراجعة واعتماد المدير المالي"}</div>
-      <div style="font-size:9.5px;color:#64748b;margin-top:3px">${isEn ? "Name, Signature & Stamp" : "الاسم والتوقيع والختم"}</div>
+      <div style="font-size:9.5px;color:#000000;margin-top:3px">${isEn ? "Name, Signature & Stamp" : "الاسم والتوقيع والختم"}</div>
     </div>
-  </div>
-
-  <div class="footer">
-    <span>${isEn ? "Certified Smart Stocktake Sheet issued by Restocash ERP" : "استمارة جرد ذكية معتمدة صادرة من نظام Restocash ERP"}</span>
-    <span>${isEn ? "Ref:" : "رقم المرجع:"} ${escapeHtml(docNo)}</span>
-    <span>${isEn ? "Please archive the signed original in Inventory Control records" : "يرجى حفظ الأصل الموقّع في أرشيف الرقابة المخزنية"}</span>
   </div>
 
   <script>

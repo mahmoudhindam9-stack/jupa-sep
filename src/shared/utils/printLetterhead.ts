@@ -136,8 +136,98 @@ export function waitForDocumentImages(
   });
 }
 
+export function isContractDocumentHtml(htmlContent: string): boolean {
+  const raw = String(htmlContent || "");
+  if (!raw.trim()) return false;
+  if (/data-erp-contract\s*=\s*["']true["']/i.test(raw)) return true;
+  return (
+    /class\s*=\s*["'][^"']*\bcontract-page\b/i.test(raw) &&
+    /RENT AGREEMENT OF SHOP/i.test(raw)
+  );
+}
+
 /**
- * Injects the official BICL BAHGAT default letterhead paper into any printable HTML document.
+ * Enforces pure Black & White printing (monochrome ink/borders on white paper + grayscale images)
+ * across reports, vouchers, cashier receipts, and contracts.
+ */
+export function applyMonochromePrintStyleToHtml(htmlContent: string): string {
+  const rawHtml = String(htmlContent || "");
+  if (!rawHtml.trim() || /id\s*=\s*["']erp-monochrome-print-style["']/i.test(rawHtml)) {
+    return rawHtml;
+  }
+
+  const monochromeStyle = `<style id="erp-monochrome-print-style">
+html {
+  filter: grayscale(100%) contrast(1.06) !important;
+  background: #ffffff !important;
+  -webkit-print-color-adjust: exact !important;
+  print-color-adjust: exact !important;
+}
+body {
+  background: #ffffff !important;
+  color: #000000 !important;
+}
+html:not([data-erp-contract="true"]) * {
+  color: #000000 !important;
+  border-color: #000000 !important;
+  box-shadow: none !important;
+  text-shadow: none !important;
+}
+html:not([data-erp-contract="true"]) th {
+  background: #eeeeee !important;
+  color: #000000 !important;
+  border-color: #000000 !important;
+}
+html:not([data-erp-contract="true"]) .card,
+html:not([data-erp-contract="true"]) .meta-grid,
+html:not([data-erp-contract="true"]) .info-grid,
+html:not([data-erp-contract="true"]) .info-bar,
+html:not([data-erp-contract="true"]) .kpi-card,
+html:not([data-erp-contract="true"]) .total,
+html:not([data-erp-contract="true"]) .tot-card,
+html:not([data-erp-contract="true"]) .total-box,
+html:not([data-erp-contract="true"]) .amount-banner,
+html:not([data-erp-contract="true"]) .amount-bar,
+html:not([data-erp-contract="true"]) .summary-card,
+html:not([data-erp-contract="true"]) .summary-section,
+html:not([data-erp-contract="true"]) .instructions-banner,
+html:not([data-erp-contract="true"]) .outcome-box,
+html:not([data-erp-contract="true"]) .currencies-bar,
+html:not([data-erp-contract="true"]) .type-badge,
+html:not([data-erp-contract="true"]) .badge,
+html:not([data-erp-contract="true"]) .receipt-badge,
+html:not([data-erp-contract="true"]) .low-badge,
+html:not([data-erp-contract="true"]) .doc-subtitle,
+html:not([data-erp-contract="true"]) .fb-strip {
+  background: #ffffff !important;
+  color: #000000 !important;
+  border-color: #000000 !important;
+}
+html:not([data-erp-contract="true"]) tr:nth-child(even),
+html:not([data-erp-contract="true"]) tr:nth-child(even) td {
+  background: #fafafa !important;
+}
+html:not([data-erp-contract="true"]) img,
+html:not([data-erp-contract="true"]) svg {
+  filter: grayscale(100%) contrast(1.1) !important;
+}
+@media print {
+  html, body {
+    filter: grayscale(100%) contrast(1.06) !important;
+    background: #ffffff !important;
+  }
+}
+</style>`;
+
+  if (/<\/head>/i.test(rawHtml)) {
+    return rawHtml.replace(/<\/head>/i, `${monochromeStyle}\n</head>`);
+  }
+  return `${monochromeStyle}\n${rawHtml}`;
+}
+
+/**
+ * Injects the official BICL BAHGAT default letterhead paper ONLY on contract documents
+ * (unless explicitly enabled/disabled via options) and applies Black & White print styling everywhere.
  */
 export function applyDefaultLetterheadToHtml(
   htmlContent: string,
@@ -146,19 +236,22 @@ export function applyDefaultLetterheadToHtml(
   const rawHtml = String(htmlContent || "");
   if (!rawHtml.trim()) return rawHtml;
 
-  const enabled = options.enabled !== false;
+  const isContract = isContractDocumentHtml(rawHtml);
+  const enabled = options.enabled !== undefined ? options.enabled : isContract;
   const hasNativeLetterhead = /data-erp-letterhead-applied\s*=\s*["']true["']/i.test(rawHtml);
 
   if (!enabled) {
-    if (!hasNativeLetterhead) return rawHtml;
-    const disableCss = `<style id="erp-letterhead-disabled-override">
+    let output = rawHtml;
+    if (hasNativeLetterhead || /erp-lh-|erp-letterhead-/i.test(rawHtml)) {
+      const disableCss = `<style id="erp-letterhead-disabled-override">
 .erp-letterhead-bg, .erp-letterhead-page-img, .erp-lh-print-header, .erp-lh-print-footer, .erp-lh-screen-header, .erp-lh-screen-footer { display: none !important; }
 .contract-page { background: #ffffff !important; background-image: none !important; }
 </style>`;
-    if (/<\/head>/i.test(rawHtml)) {
-      return rawHtml.replace(/<\/head>/i, `${disableCss}\n</head>`);
+      output = /<\/head>/i.test(output)
+        ? output.replace(/<\/head>/i, `${disableCss}\n</head>`)
+        : `${disableCss}\n${output}`;
     }
-    return `${disableCss}\n${rawHtml}`;
+    return applyMonochromePrintStyleToHtml(output);
   }
 
   const fullPageUrl = escapeAttr(
@@ -168,12 +261,14 @@ export function applyDefaultLetterheadToHtml(
   // If the document natively renders per-page letterhead (e.g. 4-page official Rent Agreement),
   // refresh its relative src with the resolved (possibly data: URI) URL and return.
   if (hasNativeLetterhead) {
-    return rawHtml.replace(
-      new RegExp(
-        `(${DEFAULT_PRINT_LETTERHEAD_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
-        "g",
+    return applyMonochromePrintStyleToHtml(
+      rawHtml.replace(
+        new RegExp(
+          `(${DEFAULT_PRINT_LETTERHEAD_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
+          "g",
+        ),
+        fullPageUrl,
       ),
-      fullPageUrl,
     );
   }
 
@@ -433,8 +528,10 @@ body table.erp-letterhead-frame > tbody > tr > td.erp-lh-body-cell {
     const beforeBody = output.slice(0, bodyStart);
     const innerBody = output.slice(bodyStart, bodyCloseIdx);
     const afterBody = output.slice(bodyCloseIdx);
-    return `${beforeBody}\n${fixedPrintMarkup}\n${sheetOpen}\n${innerBody}\n${sheetClose}\n${afterBody}`;
+    return applyMonochromePrintStyleToHtml(
+      `${beforeBody}\n${fixedPrintMarkup}\n${sheetOpen}\n${innerBody}\n${sheetClose}\n${afterBody}`,
+    );
   }
 
-  return `${fixedPrintMarkup}\n${sheetOpen}\n${output}\n${sheetClose}`;
+  return applyMonochromePrintStyleToHtml(`${fixedPrintMarkup}\n${sheetOpen}\n${output}\n${sheetClose}`);
 }

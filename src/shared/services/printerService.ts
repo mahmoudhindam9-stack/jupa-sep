@@ -199,15 +199,12 @@ class ThermalPrinterService {
         ? `<img src="${logoUrl}" alt="Dream Park Juba" style="max-height: 40px; object-fit: contain;" />`
         : buildDreamParkJubaLogoSvg({ height: 42 })
       : "";
-    const accentColor = settings.accentColor || "#0f766e";
+    const accentColor = "#000000";
     const thankYouMessage = settings.showThankYouMsg
       ? resolveEnglishText(
           data.thankYouMessage || settings.thankYouMessage,
           "Thank you for your visit! We wish you a wonderful day.",
         )
-      : "";
-    const footerNotes = settings.showFooterNotes
-      ? resolveEnglishText(data.footerNotes || settings.footerNotesText, "Restocash ERP")
       : "";
     const wifiInfo = settings.showWifiPass ? data.wifiInfo || settings.wifiPasswordText : "";
     const showNotes = settings.showItemNotes;
@@ -219,10 +216,10 @@ class ThermalPrinterService {
       <tr>
         <td style="text-align: center; font-weight: bold;">${idx + 1}</td>
         <td style="text-align: ${alignStart};">
-          <div style="font-weight: bold; color: #0f172a;">${isEn ? translator.t(it.name, "en") : it.name}</div>
+          <div style="font-weight: bold; color: #000000;">${isEn ? translator.t(it.name, "en") : it.name}</div>
           ${
             showNotes && (it.notes || it.note)
-              ? `<div style="font-size: 9px; color: #64748b; margin-top: 1px;">• ${
+              ? `<div style="font-size: 9px; color: #000000; margin-top: 1px;">• ${
                   it.notes || it.note
                 }</div>`
               : ""
@@ -230,7 +227,7 @@ class ThermalPrinterService {
         </td>
         <td style="text-align: center; font-family: monospace; font-weight: bold;">x${it.quantity}</td>
         <td style="text-align: ${alignEnd}; font-family: monospace;">${Number(it.price || 0).toFixed(2)}</td>
-        <td style="text-align: ${alignEnd}; font-family: monospace; font-weight: 900; color: #0f172a;">
+        <td style="text-align: ${alignEnd}; font-family: monospace; font-weight: 900; color: #000000;">
           ${(Number(it.price || 0) * Number(it.quantity || 0)).toFixed(2)} ${currency}
         </td>
       </tr>
@@ -255,12 +252,16 @@ class ThermalPrinterService {
       width: 210mm;
       min-height: 148mm;
       background: #ffffff;
-      color: #0f172a;
+      color: #000000;
       font-family: '${settings.fontFamily || "Tajawal"}', Tahoma, 'Segoe UI', Arial, sans-serif;
       direction: ${dir};
       text-align: ${alignStart};
       font-size: 10px;
       line-height: 1.35;
+      filter: grayscale(100%) contrast(1.08);
+    }
+    img, svg {
+      filter: grayscale(100%) contrast(1.15);
     }
     .half-a4-top-slot {
       position: relative;
@@ -279,29 +280,30 @@ class ThermalPrinterService {
       width: 100%;
       height: 140mm;
       max-height: 140mm;
-      border: 1.6px solid #0f172a;
+      border: 1.6px solid #000000;
       border-radius: 6px;
       padding: 7px 11px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
+      background: #ffffff;
     }
     .header {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 2px solid ${accentColor};
+      border-bottom: 2px solid #000000;
       padding-bottom: 5px;
       margin-bottom: 5px;
       gap: 8px;
     }
-    .store-title { font-size: 14px; font-weight: 900; color: ${accentColor}; margin: 0; }
-    .store-sub { font-size: 9px; color: #475569; font-weight: 600; }
+    .store-title { font-size: 14px; font-weight: 900; color: #000000; margin: 0; }
+    .store-sub { font-size: 9px; color: #000000; font-weight: 600; }
     .receipt-badge {
       display: inline-block;
-      background: #f0fdfa;
-      color: ${accentColor};
-      border: 1.5px solid ${accentColor};
+      background: #ffffff;
+      color: #000000;
+      border: 1.5px solid #000000;
       border-radius: 6px;
       padding: 2px 12px;
       font-size: 12px;
@@ -312,54 +314,45 @@ class ThermalPrinterService {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
       gap: 4px;
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
+      background: #f5f5f5;
+      border: 1px solid #000000;
       border-radius: 5px;
       padding: 5px 8px;
       margin-bottom: 5px;
       font-size: 9px;
     }
-    .meta-cell .lbl { display: block; color: #64748b; font-size: 8px; }
-    .meta-cell .val { font-weight: bold; color: #0f172a; }
+    .meta-cell .lbl { display: block; color: #000000; font-size: 8px; }
+    .meta-cell .val { font-weight: bold; color: #000000; }
     table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-bottom: 5px; }
     th {
-      background: #f1f5f9;
-      color: #0f172a;
+      background: #eeeeee;
+      color: #000000;
       font-weight: bold;
       padding: 4px 5px;
-      border: 1px solid #cbd5e1;
+      border: 1px solid #000000;
       text-align: ${alignStart};
       font-size: 9px;
     }
-    td { border: 1px solid #cbd5e1; padding: 3.5px 5px; }
+    td { border: 1px solid #000000; padding: 3.5px 5px; color: #000000; }
     .totals-row {
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
       gap: 10px;
-      border-top: 1.5px solid #cbd5e1;
+      border-top: 1.5px solid #000000;
       padding-top: 5px;
     }
-    .totals-breakdown { font-size: 9.5px; color: #334155; display: flex; flex-wrap: wrap; gap: 10px; }
+    .totals-breakdown { font-size: 9.5px; color: #000000; display: flex; flex-wrap: wrap; gap: 10px; }
     .total-box {
       font-size: 14px;
       font-weight: 900;
-      border: 1.8px solid ${accentColor};
-      color: ${accentColor};
+      border: 1.8px solid #000000;
+      color: #000000;
       padding: 4px 12px;
       border-radius: 6px;
-      background: #f8fafc;
+      background: #ffffff;
       font-family: monospace;
       white-space: nowrap;
-    }
-    .footer {
-      margin-top: 4px;
-      padding-top: 4px;
-      border-top: 1px solid #e2e8f0;
-      display: flex;
-      justify-content: space-between;
-      font-size: 8.5px;
-      color: #64748b;
     }
     @media print {
       .no-print { display: none !important; }
@@ -377,14 +370,14 @@ class ThermalPrinterService {
             <div>
               <h2 class="store-title">${isEn ? translator.t(storeName, "en") : storeName}</h2>
               ${storeSubtitle ? `<div class="store-sub">${isEn ? translator.t(storeSubtitle, "en") : storeSubtitle}</div>` : ""}
-              ${taxNumber || commercialRegister ? `<div style="font-size:8px;color:#64748b;">${taxNumber ? `${isEn ? "Tax ID" : "الرقم الضريبي"}: ${taxNumber}` : ""} ${commercialRegister ? `| ${isEn ? "CR" : "س.ت"}: ${commercialRegister}` : ""}</div>` : ""}
+              ${taxNumber || commercialRegister ? `<div style="font-size:8px;color:#000000;">${taxNumber ? `${isEn ? "Tax ID" : "الرقم الضريبي"}: ${taxNumber}` : ""} ${commercialRegister ? `| ${isEn ? "CR" : "س.ت"}: ${commercialRegister}` : ""}</div>` : ""}
             </div>
           </div>
           <div style="text-align:center;">
             ${data.orderNumber ? `<div class="receipt-badge">${isEn ? "Receipt" : "إيصال"} #${data.orderNumber}</div>` : ""}
-            ${data.journalEntryRef ? `<div style="font-size:8.5px;color:#475569;margin-top:2px;">${isEn ? "Journal" : "القيد"}: ${data.journalEntryRef}</div>` : ""}
+            ${data.journalEntryRef ? `<div style="font-size:8.5px;color:#000000;margin-top:2px;">${isEn ? "Journal" : "القيد"}: ${data.journalEntryRef}</div>` : ""}
           </div>
-          <div style="text-align:${alignEnd};font-size:9px;color:#334155;">
+          <div style="text-align:${alignEnd};font-size:9px;color:#000000;">
             ${data.date ? `<div><strong>${isEn ? "Date:" : "التاريخ:"}</strong> ${data.date} ${data.time || ""}</div>` : ""}
             ${settings.showBranchName && settings.branchName ? `<div>${isEn ? translator.t(settings.branchName, "en") : settings.branchName}</div>` : ""}
           </div>
@@ -431,7 +424,7 @@ class ThermalPrinterService {
             <span><strong>${isEn ? "Subtotal:" : "المجموع الفرعي:"}</strong> ${Number(data.subtotal || 0).toFixed(2)} ${currency}</span>
             ${
               data.discount && data.discount > 0
-                ? `<span style="color:#be123c;"><strong>${isEn ? "Discount:" : "الخصم:"}</strong> -${data.discount.toFixed(2)} ${currency}</span>`
+                ? `<span><strong>${isEn ? "Discount:" : "الخصم:"}</strong> -${data.discount.toFixed(2)} ${currency}</span>`
                 : ""
             }
             ${
@@ -449,20 +442,20 @@ class ThermalPrinterService {
                 ? `<span><strong>${isEn ? "Tax" : "الضريبة"}${data.taxRate ? ` (${data.taxRate}%)` : ""}:</strong> ${data.tax.toFixed(2)} ${currency}</span>`
                 : ""
             }
+            ${
+              thankYouMessage || wifiInfo
+                ? `<span>${[thankYouMessage, wifiInfo ? `WiFi: ${wifiInfo}` : ""].filter(Boolean).join(" | ")}</span>`
+                : ""
+            }
           </div>
           <div class="total-box">
             ${isEn ? "Grand Total:" : "الإجمالي:"} ${Number(data.total || 0).toFixed(2)} ${currency}
             ${
               data.totalPaidInCurrency && currency === "SSP"
-                ? `<div style="font-size:9px;font-weight:normal;color:#334155;">(${data.totalPaidInCurrency.toLocaleString("en-US")} SSP @ ${data.exchangeRate || 1})</div>`
+                ? `<div style="font-size:9px;font-weight:normal;color:#000000;">(${data.totalPaidInCurrency.toLocaleString("en-US")} SSP @ ${data.exchangeRate || 1})</div>`
                 : ""
             }
           </div>
-        </div>
-
-        <div class="footer">
-          <span>${thankYouMessage || (isEn ? "Thank you for your visit — Top Half-A4 Receipt (210×148mm)" : "شكراً لزيارتكم — نموذج نصف ورقة A4 علوي (210×148mm)")}</span>
-          <span>${wifiInfo ? `WiFi: ${wifiInfo}` : footerNotes || "Restocash ERP"}</span>
         </div>
       </div>
     </div>
@@ -479,7 +472,7 @@ class ThermalPrinterService {
   public printHtmlWindow(data: PrintableReceiptData) {
     if (typeof window === "undefined") return;
     const rawHtml = this.buildHalfA4ReceiptHtml(data);
-    const html = applyDefaultLetterheadToHtml(rawHtml);
+    const html = applyDefaultLetterheadToHtml(rawHtml, { enabled: false });
 
     // Print via hidden A4 iframe with a single print trigger once letterhead image is ready
     let iframe = document.getElementById("thermal-print-iframe") as HTMLIFrameElement;

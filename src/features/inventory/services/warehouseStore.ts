@@ -9,8 +9,10 @@ import {
   buildRealStocktakeInventoryItems,
   isLegacyDefaultInventoryItem,
   LEGACY_SEED_INVENTORY_IDS,
+  REAL_STOCKTAKE_BY_ID,
   REAL_STOCKTAKE_ID_SET,
   REAL_STOCKTAKE_LOCAL_MIGRATED_KEY,
+  REAL_STOCKTAKE_QTY_LOCAL_MIGRATED_KEY,
 } from "../data/realStocktakeInventory";
 
 const WAREHOUSES_KEY = "ydb_warehouses_v2";
@@ -98,6 +100,11 @@ export class LocalWarehouseStore {
     return window.localStorage.getItem(REAL_STOCKTAKE_LOCAL_MIGRATED_KEY) === "1";
   }
 
+  isRealStocktakeQuantitiesApplied(): boolean {
+    if (typeof window === "undefined" || !window.localStorage) return false;
+    return window.localStorage.getItem(REAL_STOCKTAKE_QTY_LOCAL_MIGRATED_KEY) === "1";
+  }
+
   migrateLegacySeedInventoryIfNeeded(): boolean {
     if (typeof window === "undefined" || !window.localStorage) return false;
 
@@ -105,22 +112,30 @@ export class LocalWarehouseStore {
     const rawItems = this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []);
 
     if (alreadyMigrated) {
+      let modified = false;
       // Defensive cleanup only: ensure old hardcoded inv-seed-* rows can never linger
       const hasLegacySeeds = rawItems.some((item) => String(item?.id || "").startsWith("inv-seed-"));
-      if (!hasLegacySeeds) return false;
-
-      this.suppressSyncEvent = true;
-      try {
-        const cleaned = rawItems.filter((item) => !String(item?.id || "").startsWith("inv-seed-"));
-        this.setItem(INVENTORY_ITEMS_KEY, cleaned);
-        const whInv = this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []).filter(
-          (row) => !String(row?.inventory_id || "").startsWith("inv-seed-"),
-        );
-        this.setItem(WAREHOUSE_INV_KEY, whInv);
-      } finally {
-        this.suppressSyncEvent = false;
+      if (hasLegacySeeds) {
+        this.suppressSyncEvent = true;
+        try {
+          const cleaned = rawItems.filter((item) => !String(item?.id || "").startsWith("inv-seed-"));
+          this.setItem(INVENTORY_ITEMS_KEY, cleaned);
+          const whInv = this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []).filter(
+            (row) => !String(row?.inventory_id || "").startsWith("inv-seed-"),
+          );
+          this.setItem(WAREHOUSE_INV_KEY, whInv);
+          modified = true;
+        } finally {
+          this.suppressSyncEvent = false;
+        }
       }
-      return true;
+
+      if (!this.isRealStocktakeQuantitiesApplied()) {
+        const applied = this.applyBlindStocktakeQuantitiesOnce();
+        if (applied) modified = true;
+      }
+
+      return modified;
     }
 
     const removedIds = new Set<string>(LEGACY_SEED_INVENTORY_IDS);
@@ -134,7 +149,8 @@ export class LocalWarehouseStore {
       }
     }
 
-    const realItems = buildRealStocktakeInventoryItems();
+    const nowIso = new Date().toISOString();
+    const realItems = buildRealStocktakeInventoryItems(nowIso);
     const byId = new Map<string, InventoryItem>();
     for (const item of preservedItems) {
       byId.set(String(item.id), item);
@@ -142,6 +158,14 @@ export class LocalWarehouseStore {
     for (const realItem of realItems) {
       if (!byId.has(realItem.id)) {
         byId.set(realItem.id, realItem);
+      } else {
+        const existing = byId.get(realItem.id)!;
+        byId.set(realItem.id, {
+          ...existing,
+          unit: realItem.unit,
+          quantity: realItem.quantity,
+          updated_at: nowIso,
+        });
       }
     }
 
@@ -161,23 +185,29 @@ export class LocalWarehouseStore {
       (row) => row?.inventory_id && !removedIds.has(String(row.inventory_id)),
     );
     const warehouses = this.getWarehouses();
-    const nowIso = new Date().toISOString();
+    const defaultWhId = warehouses.find((w) => w.is_default)?.id || warehouses[0]?.id || "wh-main-default";
     for (const wh of warehouses) {
       for (const realItem of realItems) {
-        if (
-          !existingWhInv.some(
-            (row) => row.warehouse_id === wh.id && row.inventory_id === realItem.id,
-          )
-        ) {
+        const targetQty = wh.id === defaultWhId ? realItem.quantity : 0;
+        const existingIdx = existingWhInv.findIndex(
+          (row) => row.warehouse_id === wh.id && row.inventory_id === realItem.id,
+        );
+        if (existingIdx === -1) {
           existingWhInv.push({
             id: "whinv-" + Date.now() + "-" + Math.random().toString(36).substring(2, 7),
             warehouse_id: wh.id,
             inventory_id: realItem.id,
-            quantity: 0,
+            quantity: targetQty,
             min_level: 0,
             created_at: nowIso,
             updated_at: nowIso,
           });
+        } else if (wh.id === defaultWhId) {
+          existingWhInv[existingIdx] = {
+            ...existingWhInv[existingIdx],
+            quantity: targetQty,
+            updated_at: nowIso,
+          };
         }
       }
     }
@@ -194,10 +224,77 @@ export class LocalWarehouseStore {
       this.setItem(WAREHOUSE_INV_KEY, existingWhInv);
       this.setItem(TRANSACTIONS_KEY, existingTx);
       window.localStorage.setItem(REAL_STOCKTAKE_LOCAL_MIGRATED_KEY, "1");
+      window.localStorage.setItem(REAL_STOCKTAKE_QTY_LOCAL_MIGRATED_KEY, "1");
     } finally {
       this.suppressSyncEvent = false;
     }
 
+    return true;
+  }
+
+  private applyBlindStocktakeQuantitiesOnce(): boolean {
+    if (typeof window === "undefined" || !window.localStorage) return false;
+    if (this.isRealStocktakeQuantitiesApplied()) return false;
+
+    const nowIso = new Date().toISOString();
+    const rawItems = this.getItem<InventoryItem[]>(INVENTORY_ITEMS_KEY, []);
+    const warehouses = this.getWarehouses();
+    const defaultWhId = warehouses.find((w) => w.is_default)?.id || warehouses[0]?.id || "wh-main-default";
+    const whInv = this.getItem<WarehouseInventory[]>(WAREHOUSE_INV_KEY, []);
+
+    const itemsById = new Map<string, InventoryItem>();
+    for (const item of rawItems) {
+      if (item?.id) itemsById.set(String(item.id), { ...item });
+    }
+
+    for (const realItem of buildRealStocktakeInventoryItems(nowIso)) {
+      const catalogEntry = REAL_STOCKTAKE_BY_ID[realItem.id];
+      if (!catalogEntry) continue;
+      const existing = itemsById.get(realItem.id);
+      if (existing) {
+        itemsById.set(realItem.id, {
+          ...existing,
+          unit: catalogEntry.unit,
+          quantity: catalogEntry.quantity,
+          updated_at: nowIso,
+        });
+      } else {
+        itemsById.set(realItem.id, realItem);
+      }
+
+      if (defaultWhId) {
+        const whIdx = whInv.findIndex(
+          (row) => row.warehouse_id === defaultWhId && row.inventory_id === realItem.id,
+        );
+        if (whIdx !== -1) {
+          whInv[whIdx] = {
+            ...whInv[whIdx],
+            quantity: catalogEntry.quantity,
+            updated_at: nowIso,
+          };
+        } else {
+          whInv.push({
+            id: "whinv-" + Date.now() + "-" + Math.random().toString(36).substring(2, 7),
+            warehouse_id: defaultWhId,
+            inventory_id: realItem.id,
+            quantity: catalogEntry.quantity,
+            min_level: 0,
+            created_at: nowIso,
+            updated_at: nowIso,
+          });
+        }
+      }
+    }
+
+    this.suppressSyncEvent = true;
+    try {
+      this.setItem(INVENTORY_ITEMS_KEY, Array.from(itemsById.values()));
+      this.setItem(WAREHOUSE_INV_KEY, whInv);
+      this.setItem(INVENTORY_INITIALIZED_KEY, true);
+      window.localStorage.setItem(REAL_STOCKTAKE_QTY_LOCAL_MIGRATED_KEY, "1");
+    } finally {
+      this.suppressSyncEvent = false;
+    }
     return true;
   }
 
@@ -464,6 +561,7 @@ export class LocalWarehouseStore {
     this.setItem(INVENTORY_INITIALIZED_KEY, true);
     if (typeof window !== "undefined" && window.localStorage) {
       window.localStorage.setItem(REAL_STOCKTAKE_LOCAL_MIGRATED_KEY, "1");
+      window.localStorage.setItem(REAL_STOCKTAKE_QTY_LOCAL_MIGRATED_KEY, "1");
     }
   }
 
@@ -473,6 +571,7 @@ export class LocalWarehouseStore {
     this.setItem(WAREHOUSE_INV_KEY, []);
     if (typeof window !== "undefined" && window.localStorage) {
       window.localStorage.setItem(REAL_STOCKTAKE_LOCAL_MIGRATED_KEY, "1");
+      window.localStorage.setItem(REAL_STOCKTAKE_QTY_LOCAL_MIGRATED_KEY, "1");
     }
   }
 

@@ -665,7 +665,7 @@ export function buildOfficialMallLeaseContractHtml(
   const letterheadPageImg = `<img class="erp-letterhead-page-img" src="${letterheadSrc}" alt="" aria-hidden="true" />`;
 
   return `<!DOCTYPE html>
-<html lang="en" dir="ltr" data-erp-letterhead-applied="true">
+<html lang="en" dir="ltr" data-erp-contract="true" data-erp-letterhead-applied="true">
 <head>
   <meta charset="utf-8" />
   <title>RENT AGREEMENT OF SHOP - ${shopNumber}</title>

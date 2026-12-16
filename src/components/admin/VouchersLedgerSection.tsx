@@ -99,9 +99,12 @@ function exportRowsToExcelCsv(filename: string, headers: string[], rows: string[
 function printProfessionalReport(opts: {
   title: string;
   subtitle?: string;
+  topSummaryHtml?: string;
   summaryCards?: Array<{ label: string; value: string }>;
   columns: string[];
   rows: string[][];
+  noTranslateColumns?: string[];
+  landscape?: boolean;
 }) {
   const cols = opts.columns.map((label, idx) => ({
     key: `col_${idx}`,
@@ -118,9 +121,12 @@ function printProfessionalReport(opts: {
   printAccountingDocument({
     title: opts.title,
     subtitle: opts.subtitle,
+    topSummaryHtml: opts.topSummaryHtml,
     columns: cols,
     rows: mappedRows,
     metaItems: opts.summaryCards,
+    noTranslateColumns: opts.noTranslateColumns,
+    landscape: opts.landscape,
   });
 }
 
@@ -354,6 +360,8 @@ export function VouchersLedgerSection({
 
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("");
   const [isCustodyDisbursement, setIsCustodyDisbursement] = useState<boolean>(false);
+  const [isSalaryDisbursement, setIsSalaryDisbursement] = useState<boolean>(false);
+  const [isLoanDisbursement, setIsLoanDisbursement] = useState<boolean>(false);
 
   // Park Event Reservation State (حجز إيفنت / حفلة في سندات قبض الحديقة -> مربع الحجوزات)
   const [isEventReservation, setIsEventReservation] = useState<boolean>(false);
@@ -617,6 +625,8 @@ export function VouchersLedgerSection({
     setIsAddingCustomer(false);
     setSelectedEmployeeId("");
     setIsCustodyDisbursement(false);
+    setIsSalaryDisbursement(false);
+    setIsLoanDisbursement(false);
     setIsEventReservation(false);
     setEventTitle("");
     const defEvRange = getDefaultEventDateRange();
@@ -824,6 +834,18 @@ export function VouchersLedgerSection({
       Boolean(
         vType === "payment" &&
           (v.is_custody || v.category === "صرف عهدة موظف" || v.account_code === "15010900"),
+      ),
+    );
+    setIsSalaryDisbursement(
+      Boolean(
+        vType === "payment" &&
+          (v.category === "رواتب وأجور الموظفين" || v.account_code === "31010110"),
+      ),
+    );
+    setIsLoanDisbursement(
+      Boolean(
+        vType === "payment" &&
+          (v.category === "سلف وقروض الموظفين" || v.account_code === "15010240"),
       ),
     );
     const isEvt = Boolean(
@@ -1209,35 +1231,61 @@ export function VouchersLedgerSection({
   // Summary Metrics
   const metrics = useMemo(() => {
     const active = filteredVouchers.filter((v) => !v.deleted && !v.reverted);
+    const sspRate = Number(exchangeRates.SSP || erpStore.getExchangeRate("SSP") || 6085.07);
     const receiptsByCurr: Record<string, number> = {};
     const paymentsByCurr: Record<string, number> = {};
     let totalBaseReceiptsUSD = 0;
     let totalBasePaymentsUSD = 0;
+    let totalCombinedReceiptsSSP = 0;
+    let totalCombinedPaymentsSSP = 0;
 
     active.forEach((v) => {
-      const curr = v.currency || "USD";
-      const rate = v.exchange_rate || exchangeRates[curr] || 1;
-      const baseAmt = curr === "USD" ? v.amount : v.amount / rate;
+      const curr = String(v.currency || "USD").toUpperCase();
+      const rate = Number(v.exchange_rate || exchangeRates[curr] || 1) || 1;
+      const amt = Number(v.amount || 0);
+      const baseAmt = curr === "USD" ? amt : amt / rate;
+      const sspAmt = curr === "SSP" ? amt : baseAmt * sspRate;
 
       if (v.type === "receipt") {
-        receiptsByCurr[curr] = (receiptsByCurr[curr] || 0) + v.amount;
+        receiptsByCurr[curr] = (receiptsByCurr[curr] || 0) + amt;
         totalBaseReceiptsUSD += baseAmt;
+        totalCombinedReceiptsSSP += sspAmt;
       } else if (v.type === "payment") {
-        paymentsByCurr[curr] = (paymentsByCurr[curr] || 0) + v.amount;
+        paymentsByCurr[curr] = (paymentsByCurr[curr] || 0) + amt;
         totalBasePaymentsUSD += baseAmt;
+        totalCombinedPaymentsSSP += sspAmt;
       }
     });
 
+    const sspReceipts = Number(receiptsByCurr.SSP || 0);
+    const sspPayments = Number(paymentsByCurr.SSP || 0);
+    const usdReceipts = Number(receiptsByCurr.USD || 0);
+    const usdPayments = Number(paymentsByCurr.USD || 0);
+
     return {
+      sspRate,
       totalCount: active.length,
       receiptsCount: active.filter((v) => v.type === "receipt").length,
       paymentsCount: active.filter((v) => v.type === "payment").length,
       revertedCount: filteredVouchers.filter((v) => v.reverted).length,
       receiptsByCurr,
       paymentsByCurr,
+      sspReceipts,
+      sspPayments,
+      sspGrossTotal: sspReceipts + sspPayments,
+      sspNetTotal: sspReceipts - sspPayments,
+      usdReceipts,
+      usdPayments,
+      usdGrossTotal: usdReceipts + usdPayments,
+      usdNetTotal: usdReceipts - usdPayments,
       totalBaseReceiptsUSD,
       totalBasePaymentsUSD,
+      combinedTotalUSD: totalBaseReceiptsUSD + totalBasePaymentsUSD,
       netBaseUSD: totalBaseReceiptsUSD - totalBasePaymentsUSD,
+      totalCombinedReceiptsSSP,
+      totalCombinedPaymentsSSP,
+      combinedTotalSSP: totalCombinedReceiptsSSP + totalCombinedPaymentsSSP,
+      combinedNetSSP: totalCombinedReceiptsSSP - totalCombinedPaymentsSSP,
     };
   }, [filteredVouchers, exchangeRates]);
 
@@ -1559,6 +1607,49 @@ export function VouchersLedgerSection({
           }
         }
 
+        if (formType === "payment" && isSalaryDisbursement && selectedEmployeeId && employeeObj) {
+          const currentMonth = new Date().toISOString().slice(0, 7);
+          if (!erpStore.state.payrolls) erpStore.state.payrolls = [];
+          let existingPay = erpStore.state.payrolls.find(
+            (p) => p.employee_id === selectedEmployeeId && p.month === currentMonth
+          );
+          if (!existingPay) {
+            existingPay = {
+              id: "pay-" + Date.now(),
+              employee_id: selectedEmployeeId,
+              month: currentMonth,
+              basic_salary: paidAmt,
+              currency: formCurrency,
+              bonuses: 0,
+              deductions: 0,
+              loan_deduction: 0,
+              net_salary: paidAmt,
+              status: "paid",
+              treasury_id: formTreasuryId,
+              voucher_id: updated.id,
+            };
+            erpStore.state.payrolls.push(existingPay);
+          } else {
+            existingPay.status = "paid";
+            existingPay.net_salary = paidAmt;
+            existingPay.treasury_id = formTreasuryId;
+            existingPay.voucher_id = updated.id;
+          }
+          erpStore.saveState();
+          erpStore.notify();
+        }
+
+        if (formType === "payment" && isLoanDisbursement && selectedEmployeeId && employeeObj) {
+          erpStore.addLoan(
+            selectedEmployeeId,
+            paidAmt,
+            formCurrency,
+            1,
+            autoDescription || `صرف سلفة للموظف ${employeeObj.name}`,
+            formTreasuryId
+          );
+        }
+
         toast.success(
           `تم تحديث وترحيل السند #${updated.reference_number || updated.id.substring(4, 9)} بنجاح`,
         );
@@ -1643,6 +1734,49 @@ export function VouchersLedgerSection({
             custody_account_code: formAccountCode || "15010900",
             notes: formNotes.trim() || undefined,
           });
+        }
+
+        if (formType === "payment" && isSalaryDisbursement && selectedEmployeeId && employeeObj) {
+          const currentMonth = new Date().toISOString().slice(0, 7);
+          if (!erpStore.state.payrolls) erpStore.state.payrolls = [];
+          let existingPay = erpStore.state.payrolls.find(
+            (p) => p.employee_id === selectedEmployeeId && p.month === currentMonth
+          );
+          if (!existingPay) {
+            existingPay = {
+              id: "pay-" + Date.now(),
+              employee_id: selectedEmployeeId,
+              month: currentMonth,
+              basic_salary: paidAmt,
+              currency: formCurrency,
+              bonuses: 0,
+              deductions: 0,
+              loan_deduction: 0,
+              net_salary: paidAmt,
+              status: "paid",
+              treasury_id: formTreasuryId,
+              voucher_id: created.id,
+            };
+            erpStore.state.payrolls.push(existingPay);
+          } else {
+            existingPay.status = "paid";
+            existingPay.net_salary = paidAmt;
+            existingPay.treasury_id = formTreasuryId;
+            existingPay.voucher_id = created.id;
+          }
+          erpStore.saveState();
+          erpStore.notify();
+        }
+
+        if (formType === "payment" && isLoanDisbursement && selectedEmployeeId && employeeObj) {
+          erpStore.addLoan(
+            selectedEmployeeId,
+            paidAmt,
+            formCurrency,
+            1,
+            autoDescription || `صرف سلفة للموظف ${employeeObj.name}`,
+            formTreasuryId
+          );
         }
 
         let createdEventReservation: any = null;
@@ -1833,22 +1967,67 @@ export function VouchersLedgerSection({
   };
 
   const handlePrintAllFiltered = () => {
+    const periodText =
+      dateFrom || dateTo
+        ? `من ${dateFrom || "البداية"} إلى ${dateTo || "الآن"}`
+        : "كامل الفترة (بدون تحديد تاريخ)";
+    const fmtNum = (val: number, maxFrac = 2) =>
+      Number(val || 0).toLocaleString("en-US", { maximumFractionDigits: maxFrac });
+
+    const topSummaryHtml = `
+      <div style="border:1.8px solid #000000;border-radius:6px;padding:10px 12px;margin-bottom:12px;background:#ffffff;color:#000000;">
+        <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #000000;padding-bottom:6px;margin-bottom:8px;font-size:12px;font-weight:bold;">
+          <span>ملخص تقارير السندات للفترة المختارة: ${periodText}</span>
+          <span style="font-family:monospace;">المعامل: 1 USD = ${fmtNum(metrics.sspRate)} SSP</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:8px;text-align:center;">
+          <div style="border:1px solid #000000;border-radius:4px;padding:6px;background:#f5f5f5;">
+            <div style="font-size:10px;font-weight:bold;">إجمالي المبالغ بالسوداني</div>
+            <div style="font-size:13px;font-weight:900;font-family:monospace;margin-top:2px;">${fmtNum(metrics.sspGrossTotal)} SSP</div>
+            <div style="font-size:9px;margin-top:2px;">قبض: ${fmtNum(metrics.sspReceipts)} | صرف: ${fmtNum(metrics.sspPayments)}</div>
+          </div>
+          <div style="border:1px solid #000000;border-radius:4px;padding:6px;background:#f5f5f5;">
+            <div style="font-size:10px;font-weight:bold;">إجمالي المبالغ بالدولار</div>
+            <div style="font-size:13px;font-weight:900;font-family:monospace;margin-top:2px;">$${fmtNum(metrics.usdGrossTotal)}</div>
+            <div style="font-size:9px;margin-top:2px;">قبض: $${fmtNum(metrics.usdReceipts)} | صرف: $${fmtNum(metrics.usdPayments)}</div>
+          </div>
+          <div style="border:1px solid #000000;border-radius:4px;padding:6px;background:#f5f5f5;">
+            <div style="font-size:10px;font-weight:bold;">إجمالي المجموع بالسوداني</div>
+            <div style="font-size:13px;font-weight:900;font-family:monospace;margin-top:2px;">${fmtNum(metrics.combinedTotalSSP)} SSP</div>
+            <div style="font-size:9px;margin-top:2px;">الصافي: ${metrics.combinedNetSSP >= 0 ? "+" : ""}${fmtNum(metrics.combinedNetSSP)} SSP</div>
+          </div>
+          <div style="border:1px solid #000000;border-radius:4px;padding:6px;background:#f5f5f5;">
+            <div style="font-size:10px;font-weight:bold;">إجمالي المجموع بالدولار</div>
+            <div style="font-size:13px;font-weight:900;font-family:monospace;margin-top:2px;">$${fmtNum(metrics.combinedTotalUSD)}</div>
+            <div style="font-size:9px;margin-top:2px;">الصافي: ${metrics.netBaseUSD >= 0 ? "+" : ""}$${fmtNum(metrics.netBaseUSD)}</div>
+          </div>
+          <div style="border:1px solid #000000;border-radius:4px;padding:6px;background:#f5f5f5;">
+            <div style="font-size:10px;font-weight:bold;">المعامل</div>
+            <div style="font-size:14px;font-weight:900;font-family:monospace;margin-top:4px;">${fmtNum(metrics.sspRate)} SSP</div>
+            <div style="font-size:9px;margin-top:2px;">لكل 1 دولار أمريكي</div>
+          </div>
+        </div>
+      </div>
+    `;
+
     printProfessionalReport({
       title: "سجل السندات المالية الموحد (سندات القبض والصرف)",
-      subtitle: `تاريخ التقرير: ${new Date().toLocaleString("ar-EG")} | إجمالي السندات: ${filteredVouchers.length}`,
+      subtitle: `الفترة: ${periodText} | تاريخ التقرير: ${new Date().toLocaleString("ar-EG")} | إجمالي السندات: ${filteredVouchers.length}`,
+      topSummaryHtml,
+      landscape: true,
       summaryCards: [
         { label: "إجمالي السندات النشطة", value: `${metrics.totalCount} سند` },
         {
           label: "إجمالي المقبوضات (مقوم بـ USD)",
-          value: `$${metrics.totalBaseReceiptsUSD.toLocaleString(undefined, { maximumFractionDigits: 2 })}`,
+          value: `$${fmtNum(metrics.totalBaseReceiptsUSD)}`,
         },
         {
           label: "إجمالي المدفوعات (مقوم بـ USD)",
-          value: `$${metrics.totalBasePaymentsUSD.toLocaleString(undefined, { maximumFractionDigits: 2 })}`,
+          value: `$${fmtNum(metrics.totalBasePaymentsUSD)}`,
         },
         {
           label: "صافي التدفق (مقوم بـ USD)",
-          value: `$${metrics.netBaseUSD.toLocaleString(undefined, { maximumFractionDigits: 2 })}`,
+          value: `$${fmtNum(metrics.netBaseUSD)}`,
         },
       ],
       columns: [
@@ -1857,6 +2036,7 @@ export function VouchersLedgerSection({
         "النوع",
         "الجهة / القسم",
         "البند / المورد / العميل",
+        "البيان",
         "الخزينة",
         "الحساب المحاسبي",
         "المدفوع",
@@ -1865,6 +2045,7 @@ export function VouchersLedgerSection({
         "رقم القيد",
         "الحالة",
       ],
+      noTranslateColumns: ["col_5"],
       rows: filteredVouchers.map((v) => {
         const dept = getVoucherDepartmentPreset(v);
         const party = v.supplier_name || v.customer_name || v.beneficiary;
@@ -1874,6 +2055,7 @@ export function VouchersLedgerSection({
           v.type === "receipt" ? "سند قبض" : "سند صرف",
           dept.entityTitle,
           party ? `${v.category} (${party})` : v.category,
+          v.description || "—",
           getTreasuryName(v.treasury_id),
           getAccountName(v.account_code),
           Number(v.amount).toLocaleString(),
@@ -1934,6 +2116,79 @@ export function VouchersLedgerSection({
     <div className="space-y-4" dir="rtl">
       {mode === "operations" ? null : (
         <>
+          {/* Selected Period Totals & Exchange Rate Summary Banner at Very Top */}
+          <div className="bg-card rounded-2xl border border-indigo-200 dark:border-indigo-800/60 p-4 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
+              <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-foreground">
+                <Clock className="w-4 h-4 text-indigo-600" />
+                <span>ملخص الفترة المحددة لتقارير السندات:</span>
+                <span className="px-2.5 py-0.5 rounded-lg bg-muted text-foreground font-mono text-xs">
+                  {dateFrom || dateTo
+                    ? `من ${dateFrom || "البداية"} إلى ${dateTo || "الآن"}`
+                    : "كامل الفترة"}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-xs font-black text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 px-3 py-1 rounded-lg">
+                <span>المعامل:</span>
+                <span className="font-mono">
+                  1 USD = {metrics.sspRate.toLocaleString("en-US", { maximumFractionDigits: 2 })} SSP
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
+              <div className="rounded-xl border border-border bg-muted/30 p-3">
+                <div className="text-[11px] font-bold text-muted-foreground">إجمالي المبالغ بالسوداني</div>
+                <div className="text-base font-black font-mono text-foreground mt-0.5">
+                  {metrics.sspGrossTotal.toLocaleString("en-US", { maximumFractionDigits: 2 })} SSP
+                </div>
+                <div className="text-[10px] text-muted-foreground mt-0.5 font-mono">
+                  قبض: {metrics.sspReceipts.toLocaleString("en-US", { maximumFractionDigits: 2 })} | صرف: {metrics.sspPayments.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-border bg-muted/30 p-3">
+                <div className="text-[11px] font-bold text-muted-foreground">إجمالي المبالغ بالدولار</div>
+                <div className="text-base font-black font-mono text-foreground mt-0.5">
+                  ${metrics.usdGrossTotal.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                </div>
+                <div className="text-[10px] text-muted-foreground mt-0.5 font-mono">
+                  قبض: ${metrics.usdReceipts.toLocaleString("en-US", { maximumFractionDigits: 2 })} | صرف: ${metrics.usdPayments.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/50 bg-emerald-500/5 p-3">
+                <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">إجمالي المجموع بالسوداني</div>
+                <div className="text-base font-black font-mono text-foreground mt-0.5">
+                  {metrics.combinedTotalSSP.toLocaleString("en-US", { maximumFractionDigits: 2 })} SSP
+                </div>
+                <div className="text-[10px] text-muted-foreground mt-0.5 font-mono">
+                  الصافي: {metrics.combinedNetSSP >= 0 ? "+" : ""}{metrics.combinedNetSSP.toLocaleString("en-US", { maximumFractionDigits: 2 })} SSP
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-indigo-200 dark:border-indigo-800/50 bg-indigo-500/5 p-3">
+                <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-400">إجمالي المجموع بالدولار</div>
+                <div className="text-base font-black font-mono text-foreground mt-0.5">
+                  ${metrics.combinedTotalUSD.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                </div>
+                <div className="text-[10px] text-muted-foreground mt-0.5 font-mono">
+                  الصافي: {metrics.netBaseUSD >= 0 ? "+" : ""}${metrics.netBaseUSD.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800/50 bg-amber-500/5 p-3">
+                <div className="text-[11px] font-bold text-amber-700 dark:text-amber-400">المعامل</div>
+                <div className="text-base font-black font-mono text-foreground mt-0.5">
+                  {metrics.sspRate.toLocaleString("en-US", { maximumFractionDigits: 2 })} SSP
+                </div>
+                <div className="text-[10px] text-muted-foreground mt-0.5">
+                  لكل 1 دولار أمريكي
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* REPORTS / FULL MODE: Vouchers Inspection & Register Header */}
           <div className="bg-card rounded-2xl border border-border p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -2256,7 +2511,9 @@ export function VouchersLedgerSection({
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-slate-600 mt-1 line-clamp-2">{v.description}</p>
+                      <p className="text-xs text-slate-600 mt-1 whitespace-pre-wrap break-words no-translate" dir="auto">
+                        {v.description || "—"}
+                      </p>
                     </div>
 
                     {(v.supplier_name || v.customer_name) && (
@@ -2499,7 +2756,7 @@ export function VouchersLedgerSection({
                           </div>
                         </td>
 
-                        <td className="py-3.5 px-4 max-w-xs">
+                        <td className="py-3.5 px-4 min-w-[240px] max-w-md">
                           <div className="font-black text-slate-900 flex items-center gap-1.5 flex-wrap">
                             <span>{v.category}</span>
                             {hasPurchaseItems && (
@@ -2508,8 +2765,8 @@ export function VouchersLedgerSection({
                               </span>
                             )}
                           </div>
-                          <div className="text-xs text-slate-600 mt-0.5 line-clamp-2">
-                            {v.description}
+                          <div className="text-xs text-slate-600 mt-0.5 whitespace-pre-wrap break-words no-translate" dir="auto">
+                            {v.description || "—"}
                           </div>
                           {v.supplier_name ? (
                             <button
@@ -3417,6 +3674,97 @@ export function VouchersLedgerSection({
                               صرف عهدة موظف
                             </span>
                           </div>
+                        </label>
+                      </div>
+                    )}
+
+                    {/* Salary & Advance Disbursement Checkboxes (فقط إذا كانت هذه الصرفية صرفية مرتب أو سلفة لتسجيلها في قسم المرتبات والسلف للموارد البشرية) */}
+                    {formType === "payment" && (
+                      <div className="sm:col-span-12 grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        {/* Salary Checkbox */}
+                        <label
+                          className={`h-10 px-3.5 rounded-xl border-2 flex items-center justify-between gap-2 select-none transition cursor-pointer ${
+                            isSalaryDisbursement
+                              ? "border-emerald-600 bg-emerald-500/15 text-emerald-900 dark:text-emerald-200"
+                              : "border-emerald-500/50 bg-emerald-500/[0.06] hover:border-emerald-600 text-foreground"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(isSalaryDisbursement)}
+                              onChange={(e) => {
+                                const next = e.target.checked;
+                                setIsSalaryDisbursement(next);
+                                if (next) {
+                                  setIsCustodyDisbursement(false);
+                                  setIsLoanDisbursement(false);
+                                  setSelectedSupplierId("");
+                                  setSelectedCustomerId("");
+                                  if (!selectedEmployeeId && employees.length > 0) {
+                                    const firstEmp = employees[0];
+                                    setSelectedEmployeeId(firstEmp.id);
+                                    setFormBeneficiary(firstEmp.name);
+                                    setFormBeneficiaryPhone(
+                                      firstEmp.phone && firstEmp.phone !== "—" ? firstEmp.phone : "",
+                                    );
+                                  }
+                                  setFormCategory("رواتب وأجور الموظفين");
+                                  setFormAccountCode("31010110");
+                                }
+                              }}
+                              className="h-4 w-4 rounded accent-emerald-600 cursor-pointer shrink-0"
+                            />
+                            <span className="text-xs font-black truncate">
+                              صرف مرتب (تسجيل تلقائي في قسم المرتبات للموارد البشرية)
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-mono font-black text-emerald-700 dark:text-emerald-300">
+                            #31010110
+                          </span>
+                        </label>
+
+                        {/* Advance / Loan Checkbox */}
+                        <label
+                          className={`h-10 px-3.5 rounded-xl border-2 flex items-center justify-between gap-2 select-none transition cursor-pointer ${
+                            isLoanDisbursement
+                              ? "border-blue-600 bg-blue-500/15 text-blue-900 dark:text-blue-200"
+                              : "border-blue-500/50 bg-blue-500/[0.06] hover:border-blue-600 text-foreground"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(isLoanDisbursement)}
+                              onChange={(e) => {
+                                const next = e.target.checked;
+                                setIsLoanDisbursement(next);
+                                if (next) {
+                                  setIsCustodyDisbursement(false);
+                                  setIsSalaryDisbursement(false);
+                                  setSelectedSupplierId("");
+                                  setSelectedCustomerId("");
+                                  if (!selectedEmployeeId && employees.length > 0) {
+                                    const firstEmp = employees[0];
+                                    setSelectedEmployeeId(firstEmp.id);
+                                    setFormBeneficiary(firstEmp.name);
+                                    setFormBeneficiaryPhone(
+                                      firstEmp.phone && firstEmp.phone !== "—" ? firstEmp.phone : "",
+                                    );
+                                  }
+                                  setFormCategory("سلف وقروض الموظفين");
+                                  setFormAccountCode("15010240");
+                                }
+                              }}
+                              className="h-4 w-4 rounded accent-blue-600 cursor-pointer shrink-0"
+                            />
+                            <span className="text-xs font-black truncate">
+                              صرف سلفة (تسجيل تلقائي في قسم السلف للموارد البشرية)
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-mono font-black text-blue-700 dark:text-blue-300">
+                            #15010240
+                          </span>
                         </label>
                       </div>
                     )}

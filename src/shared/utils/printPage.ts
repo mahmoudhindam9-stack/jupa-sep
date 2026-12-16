@@ -33,7 +33,6 @@ export function printCurrentPage(customTitle?: string) {
 
   const rawTitle = customTitle || document.title || (isEn ? "System Document Print" : "طباعة مستند النظام");
   const docTitle = isEn ? translator.t(rawTitle, "en") : rawTitle;
-  const nowStr = new Date().toLocaleString(isEn ? "en-US" : "ar-EG");
 
   const htmlContent = `<!DOCTYPE html>
 <html dir="${dir}" lang="${isEn ? "en" : "ar"}">
@@ -44,45 +43,23 @@ export function printCurrentPage(customTitle?: string) {
   <style>
     @page { size: A4; margin: 10mm; }
     html, body {
-      background: #ffffff;
-      color: #0f172a !important;
+      background: #ffffff !important;
+      color: #000000 !important;
       font-family: ${isEn ? "'Inter', 'Segoe UI', Arial, sans-serif" : "'Cairo', 'Tajawal', 'Segoe UI', Tahoma, sans-serif"} !important;
       direction: ${dir};
       margin: 0;
       padding: 0;
       height: auto !important;
       overflow: visible !important;
-    }
-    .erp-auto-print-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      border-bottom: 2px solid #0f172a;
-      padding-bottom: 8px;
-      margin-bottom: 12px;
-    }
-    .erp-auto-print-header h1 {
-      margin: 0;
-      font-size: 17px;
-      font-weight: 800;
-      color: #0f172a;
+      filter: grayscale(100%) contrast(1.06);
     }
     .no-print, .print\\:hidden { display: none !important; }
     .erp-printed-body table { width: 100% !important; border-collapse: collapse !important; }
-    .erp-printed-body th, .erp-printed-body td { border: 1px solid #cbd5e1 !important; padding: 6px 8px !important; color: #0f172a !important; }
-    .erp-printed-body th { background: #f1f5f9 !important; font-weight: 800 !important; }
+    .erp-printed-body th, .erp-printed-body td { border: 1px solid #000000 !important; padding: 6px 8px !important; color: #000000 !important; }
+    .erp-printed-body th { background: #eeeeee !important; font-weight: 800 !important; }
   </style>
 </head>
 <body>
-  <div class="erp-auto-print-header">
-    <div>
-      <h1>${docTitle}</h1>
-      <div style="font-size:11px;color:#475569;">${isEn ? "Integrated Financial & Operational ERP System — Restocash ERP" : "نظام الإدارة المالية والتشغيلية الشامل — Restocash ERP"}</div>
-    </div>
-    <div style="font-size:11px;color:#475569;text-align:${isEn ? "right" : "left"};">
-      <div>${isEn ? "Print Date:" : "تاريخ الطباعة:"} ${nowStr}</div>
-    </div>
-  </div>
   <div class="erp-printed-body">${clone.innerHTML}</div>
 </body>
 </html>`;

@@ -1516,7 +1516,8 @@ function InventoryPage() {
       {/* Role and permission warning */}
       {userProfileQuery.data &&
         (!userProfileQuery.data.profile ||
-          !["admin", "manager"].includes(userProfileQuery.data.profile.role)) && (
+          !["super_admin", "admin", "manager", "owner"].includes(userProfileQuery.data.profile.role)) &&
+        !userProfileQuery.data.isSuper && (
           <div className="bg-amber-500/10 border border-amber-500/20 rounded-2xl p-4 flex gap-3 items-start">
             <div className="p-2 bg-amber-500/10 text-amber-600 rounded-xl shrink-0">
               <AlertTriangle size={20} />

@@ -18,6 +18,7 @@ import {
   REAL_STOCKTAKE_CATALOG,
   REAL_STOCKTAKE_CLOUD_MARKER_ID,
   REAL_STOCKTAKE_ID_SET,
+  REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID,
 } from "../data/realStocktakeInventory";
 
 let cloudStocktakeSyncChecked = false;
@@ -91,13 +92,13 @@ export async function ensureRealStocktakeSyncedToSupabase(options?: {
       }
 
       if (!options?.force) {
-        const { data: markerRow, error: markerErr } = await (supabase as any)
+        const { data: qtyMarkerRow, error: qtyMarkerErr } = await (supabase as any)
           .from("erp_store_state")
           .select("id")
-          .eq("id", REAL_STOCKTAKE_CLOUD_MARKER_ID)
+          .eq("id", REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID)
           .maybeSingle();
 
-        if (!markerErr && markerRow?.id === REAL_STOCKTAKE_CLOUD_MARKER_ID) {
+        if (!qtyMarkerErr && qtyMarkerRow?.id === REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID) {
           cloudStocktakeSyncChecked = true;
           return false;
         }
@@ -139,7 +140,7 @@ export async function ensureRealStocktakeSyncedToSupabase(options?: {
         id: item.id,
         name_ar: item.name_ar,
         unit: item.unit,
-        quantity: 0,
+        quantity: item.quantity,
         min_level: 0,
         cost: 0,
         created_at: nowIso,
@@ -148,48 +149,80 @@ export async function ensureRealStocktakeSyncedToSupabase(options?: {
 
       const { error: upsertInvErr } = await supabase
         .from("inventory")
-        .upsert(stocktakePayload as any, { onConflict: "id", ignoreDuplicates: true });
+        .upsert(stocktakePayload as any, { onConflict: "id" });
 
       if (upsertInvErr) {
         return false;
       }
 
-      const { data: dbWarehouses } = await (supabase as any).from("warehouses").select("id");
+      const { data: dbWarehouses } = await (supabase as any)
+        .from("warehouses")
+        .select("id, is_default");
       if (Array.isArray(dbWarehouses) && dbWarehouses.length > 0) {
-        const whRows: any[] = [];
+        const defaultWh =
+          dbWarehouses.find((w: any) => Boolean(w?.is_default)) || dbWarehouses[0];
+        const defaultWhId = defaultWh?.id;
+        const defaultRows: any[] = [];
+        const secondaryRows: any[] = [];
+
         for (const wh of dbWarehouses) {
           if (!wh?.id) continue;
           for (const item of stocktakePayload) {
-            whRows.push({
+            const row = {
               warehouse_id: wh.id,
               inventory_id: item.id,
-              quantity: 0,
+              quantity: wh.id === defaultWhId ? item.quantity : 0,
               min_level: 0,
               created_at: nowIso,
               updated_at: nowIso,
-            });
+            };
+            if (wh.id === defaultWhId) {
+              defaultRows.push(row);
+            } else {
+              secondaryRows.push(row);
+            }
           }
         }
-        if (whRows.length > 0) {
+        if (defaultRows.length > 0) {
           await (supabase as any)
             .from("warehouse_inventory")
-            .upsert(whRows, { onConflict: "warehouse_id,inventory_id", ignoreDuplicates: true });
+            .upsert(defaultRows, { onConflict: "warehouse_id,inventory_id" });
+        }
+        if (secondaryRows.length > 0) {
+          await (supabase as any)
+            .from("warehouse_inventory")
+            .upsert(secondaryRows, { onConflict: "warehouse_id,inventory_id", ignoreDuplicates: true });
         }
       }
 
       await (supabase as any).from("erp_store_state").upsert(
-        {
-          id: REAL_STOCKTAKE_CLOUD_MARKER_ID,
-          state: {
-            executed: true,
-            itemsCount: stocktakePayload.length,
-            stocktakeDate: "2026-08-24",
-            executed_at: nowIso,
-            executed_by: session.user.id,
+        [
+          {
+            id: REAL_STOCKTAKE_CLOUD_MARKER_ID,
+            state: {
+              executed: true,
+              itemsCount: stocktakePayload.length,
+              stocktakeDate: "2026-08-24",
+              executed_at: nowIso,
+              executed_by: session.user.id,
+            },
+            updated_at: nowIso,
+            updated_by: session.user.id,
           },
-          updated_at: nowIso,
-          updated_by: session.user.id,
-        },
+          {
+            id: REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID,
+            state: {
+              executed: true,
+              itemsCount: stocktakePayload.length,
+              stocktakeDate: "2026-12-16",
+              countedItems: 71,
+              executed_at: nowIso,
+              executed_by: session.user.id,
+            },
+            updated_at: nowIso,
+            updated_by: session.user.id,
+          },
+        ],
         { onConflict: "id" },
       );
 

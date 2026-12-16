@@ -18,7 +18,10 @@ import { notifyPermissionsUpdated } from "./userAuthorization";
 import { mergePermissionTiers } from "./permissionTiers";
 import { tableOrdersStore } from "./tableOrdersStore";
 import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
-import { REAL_STOCKTAKE_CLOUD_MARKER_ID } from "@/features/inventory/data/realStocktakeInventory";
+import {
+  REAL_STOCKTAKE_CLOUD_MARKER_ID,
+  REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID,
+} from "@/features/inventory/data/realStocktakeInventory";
 import { ensureRealStocktakeSyncedToSupabase } from "@/features/inventory/services/inventoryService";
 import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCatalog";
 
@@ -2130,6 +2133,7 @@ export function createAppSync(queryClient: QueryClient) {
         nextRow.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
         nextRow.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID ||
         nextRow.id === REAL_STOCKTAKE_CLOUD_MARKER_ID ||
+        nextRow.id === REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID ||
         nextRow.id === "default"
       ) {
         return;

@@ -77,10 +77,10 @@ if (sourceDir) {
 </html>`;
 }
 
-// 4. Clean stale top-level dist files (except client/) before flattening dist/client into dist/
+// 4. Clean stale top-level dist files (except client/ and server/) before flattening dist/client into dist/
 if (fs.existsSync(distDir)) {
   for (const entry of fs.readdirSync(distDir)) {
-    if (entry === "client") continue;
+    if (entry === "client" || entry === "server") continue;
     fs.rmSync(path.join(distDir, entry), { recursive: true, force: true });
   }
 } else {
@@ -127,8 +127,8 @@ const buildMeta = {
 };
 fs.writeFileSync(path.join(distDir, "build-meta.json"), JSON.stringify(buildMeta, null, 2), "utf8");
 
-// 7. Remove dist/client, dist/server, dist/prerendered, build/, and .output/ so Vercel serves dist/ as a pure static SPA
-for (const dirToClean of [distClientDir, distServerDir, distPrerenderDir, outputDir, buildDir]) {
+// 7. Remove redundant dist/client, dist/prerendered, build/, and .output/ while preserving dist/server/ for API routes & Node runtime
+for (const dirToClean of [distClientDir, distPrerenderDir, outputDir, buildDir]) {
   if (fs.existsSync(dirToClean)) {
     fs.rmSync(dirToClean, { recursive: true, force: true });
   }

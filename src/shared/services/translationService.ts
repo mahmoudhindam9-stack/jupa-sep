@@ -3523,11 +3523,58 @@ export class TranslationService {
       }
     }
 
-    // Safe non-DOM fallback (e.g. Node/Vitest without DOMParser): translate text outside <style>/<script> tags
+    // Safe non-DOM fallback (e.g. Node/Vitest without DOMParser): translate text outside <style>/<script> and .no-translate tags
     const parts = result.split(/(<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>|<[^>]+>)/gi);
+    const VOID_TAGS = new Set([
+      "area",
+      "base",
+      "br",
+      "col",
+      "embed",
+      "hr",
+      "img",
+      "input",
+      "link",
+      "meta",
+      "param",
+      "source",
+      "track",
+      "wbr",
+    ]);
+    const tagStack: Array<{ tag: string; noTranslate: boolean }> = [];
     return parts
       .map((part) => {
-        if (!part || part.startsWith("<")) return part;
+        if (!part) return part;
+        if (part.startsWith("<")) {
+          if (/^<(?:style|script|!|\?)/i.test(part)) {
+            return part;
+          }
+          const closeMatch = part.match(/^<\/\s*([a-zA-Z0-9:-]+)/);
+          if (closeMatch) {
+            const closeTag = closeMatch[1].toLowerCase();
+            for (let i = tagStack.length - 1; i >= 0; i--) {
+              if (tagStack[i].tag === closeTag) {
+                tagStack.splice(i);
+                break;
+              }
+            }
+            return part;
+          }
+          const openMatch = part.match(/^<\s*([a-zA-Z0-9:-]+)/);
+          if (openMatch && !/\/>\s*$/.test(part)) {
+            const openTag = openMatch[1].toLowerCase();
+            if (!VOID_TAGS.has(openTag)) {
+              const hasNoTranslate =
+                /\bclass\s*=\s*["'][^"']*\bno-translate\b[^"']*["']/i.test(part) ||
+                /\bdata-no-translate\b/i.test(part);
+              tagStack.push({ tag: openTag, noTranslate: hasNoTranslate });
+            }
+          }
+          return part;
+        }
+        if (tagStack.some((entry) => entry.noTranslate)) {
+          return part;
+        }
         return ARABIC_CHAR_REGEX.test(part) ? this.translateTextString(part) : part;
       })
       .join("");
