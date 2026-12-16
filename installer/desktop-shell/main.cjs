@@ -80,6 +80,8 @@ function spawnLocalServerProcess() {
     RESTOCASH_RESOURCES_DIR: RESOURCES_DIR,
     RESTOCASH_APP_ROOT: ROOT_DIR,
     RESTOCASH_PORT: String(PORT),
+    RESTOCASH_PARENT_PID: String(process.pid),
+    RESTOCASH_EXECUTABLE_PATH: process.execPath,
   };
 
   const child = spawn(process.execPath, [SERVER_SCRIPT], {

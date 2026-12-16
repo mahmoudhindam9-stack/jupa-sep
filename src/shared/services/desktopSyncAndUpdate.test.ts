@@ -132,4 +132,53 @@ describe("Standalone Desktop Auto-Update & Zero-Data-Loss Vault", () => {
     expect(localStorage.getItem("pos_local_orders")).toContain("ORD-KEEP-1");
     expect(localStorage.getItem("erp_store_state")).toBeTruthy();
   });
+
+  it("hands off a packaged Windows update to the installer instead of reloading the old EXE", async () => {
+    const requestedUrls: string[] = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      requestedUrls.push(String(init?.method || "GET") + " " + url);
+
+      if (url.includes("/api/local-vault") && init?.method === "POST") {
+        return new Response(JSON.stringify({ ok: true, savedAt: new Date().toISOString() }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/health")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            mode: "windows-exe",
+            version: "1.3.4",
+            buildId: "1.3.4-1000",
+            isUpdating: false,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/check-update")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            installerStarted: true,
+            remoteVersion: "1.3.5",
+            message: "سيغلق البرنامج ويثبت التحديث ثم يعيد التشغيل.",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as any;
+
+    const result = await githubUpdateService.performUpdate();
+
+    expect(result.success).toBe(true);
+    expect(result.message).toContain("يعيد التشغيل");
+    expect(requestedUrls.some((url) => url.includes("/api/check-update?force=1"))).toBe(true);
+  });
 });

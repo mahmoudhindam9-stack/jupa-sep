@@ -428,14 +428,33 @@ class GitHubUpdateService {
             const rebuildRes = await fetch(`/api/check-update?force=1&_t=${Date.now()}`, {
               cache: "no-store",
             });
-            if (rebuildRes.ok) {
-              const rebuildData = await rebuildRes.json();
-              if (rebuildData?.error && !rebuildData?.updated) {
-                return {
-                  success: false,
-                  message: `تعذر سحب التحديث للنسخة المكتبية (${rebuildData.error}). تم حفظ جميع بياناتك بأمان.`,
-                };
-              }
+            const rebuildData = await rebuildRes.json().catch(() => ({}));
+            if (!rebuildRes.ok || rebuildData?.error) {
+              const detail = rebuildData?.error || rebuildData?.message || "HTTP " + rebuildRes.status;
+              return {
+                success: false,
+                message: "تعذر تنزيل أو تثبيت تحديث النسخة المكتبية (" + detail + "). تم حفظ جميع بياناتك بأمان.",
+              };
+            }
+
+            // A packaged Windows build installs through its verified NSIS setup file.
+            // The server closes Electron after replying, then the detached installer
+            // upgrades the app and starts it again. Do not reload the old app bundle.
+            if (rebuildData?.installerStarted) {
+              return {
+                success: true,
+                message:
+                  rebuildData.message ||
+                  "تم تجهيز المثبت والتحقق من ملف التحديث. سيعاد تشغيل البرنامج بعد التثبيت.",
+              };
+            }
+
+            if (rebuildData?.updated !== true) {
+              const detail = rebuildData?.message || rebuildData?.reason || "لم يؤكد الخادم المحلي اكتمال التحديث.";
+              return {
+                success: false,
+                message: "لم يتم تطبيق التحديث (" + detail + "). بياناتك محفوظة كما هي.",
+              };
             }
           } catch (desktopErr: any) {
             return {

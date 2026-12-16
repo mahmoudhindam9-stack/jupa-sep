@@ -4,7 +4,8 @@ import https from "node:https";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { exec, execFile } from "node:child_process";
+import { exec, execFile, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -384,7 +385,7 @@ function downloadFile(url, destPath) {
       url,
       {
         headers: { "User-Agent": "Restocash-ERP-Desktop-Updater" },
-        timeout: 60000,
+        timeout: 10 * 60 * 1000,
       },
       (res) => {
         if (
@@ -515,6 +516,139 @@ async function extractGitHubArchiveSafely() {
   }
 }
 
+function quotePowerShell(value) {
+  return "'" + String(value).replace(/'/g, "''") + "'";
+}
+
+function hashFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const stream = fs.createReadStream(filePath);
+    stream.on("data", (chunk) => hash.update(chunk));
+    stream.on("error", reject);
+    stream.on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+/**
+ * Download the GitHub Windows setup asset, validate it, and hand installation
+ * to a detached PowerShell process that waits for Electron to exit.
+ */
+async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
+  if (process.platform !== "win32") {
+    throw new Error("التحديث التلقائي لمثبت EXE متاح على Windows فقط.");
+  }
+
+  const releaseTag = String(latestRelease?.tag_name || "").replace(/^[vV]/, "").split("-")[0];
+  if (!releaseTag || releaseTag !== targetVersion) {
+    throw new Error("الإصدار v" + targetVersion + " لم يُنشر كمرفق Release مكتمل بعد. أعد المحاولة بعد اكتمال بناء Windows.");
+  }
+
+  const expectedAssetName = "Restocash-ERP-Setup-" + targetVersion + ".exe";
+  const asset = Array.isArray(latestRelease?.assets)
+    ? latestRelease.assets.find((item) => item?.name === expectedAssetName && typeof item?.browser_download_url === "string")
+    : null;
+  if (!asset) {
+    throw new Error("ملف التثبيت " + expectedAssetName + " غير مرفق بإصدار GitHub حتى الآن. لم يتم إجراء أي تغيير على البرنامج.");
+  }
+
+  const parentPid = Number(process.env.RESTOCASH_PARENT_PID || 0);
+  const appExecutable = String(process.env.RESTOCASH_EXECUTABLE_PATH || "").trim();
+  if (!Number.isInteger(parentPid) || parentPid <= 0 || !appExecutable || !path.isAbsolute(appExecutable)) {
+    throw new Error("تعذر تحديد مسار البرنامج المثبت لإعادة تشغيله بعد التحديث.");
+  }
+
+  const updateDir = path.join(VAULT_DIR, "updates");
+  fs.mkdirSync(updateDir, { recursive: true });
+  const safeVersion = targetVersion.replace(/[^0-9A-Za-z.-]/g, "_");
+  const installerPath = path.join(updateDir, "Restocash-ERP-Setup-" + safeVersion + ".exe");
+  const partialPath = installerPath + ".download";
+  const scriptPath = path.join(updateDir, "install-" + safeVersion + ".ps1");
+  const logPath = path.join(VAULT_DIR, "updater-install.log");
+
+  try {
+    lastUpdateStatus = "downloading_installer";
+    appendUpdaterLog("Downloading " + expectedAssetName + " from the latest GitHub release...");
+    await downloadFile(asset.browser_download_url, partialPath);
+
+    const stats = fs.statSync(partialPath);
+    if (stats.size < 1024 * 1024) {
+      throw new Error("ملف التثبيت الذي تم تنزيله أصغر من الحجم المتوقع؛ تم رفضه.");
+    }
+    if (Number(asset.size) > 0 && stats.size !== Number(asset.size)) {
+      throw new Error("حجم ملف التثبيت غير مطابق لـ GitHub (" + stats.size + "/" + asset.size + " bytes).");
+    }
+
+    const fd = fs.openSync(partialPath, "r");
+    const signature = Buffer.alloc(2);
+    fs.readSync(fd, signature, 0, 2, 0);
+    fs.closeSync(fd);
+    if (signature.toString("ascii") !== "MZ") {
+      throw new Error("الملف الذي تم تنزيله ليس ملف Windows EXE صالحًا.");
+    }
+
+    if (typeof asset.digest === "string" && asset.digest.startsWith("sha256:")) {
+      const actualDigest = await hashFileSha256(partialPath);
+      const expectedDigest = asset.digest.slice("sha256:".length).toLowerCase();
+      if (actualDigest.toLowerCase() !== expectedDigest) {
+        throw new Error("فشل التحقق من SHA-256 لملف التحديث؛ لم يتم تشغيل المثبت.");
+      }
+    }
+
+    try { fs.rmSync(installerPath, { force: true }); } catch { /* ignore stale file */ }
+    fs.renameSync(partialPath, installerPath);
+
+    const ps = [
+      "$ErrorActionPreference = 'Stop'",
+      "$InstallerPath = " + quotePowerShell(installerPath),
+      "$AppExePath = " + quotePowerShell(appExecutable),
+      "$UpdateLog = " + quotePowerShell(logPath),
+      "$ParentPid = " + parentPid,
+      "function Write-UpdateLog([string]$Message) { Add-Content -LiteralPath $UpdateLog -Value ((Get-Date -Format o) + ' ' + $Message) -Encoding UTF8 }",
+      "try {",
+      "  Write-UpdateLog 'Waiting for Restocash ERP to close before installing.'",
+      "  if (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {",
+      "    try { Wait-Process -Id $ParentPid -Timeout 120 -ErrorAction Stop } catch { Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }",
+      "  }",
+      "  Write-UpdateLog 'Starting the Windows installer silently.'",
+      "  $InstallProcess = Start-Process -FilePath $InstallerPath -ArgumentList '/S' -Wait -PassThru",
+      "  if ($InstallProcess.ExitCode -ne 0) { throw ('Installer exited with code ' + $InstallProcess.ExitCode) }",
+      "  Start-Sleep -Seconds 2",
+      "  if (Test-Path -LiteralPath $AppExePath) { Start-Process -FilePath $AppExePath }",
+      "  Write-UpdateLog 'Update installation completed and application restart requested.'",
+      "  Start-Sleep -Seconds 5",
+      "  Remove-Item -LiteralPath $InstallerPath -Force -ErrorAction SilentlyContinue",
+      "  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
+      "} catch { Write-UpdateLog ('UPDATE FAILED: ' + $_.Exception.Message); exit 1 }"
+    ].join("\r\n");
+    fs.writeFileSync(scriptPath, ps, "utf8");
+
+    const helper = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", scriptPath], {
+      detached: true, stdio: "ignore", windowsHide: true,
+    });
+    if (!helper.pid) throw new Error("تعذر تشغيل مساعد تثبيت تحديث Windows.");
+    helper.unref();
+
+    lastUpdateStatus = "installer_started";
+    appendUpdaterLog("Verified " + expectedAssetName + "; silent installer handoff started (pid " + helper.pid + ").");
+    setTimeout(() => {
+      try { process.kill(parentPid, "SIGTERM"); } catch { /* app already closed */ }
+    }, 1400).unref();
+
+    return {
+      installerStarted: true,
+      remoteVersion: targetVersion,
+      installerName: expectedAssetName,
+      message: "تم تنزيل الإصدار v" + targetVersion + " والتحقق من سلامة ملف التثبيت. سيغلق البرنامج مؤقتًا، ويثبت التحديث تلقائيًا، ثم يعيد التشغيل.",
+    };
+  } catch (error) {
+    for (const file of [partialPath, installerPath, scriptPath]) {
+      try { fs.rmSync(file, { force: true }); } catch { /* ignore cleanup errors */ }
+    }
+    throw error;
+  }
+}
+
 async function checkAndApplyGitHubUpdates(options = {}) {
   const force = Boolean(options.force);
   if (isUpdatingInBackground) {
@@ -524,6 +658,7 @@ async function checkAndApplyGitHubUpdates(options = {}) {
   lastAutoCheckAt = new Date().toISOString();
   lastUpdateError = null;
   lastUpdateStatus = "checking";
+  let latestReleaseData = null;
 
   try {
     const commitData = await fetchJson(
@@ -551,10 +686,10 @@ async function checkAndApplyGitHubUpdates(options = {}) {
     let remotePkgVersion = "";
     let remoteReleaseTag = "";
     try {
-      const latestRelease = await fetchJson(
+      latestReleaseData = await fetchJson(
         `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
       );
-      const rawTag = String(latestRelease?.tag_name || latestRelease?.name || "").trim();
+      const rawTag = String(latestReleaseData?.tag_name || latestReleaseData?.name || "").trim();
       if (rawTag) {
         remoteReleaseTag = rawTag.replace(/^[vV]/, "").split("-")[0];
       }
@@ -590,20 +725,49 @@ async function checkAndApplyGitHubUpdates(options = {}) {
     const versionMismatch =
       Boolean(effectiveRemoteVersion) &&
       Boolean(localVersion) &&
-      (isSemverNewer(effectiveRemoteVersion, localVersion) ||
-        effectiveRemoteVersion !== localVersion);
+      isSemverNewer(effectiveRemoteVersion, localVersion);
 
     if (IS_PACKAGED) {
       lastUpdateStatus = versionMismatch ? "update_available" : "up_to_date";
+      if (!versionMismatch) {
+        return {
+          updated: false,
+          packaged: true,
+          hasNewRelease: false,
+          reason: "up_to_date",
+          commitSha: remoteSha,
+          localVersion,
+          remoteVersion: effectiveRemoteVersion || localVersion,
+          releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases",
+        };
+      }
+
+      // Background checks only report availability. The installer is launched only
+      // after the user explicitly presses Update now (force=1).
+      if (!force) {
+        return {
+          updated: false,
+          packaged: true,
+          hasNewRelease: true,
+          reason: "packaged_exe_release_available",
+          commitSha: remoteSha,
+          localVersion,
+          remoteVersion: effectiveRemoteVersion,
+          releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases",
+        };
+      }
+
+      lastUpdateStatus = "downloading_installer";
+      const installation = await startPackagedWindowsInstaller(latestReleaseData, effectiveRemoteVersion);
       return {
         updated: false,
         packaged: true,
-        hasNewRelease: versionMismatch,
-        reason: versionMismatch ? "packaged_exe_release_available" : "up_to_date",
+        hasNewRelease: true,
+        ...installation,
         commitSha: remoteSha,
         localVersion,
-        remoteVersion: effectiveRemoteVersion || localVersion,
-        releaseUrl: `https://github.com/${GITHUB_REPO}/releases`,
+        remoteVersion: effectiveRemoteVersion,
+        releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases/latest",
       };
     }
 
