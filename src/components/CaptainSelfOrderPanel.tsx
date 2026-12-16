@@ -7,6 +7,7 @@ import { resolveOrderCurrencySnapshot, formatOrderAmount } from "@/shared/utils/
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
+import { playCaptainAlertSound } from "@/shared/utils/captainAlertSound";
 import {
   BellRing,
   CheckCircle2,
@@ -58,41 +59,7 @@ function saveAssistanceAlerts(alerts: TableAssistanceAlert[]) {
 }
 
 export function playCaptainNotificationSound(isUrgent = false) {
-  try {
-    if (typeof window === "undefined") return;
-    const p = window.location.pathname;
-    if (
-      !p.startsWith("/captain") &&
-      !p.startsWith("/admin/restaurant") &&
-      !p.startsWith("/pos") &&
-      !p.startsWith("/oven")
-    ) {
-      return;
-    }
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-
-    const frequencies = isUrgent ? [587.33, 880, 1174.66] : [523.25, 659.25, 783.99];
-    frequencies.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(freq, now + idx * 0.14);
-
-      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
-      gain.gain.exponentialRampToValueAtTime(0.22, now + idx * 0.14 + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.28);
-
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now + idx * 0.14);
-      osc.stop(now + idx * 0.14 + 0.3);
-    });
-  } catch {
-    // Browser autoplay policy may block until user interacts with page
-  }
+  playCaptainAlertSound(isUrgent ? "call_captain" : "new_order");
 }
 
 export function parseSelfOrderMetadata(order: any) {

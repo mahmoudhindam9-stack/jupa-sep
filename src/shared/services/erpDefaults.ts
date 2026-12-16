@@ -14,6 +14,7 @@ import type {
   ParkCustomer,
   ParkOperationalTreasury,
   ParkTicketItem,
+  RestaurantOperationalTreasury,
   Supplier,
   SystemUser,
   TreasuryAccount,
@@ -307,6 +308,25 @@ export const DEFAULT_PARK_OPERATIONAL_TREASURIES: ParkOperationalTreasury[] = [
     payment_method: "credit",
     currency: "SSP",
     linked_real_treasury_id: "tr-1",
+    balance: 0,
+  },
+];
+
+export const DEFAULT_RESTAURANT_OPERATIONAL_TREASURIES: RestaurantOperationalTreasury[] = [
+  {
+    id: "rest-opt-cash-usd",
+    name_ar: "محفظة كاشير المطعم — دولار (USD)",
+    payment_method: "cash",
+    currency: "USD",
+    linked_real_treasury_id: "",
+    balance: 0,
+  },
+  {
+    id: "rest-opt-cash-ssp",
+    name_ar: "محفظة كاشير المطعم — جنيه سوداني (SSP)",
+    payment_method: "cash",
+    currency: "SSP",
+    linked_real_treasury_id: "",
     balance: 0,
   },
 ];

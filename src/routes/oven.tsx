@@ -11,7 +11,20 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { format } from "date-fns";
-import { CheckCircle2, UtensilsCrossed, Trash2, Flame, Pencil, ChefHat, AlertTriangle, BookOpen } from "lucide-react";
+import {
+  CheckCircle2,
+  UtensilsCrossed,
+  Trash2,
+  Flame,
+  Pencil,
+  ChefHat,
+  AlertTriangle,
+  BookOpen,
+  BellRing,
+  Volume2,
+  VolumeX,
+  Smartphone,
+} from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -32,7 +45,16 @@ import { inventoryService } from "@/features/inventory/services/inventoryService
 import { erpStore } from "@/shared/services/erpStore";
 import { getDefaultRecipeSpecByName, getRawMaterialSpec } from "@/shared/data/defaultRecipes";
 import { isNonKitchenNotificationOrder, sanitizeKitchenNotes } from "@/shared/utils/productOptions";
+import {
+  buildSilentKeepAliveWavDataUrl,
+  initGlobalAlertAudioUnlock,
+  playAlertSound,
+  showKitchenSystemNotification,
+} from "@/shared/services/alertSounds";
 import { MenuItem, InventoryItem } from "@/shared/types";
+
+const KITCHEN_SOUND_MUTED_KEY = "restocash_kitchen_sound_muted_v1";
+const KITCHEN_POCKET_PREF_KEY = "restocash_kitchen_pocket_mode_v1";
 
 export const Route = createFileRoute("/oven")({
   head: () => ({ meta: [{ title: "شاشة الفرن والمطبخ (KDS)" }] }),
@@ -75,9 +97,39 @@ function OvenPage() {
   } | null>(null);
   const { toast } = useToast();
 
+  const [isSoundMuted, setIsSoundMuted] = useState<boolean>(() => {
+    try {
+      return typeof localStorage !== "undefined" && localStorage.getItem(KITCHEN_SOUND_MUTED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [pocketModeWanted, setPocketModeWanted] = useState<boolean>(() => {
+    try {
+      if (typeof localStorage === "undefined") return true;
+      const stored = localStorage.getItem(KITCHEN_POCKET_PREF_KEY);
+      return stored === null ? true : stored === "1";
+    } catch {
+      return true;
+    }
+  });
+  const [isPocketAudioRunning, setIsPocketAudioRunning] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | "unsupported">(() => {
+    if (typeof window === "undefined" || !("Notification" in window)) return "unsupported";
+    return Notification.permission;
+  });
+  const [unackedOrderIds, setUnackedOrderIds] = useState<string[]>([]);
+
   const dbOrdersRef = useRef<Map<string, any>>(new Map());
   const broadcastOrdersRef = useRef<Map<string, any>>(new Map());
   const completedLocallyRef = useRef<Set<string>>(new Set());
+  const hasHydratedOrdersRef = useRef<boolean>(false);
+  const knownOrderIdsRef = useRef<Set<string>>(new Set());
+  const keepAliveAudioRef = useRef<HTMLAudioElement | null>(null);
+  const wakeLockRef = useRef<any>(null);
+  const ovenChannelRef = useRef<any>(null);
+  const isSoundMutedRef = useRef<boolean>(isSoundMuted);
+  isSoundMutedRef.current = isSoundMuted;
 
   useEffect(() => {
     const loadReferenceData = async () => {
@@ -226,13 +278,186 @@ function OvenPage() {
     const combined = Array.from(mergedMap.values()).sort(
       (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime(),
     );
+
+    if (hasHydratedOrdersRef.current) {
+      const newlyArrived = combined.filter(
+        (o) => o?.id && !knownOrderIdsRef.current.has(String(o.id)),
+      );
+      if (newlyArrived.length > 0) {
+        newlyArrived.forEach((o) => knownOrderIdsRef.current.add(String(o.id)));
+        const newIds = newlyArrived.map((o) => String(o.id));
+        setUnackedOrderIds((prev) => Array.from(new Set([...prev, ...newIds])));
+
+        if (!isSoundMutedRef.current) {
+          playAlertSound("kitchen_new_order", {
+            vibratePattern: [350, 120, 350, 120, 500],
+          });
+        }
+
+        const firstOrder = newlyArrived[0];
+        const tblLabel = firstOrder?.table_number
+          ? `طاولة #${firstOrder.table_number}`
+          : firstOrder?.order_type === "takeaway"
+            ? "تيك أواي"
+            : "صالة";
+        const itemsSummary = (Array.isArray(firstOrder?.items) ? firstOrder.items : [])
+          .slice(0, 3)
+          .map((it: any) => `${it?.name_ar || it?.name || "صنف"} ×${it?.quantity || 1}`)
+          .join("، ");
+        void showKitchenSystemNotification({
+          title:
+            newlyArrived.length > 1
+              ? `🔥 وصل ${newlyArrived.length} أوردرات جديدة للمطبخ!`
+              : `🔥 أوردر جديد للمطبخ (${tblLabel})`,
+          body: itemsSummary || "يرجى مراجعة شاشة المطبخ وتجهيز الطلب فوراً.",
+          tag: `kitchen-order-${firstOrder?.id || Date.now()}`,
+        });
+      }
+    } else {
+      combined.forEach((o) => {
+        if (o?.id) knownOrderIdsRef.current.add(String(o.id));
+      });
+    }
+
     setOrders(combined);
   }, []);
 
+  const acknowledgeNewOrderAlerts = useCallback((orderIdsToAck?: string[], broadcastToPeers = true) => {
+    setUnackedOrderIds((prev) => {
+      if (!orderIdsToAck || orderIdsToAck.length === 0) return [];
+      const removeSet = new Set(orderIdsToAck);
+      return prev.filter((id) => !removeSet.has(id));
+    });
+
+    if (!broadcastToPeers) return;
+
+    const payload = {
+      orderIds: orderIdsToAck && orderIdsToAck.length > 0 ? orderIdsToAck : "ALL",
+      ackedAt: Date.now(),
+    };
+
+    try {
+      if (ovenChannelRef.current) {
+        ovenChannelRef.current.send({
+          type: "broadcast",
+          event: "OVEN_ALERT_ACK",
+          payload,
+        });
+      }
+    } catch {
+      // ignore broadcast send errors
+    }
+
+    if (typeof window !== "undefined" && "BroadcastChannel" in window) {
+      try {
+        const bc = new BroadcastChannel("restocash_self_orders_bc");
+        bc.postMessage({ type: "OVEN_ALERT_ACK", payload });
+        bc.close();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const startPocketKeepAlive = useCallback(async (requestNotifPermission = false) => {
+    if (typeof window === "undefined") return;
+    initGlobalAlertAudioUnlock();
+
+    if (requestNotifPermission && "Notification" in window && Notification.permission === "default") {
+      try {
+        const perm = await Notification.requestPermission();
+        setNotifPermission(perm);
+      } catch {
+        // ignore permission prompt error
+      }
+    } else if ("Notification" in window) {
+      setNotifPermission(Notification.permission);
+    }
+
+    try {
+      if (!keepAliveAudioRef.current) {
+        const audio = new Audio(buildSilentKeepAliveWavDataUrl());
+        audio.loop = true;
+        audio.volume = 0.01;
+        keepAliveAudioRef.current = audio;
+      }
+      await keepAliveAudioRef.current.play();
+      setIsPocketAudioRunning(true);
+
+      if ("mediaSession" in navigator) {
+        try {
+          navigator.mediaSession.metadata = new MediaMetadata({
+            title: "شاشة المطبخ (KDS) — تنبيه متزامن",
+            artist: "Restocash — يعمل حتى مع قفل الشاشة في الجيب",
+          });
+          navigator.mediaSession.playbackState = "playing";
+        } catch {
+          // ignore mediaSession metadata error
+        }
+      }
+    } catch {
+      setIsPocketAudioRunning(false);
+    }
+
+    try {
+      const navAny = navigator as any;
+      if (navAny?.wakeLock?.request && document.visibilityState === "visible" && !wakeLockRef.current) {
+        wakeLockRef.current = await navAny.wakeLock.request("screen");
+        wakeLockRef.current.addEventListener?.("release", () => {
+          wakeLockRef.current = null;
+        });
+      }
+    } catch {
+      // ignore wake lock error on unsupported devices
+    }
+  }, []);
+
+  const stopPocketKeepAlive = useCallback(() => {
+    try {
+      if (keepAliveAudioRef.current) {
+        keepAliveAudioRef.current.pause();
+      }
+      setIsPocketAudioRunning(false);
+      if ("mediaSession" in navigator) {
+        try {
+          navigator.mediaSession.playbackState = "none";
+        } catch {
+          // ignore
+        }
+      }
+      if (wakeLockRef.current) {
+        wakeLockRef.current.release?.().catch?.(() => {});
+        wakeLockRef.current = null;
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
+    initGlobalAlertAudioUnlock();
     rebuildMergedOrders();
     void fetchPendingOrders();
-    const pollInterval = setInterval(() => void fetchPendingOrders(), 15_000);
+    const pollInterval = setInterval(() => void fetchPendingOrders(), 5_000);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        void fetchPendingOrders();
+        if (pocketModeWanted) {
+          void startPocketKeepAlive(false);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener("focus", handleVisibilityOrFocus);
+
+    const handleFirstInteractionForPocket = () => {
+      if (pocketModeWanted) {
+        void startPocketKeepAlive(false);
+      }
+    };
+    window.addEventListener("pointerdown", handleFirstInteractionForPocket, { passive: true });
+    window.addEventListener("touchstart", handleFirstInteractionForPocket, { passive: true });
 
     const unsubscribeStore = tableOrdersStore.subscribe(() => {
       rebuildMergedOrders();
@@ -259,6 +484,7 @@ function OvenPage() {
       dbOrdersRef.current.clear();
       broadcastOrdersRef.current.clear();
       completedLocallyRef.current.clear();
+      setUnackedOrderIds([]);
       rebuildMergedOrders();
     };
     window.addEventListener("storage", handleStorageEvent);
@@ -271,6 +497,7 @@ function OvenPage() {
         void fetchPendingOrders();
       })
       .on("broadcast", { event: "NEW_OVEN_ORDER" }, (msg: any) => {
+        hasHydratedOrdersRef.current = true;
         const norm = normalizeBroadcastOvenOrder(msg?.payload);
         if (norm?.id && !tableOrdersStore.shouldIgnoreRemoteOrder(norm.id, norm.created_at)) {
           completedLocallyRef.current.delete(norm.id);
@@ -278,6 +505,15 @@ function OvenPage() {
           rebuildMergedOrders();
         }
         void fetchPendingOrders();
+      })
+      .on("broadcast", { event: "OVEN_ALERT_ACK" }, (msg: any) => {
+        const ids = msg?.payload?.orderIds;
+        if (ids === "ALL") {
+          setUnackedOrderIds([]);
+        } else if (Array.isArray(ids)) {
+          const removeSet = new Set(ids.map(String));
+          setUnackedOrderIds((prev) => prev.filter((id) => !removeSet.has(id)));
+        }
       })
       .on("broadcast", { event: "PENDING_ORDERS_CLEARED" }, (msg: any) => {
         if (msg?.payload) {
@@ -289,9 +525,11 @@ function OvenPage() {
         dbOrdersRef.current.clear();
         broadcastOrdersRef.current.clear();
         completedLocallyRef.current.clear();
+        setUnackedOrderIds([]);
         rebuildMergedOrders();
       })
       .subscribe();
+    ovenChannelRef.current = channel;
 
     let bc: BroadcastChannel | null = null;
     if (typeof window !== "undefined" && "BroadcastChannel" in window) {
@@ -308,8 +546,18 @@ function OvenPage() {
             dbOrdersRef.current.clear();
             broadcastOrdersRef.current.clear();
             completedLocallyRef.current.clear();
+            setUnackedOrderIds([]);
             rebuildMergedOrders();
+          } else if (ev.data?.type === "OVEN_ALERT_ACK") {
+            const ids = ev.data?.payload?.orderIds;
+            if (ids === "ALL") {
+              setUnackedOrderIds([]);
+            } else if (Array.isArray(ids)) {
+              const removeSet = new Set(ids.map(String));
+              setUnackedOrderIds((prev) => prev.filter((id) => !removeSet.has(id)));
+            }
           } else if (ev.data?.type === "NEW_OVEN_ORDER") {
+            hasHydratedOrdersRef.current = true;
             const norm = normalizeBroadcastOvenOrder(ev.data?.payload);
             if (norm?.id && !tableOrdersStore.shouldIgnoreRemoteOrder(norm.id, norm.created_at)) {
               completedLocallyRef.current.delete(norm.id);
@@ -323,9 +571,11 @@ function OvenPage() {
               completedLocallyRef.current.add(oid);
               broadcastOrdersRef.current.delete(oid);
               dbOrdersRef.current.delete(oid);
+              setUnackedOrderIds((prev) => prev.filter((id) => id !== String(oid)));
             }
             rebuildMergedOrders();
           } else if (ev.data?.type === "NEW_ORDER" || ev.data?.type === "ORDER_UPDATED") {
+            hasHydratedOrdersRef.current = true;
             rebuildMergedOrders();
             void fetchPendingOrders();
           }
@@ -337,11 +587,17 @@ function OvenPage() {
 
     return () => {
       clearInterval(pollInterval);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      window.removeEventListener("pointerdown", handleFirstInteractionForPocket);
+      window.removeEventListener("touchstart", handleFirstInteractionForPocket);
       unsubscribeStore();
       window.removeEventListener("storage", handleStorageEvent);
       window.removeEventListener("force_oven_refresh", handleForceRefresh);
       window.removeEventListener("restocash-pending-orders-cleared", handlePendingOrdersCleared);
+      ovenChannelRef.current = null;
       supabase.removeChannel(channel);
+      stopPocketKeepAlive();
       if (bc) {
         try {
           bc.close();
@@ -350,7 +606,20 @@ function OvenPage() {
         }
       }
     };
-  }, [rebuildMergedOrders, normalizeBroadcastOvenOrder]);
+  }, [rebuildMergedOrders, normalizeBroadcastOvenOrder, pocketModeWanted, startPocketKeepAlive, stopPocketKeepAlive]);
+
+  // Repeating synchronized chime every 6 seconds while there are unacknowledged new kitchen orders
+  useEffect(() => {
+    if (unackedOrderIds.length === 0 || isSoundMuted) return;
+    const repeatTimer = setInterval(() => {
+      if (!isSoundMutedRef.current) {
+        playAlertSound("kitchen_new_order", {
+          vibratePattern: [300, 120, 300],
+        });
+      }
+    }, 6_000);
+    return () => clearInterval(repeatTimer);
+  }, [unackedOrderIds.length, isSoundMuted]);
 
   const getKitchenNotes = (rawNotes: string | null | undefined): string => {
     return sanitizeKitchenNotes(rawNotes);
@@ -418,8 +687,12 @@ function OvenPage() {
         }
         dbOrdersRef.current = nextDbMap;
         rebuildMergedOrders();
+        hasHydratedOrdersRef.current = true;
+      } else {
+        hasHydratedOrdersRef.current = true;
       }
     } catch (err) {
+      hasHydratedOrdersRef.current = true;
       console.warn("fetchPendingOrders background sync warning:", err);
     }
   };
@@ -476,6 +749,9 @@ function OvenPage() {
       }
 
       rebuildMergedOrders();
+      if (order.id) {
+        acknowledgeNewOrderAlerts([String(order.id)], true);
+      }
       toast({ title: "الطلب جاهز! 👨‍🍳", description: "تم تحديث حالة الطلب إلى جاهز للتسليم." });
 
       // 2. Non-blocking background Supabase update with offline sync queue fallback
@@ -521,6 +797,9 @@ function OvenPage() {
         orderId: order.localStoreId || order.id,
         kitchenOrderId: order.id,
       });
+      if (order.id) {
+        acknowledgeNewOrderAlerts([String(order.id)], true);
+      }
       toast({ title: "تم الحذف", description: "تم حذف الطلب وإلغاؤه نهائياً بنجاح." });
       fetchPendingOrders();
     } catch (e: any) {
@@ -533,6 +812,7 @@ function OvenPage() {
       dbOrdersRef.current.clear();
       broadcastOrdersRef.current.clear();
       completedLocallyRef.current.clear();
+      acknowledgeNewOrderAlerts([], true);
       await tableOrdersStore.clearAllPendingOrders();
       rebuildMergedOrders();
       toast({
@@ -581,7 +861,98 @@ function OvenPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <Button
+              type="button"
+              size="sm"
+              variant={pocketModeWanted && isPocketAudioRunning ? "default" : "outline"}
+              onClick={async () => {
+                if (pocketModeWanted && isPocketAudioRunning) {
+                  setPocketModeWanted(false);
+                  try {
+                    localStorage.setItem(KITCHEN_POCKET_PREF_KEY, "0");
+                  } catch {}
+                  stopPocketKeepAlive();
+                  toast({
+                    title: "تم إيقاف وضع الجيب",
+                    description: "التنبيهات الصوتية ستعمل عند فتح الشاشة فقط.",
+                  });
+                } else {
+                  setPocketModeWanted(true);
+                  try {
+                    localStorage.setItem(KITCHEN_POCKET_PREF_KEY, "1");
+                  } catch {}
+                  await startPocketKeepAlive(true);
+                  toast({
+                    title: "تم تفعيل تنبيه الجيب والشاشة المقفولة",
+                    description:
+                      "سيظل التنبيه الصوتي وإشعار الهاتف متزامناً مع المطبخ حتى عند إطفاء الشاشة أو وضع الهاتف في الجيب.",
+                  });
+                }
+              }}
+              className={`gap-1.5 text-xs font-black h-8 rounded-lg cursor-pointer ${
+                pocketModeWanted && isPocketAudioRunning
+                  ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                  : "border-emerald-300 text-emerald-800 hover:bg-emerald-50"
+              }`}
+              title="يبقي صوت المطبخ وإشعارات الهاتف متزامنة حتى عند قفل الشاشة"
+            >
+              <Smartphone size={14} />
+              {pocketModeWanted && isPocketAudioRunning
+                ? notifPermission === "granted"
+                  ? "الشاشة المقفولة متزامنة ✓"
+                  : "وضع الجيب نشط ✓"
+                : "تفعيل تنبيه الجيب والشاشة المقفولة"}
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                void startPocketKeepAlive(true);
+                playAlertSound("kitchen_new_order", {
+                  force: true,
+                  vibratePattern: [300, 100, 300],
+                });
+                void showKitchenSystemNotification({
+                  title: "🔔 اختبار تنبيه المطبخ المتزامن",
+                  body: "صوت وإشعار المطبخ يعمل بنجاح حتى مع الشاشة المقفولة.",
+                  tag: "kitchen-sound-test",
+                });
+                toast({
+                  title: "تم إرسال تنبيه تجريبي",
+                  description: "تم تشغيل صوت المطبخ + إشعار الهاتف التجريبي.",
+                });
+              }}
+              className="gap-1.5 text-xs font-bold h-8 rounded-lg cursor-pointer"
+            >
+              <BellRing size={14} className="text-orange-600" />
+              اختبار الصوت
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant={isSoundMuted ? "destructive" : "outline"}
+              onClick={() => {
+                setIsSoundMuted((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem(KITCHEN_SOUND_MUTED_KEY, next ? "1" : "0");
+                  } catch {}
+                  if (!next) {
+                    playAlertSound("kitchen_new_order", { force: true });
+                  }
+                  return next;
+                });
+              }}
+              className="gap-1.5 text-xs font-bold h-8 rounded-lg cursor-pointer"
+            >
+              {isSoundMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+              {isSoundMuted ? "الصوت مكتوم" : "الصوت يعمل"}
+            </Button>
+
             <div className="flex items-center gap-2 bg-muted/60 px-3 py-1 rounded-lg border border-border">
               <Switch
                 id="filter-oven"
@@ -627,6 +998,28 @@ function OvenPage() {
           </div>
         </div>
       </div>
+
+      {unackedOrderIds.length > 0 && (
+        <div className="bg-gradient-to-r from-orange-600 via-red-600 to-amber-600 text-white px-4 py-3 shadow-md animate-pulse">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 font-black text-sm sm:text-base">
+              <BellRing size={20} className="shrink-0" />
+              <span>
+                يوجد {unackedOrderIds.length} أوردر جديد واصل للمطبخ الآن — الجرس المتزامن يعمل!
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => acknowledgeNewOrderAlerts([], true)}
+              className="bg-white text-red-700 hover:bg-orange-50 font-black rounded-xl gap-1.5 shadow-sm cursor-pointer"
+            >
+              <CheckCircle2 size={16} />
+              تم الاستلام — إيقاف الجرس في جميع الأجهزة
+            </Button>
+          </div>
+        </div>
+      )}
 
       <main className="p-4 max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
         {orders.length === 0 && (

@@ -60,6 +60,11 @@ import {
   formatOrderAmount,
   resolveOrderCurrencySnapshot,
 } from "@/shared/utils/productOptions";
+import {
+  ensureThirtyRestaurantTables,
+  buildAllTablesQrPrintHtml,
+} from "@/features/tables/utils/restaurantTables";
+import { printRawHtml } from "@/shared/utils/printAccountingDocument";
 
 export const Route = createFileRoute("/captain")({
   head: () => ({ meta: [{ title: "Captain Order" }] }),
@@ -508,21 +513,29 @@ function CaptainPage() {
         }
       }
 
-      const merged = Array.from(mergedMap.values()).sort((a, b) => a.number - b.number);
+      const { tables: completedTables, missingTables } = ensureThirtyRestaurantTables(
+        Array.from(mergedMap.values()),
+      );
 
-      if (merged.length === 0) {
-        const defaultTables: Table[] = [
-          { id: "tbl-1", number: 1, name: "طاولة 1", capacity: 4, status: "available" },
-          { id: "tbl-2", number: 2, name: "طاولة 2", capacity: 2, status: "available" },
-          { id: "tbl-3", number: 3, name: "طاولة 3", capacity: 6, status: "available" },
-          { id: "tbl-4", number: 4, name: "طاولة 4", capacity: 4, status: "available" },
-        ];
-        saveLocalTables(defaultTables);
-        return defaultTables;
+      if (missingTables.length > 0) {
+        try {
+          await supabase.from("tables").upsert(
+            missingTables.map((mt) => ({
+              id: mt.id,
+              number: mt.number,
+              name: mt.name,
+              capacity: mt.capacity || 4,
+              status: mt.status || "available",
+            })),
+            { onConflict: "number", ignoreDuplicates: true },
+          );
+        } catch {
+          // Best-effort DB sync; local storage already preserves all 30 tables cleanly
+        }
       }
 
-      saveLocalTables(merged);
-      return merged;
+      saveLocalTables(completedTables);
+      return completedTables;
     },
     refetchInterval: 15_000,
   });
@@ -530,6 +543,110 @@ function CaptainPage() {
   const tablesList = tablesQuery.data || getLocalTables() || [];
   const tablesListRef = useRef<Table[]>(tablesList);
   tablesListRef.current = tablesList;
+  const allQrContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const buildTableOrderUrl = useCallback(
+    (table?: Table | null) => {
+      const cleanBaseUrl = (
+        customBaseUrl.trim() || DEFAULT_CUSTOMER_MENU_URL
+      ).replace(/\/+$/, "");
+      const effectiveQrRate =
+        qrCurrency === "USD"
+          ? 1
+          : Number(qrExchangeRate) > 0
+            ? Number(qrExchangeRate)
+            : Number(exchangeRates?.[qrCurrency as keyof typeof exchangeRates] || 1);
+
+      const params = new URLSearchParams();
+      params.set("page", "menu");
+      if (table) {
+        const displayNum = cleanTableId(String(table.number)) || String(table.number);
+        const displayName = cleanTableId(table.name || "") || `طاولة ${displayNum}`;
+        params.set("tableId", table.id);
+        params.set("table", String(table.number));
+        if (displayName) params.set("tableName", displayName);
+        if (qrZone.trim()) params.set("zone", qrZone.trim());
+      }
+      if (qrCurrency) params.set("currency", qrCurrency);
+      params.set("rate", String(effectiveQrRate));
+      params.set("lang", qrMenuLang);
+      params.set("allowLangSwitch", qrAllowLangSwitch ? "1" : "0");
+      if (qrWelcomeMessage.trim()) params.set("welcome", qrWelcomeMessage.trim());
+
+      const isLovableHost = cleanBaseUrl.includes(".lovable.app");
+      return isLovableHost
+        ? `${cleanBaseUrl}/?${params.toString()}`
+        : `${cleanBaseUrl}/menu?${params.toString()}`;
+    },
+    [
+      customBaseUrl,
+      DEFAULT_CUSTOMER_MENU_URL,
+      qrCurrency,
+      qrExchangeRate,
+      exchangeRates,
+      qrZone,
+      qrMenuLang,
+      qrAllowLangSwitch,
+      qrWelcomeMessage,
+    ],
+  );
+
+  const handlePrintAllTablesQr = useCallback(() => {
+    const sortedTables = [...(tablesListRef.current || [])].sort(
+      (a, b) => Number(a.number) - Number(b.number),
+    );
+    if (sortedTables.length === 0) {
+      toast({
+        variant: "destructive",
+        title: lang === "ar" ? "لا توجد طاولات متاحة للطباعة" : "No tables available to print",
+      });
+      return;
+    }
+
+    const container = allQrContainerRef.current;
+    if (!container) {
+      toast({
+        variant: "destructive",
+        title: lang === "ar" ? "جاري تجهيز رموز QR، حاول مرة أخرى" : "QR codes not ready yet",
+      });
+      return;
+    }
+
+    const cards = sortedTables
+      .map((tbl) => {
+        const wrapper = container.querySelector(`[data-qr-table-id="${tbl.id}"]`);
+        const svgEl = wrapper?.querySelector("svg");
+        const qrSvgMarkup = svgEl ? svgEl.outerHTML : "";
+        if (!qrSvgMarkup) return null;
+        return {
+          tableNumber: Number(tbl.number),
+          tableName: cleanTableId(tbl.name) || `طاولة ${tbl.number}`,
+          qrSvgMarkup,
+          orderUrl: buildTableOrderUrl(tbl),
+        };
+      })
+      .filter(Boolean) as Array<{
+      tableNumber: number;
+      tableName: string;
+      qrSvgMarkup: string;
+      orderUrl: string;
+    }>;
+
+    if (cards.length === 0) {
+      toast({
+        variant: "destructive",
+        title: lang === "ar" ? "تعذر توليد رموز QR للطاولات" : "Failed to generate table QR codes",
+      });
+      return;
+    }
+
+    const html = buildAllTablesQrPrintHtml(cards, {
+      brandTitle: "Welcome to Dream Park Juba",
+      ctaText: "Scan to Order",
+      cardsPerPage: 6,
+    });
+    printRawHtml(html, "Dream Park Juba — All Tables QR (6/Page)");
+  }, [buildTableOrderUrl, lang, toast]);
 
 
 
@@ -1293,6 +1410,20 @@ function CaptainPage() {
                 {lang === "ar" ? "مسح الطلبات المعلقة" : "Clear Pending Orders"}
               </Button>
             )}
+            <Button
+              size="sm"
+              onClick={handlePrintAllTablesQr}
+              className="bg-slate-900 hover:bg-slate-800 text-white font-bold gap-1.5 h-8 text-xs shadow-2xs"
+              data-testid="print-all-tables-qr-btn"
+              title={
+                lang === "ar"
+                  ? "طباعة جميع رموز QR للطاولات (6 طاولات في كل صفحة)"
+                  : "Print all table QR codes (6 per page)"
+              }
+            >
+              <Printer size={14} />
+              {lang === "ar" ? "طباعة QR كل الطاولات" : "Print All Tables QR"}
+            </Button>
             <Button
               size="sm"
               onClick={() => {
@@ -2178,6 +2309,22 @@ function CaptainPage() {
           })()}
         </DialogContent>
       </Dialog>
+      {/* Offscreen hidden container holding crisp SVG QR codes for one-click bulk A4 print (6 tables per page) */}
+      <div ref={allQrContainerRef} className="hidden" aria-hidden="true">
+        {tablesList
+          .slice()
+          .sort((a, b) => Number(a.number) - Number(b.number))
+          .map((tbl) => (
+            <div key={tbl.id} data-qr-table-id={tbl.id} data-table-number={tbl.number}>
+              <QRCodeSVG
+                value={buildTableOrderUrl(tbl)}
+                size={180}
+                level="M"
+                includeMargin={false}
+              />
+            </div>
+          ))}
+      </div>
     </div>
   );
 }

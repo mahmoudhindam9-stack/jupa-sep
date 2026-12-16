@@ -26,6 +26,8 @@ import {
   ShoppingBag,
   CheckCircle2,
   FileText,
+  Landmark,
+  Wallet,
 } from "lucide-react";
 import { erpStore, RestaurantShift, Employee } from "@/shared/services/erpStore";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
@@ -74,6 +76,8 @@ export function RestaurantShiftLauncherModal({
   const [openingBalance, setOpeningBalance] = useState<string>("0");
   const [shiftExchangeRate, setShiftExchangeRate] = useState<string>("");
   const [shiftNotes, setShiftNotes] = useState<string>("");
+  const [usdWalletSafeId, setUsdWalletSafeId] = useState<string>("");
+  const [sspWalletSafeId, setSspWalletSafeId] = useState<string>("");
 
   // Edit Shift State (Manager only)
   const [editingShift, setEditingShift] = useState<RestaurantShift | null>(null);
@@ -110,6 +114,11 @@ export function RestaurantShiftLauncherModal({
       setOpeningBalance("0");
       setShiftExchangeRate(referenceSspRate > 0 ? String(referenceSspRate) : "");
       setShiftNotes("");
+      const opWallets = erpStore.getRestaurantOperationalTreasuries();
+      const usdW = opWallets.find((w) => w.currency === "USD");
+      const sspW = opWallets.find((w) => w.currency === "SSP");
+      setUsdWalletSafeId(usdW?.linked_real_treasury_id || "");
+      setSspWalletSafeId(sspW?.linked_real_treasury_id || "");
 
       if (isCashier) {
         setSelectedCashierType("manual");
@@ -206,6 +215,13 @@ export function RestaurantShiftLauncherModal({
       finalCashierType = "manual";
     }
 
+    if (!usdWalletSafeId || !sspWalletSafeId) {
+      toast.error(
+        "يجب ربط محفظة الدولار (USD) ومحفظة الجنيه السوداني (SSP) بالخزينة الخاصة بكل منهما قبل بدء الشفت",
+      );
+      return;
+    }
+
     const generatedAutoShiftId =
       autoShiftNumber || erpStore.generateUniqueRestaurantShiftNumber();
 
@@ -221,6 +237,11 @@ export function RestaurantShiftLauncherModal({
         exchange_rate: parsedShiftRate,
         ssp_exchange_rate: parsedShiftRate,
         require_exchange_rate: true,
+        require_wallet_links: true,
+        wallet_links: {
+          USD: usdWalletSafeId,
+          SSP: sspWalletSafeId,
+        },
         opening_balance: Number(openingBalance) || 0,
         opening_notes: shiftNotes.trim() || undefined,
         notes: shiftNotes.trim() || undefined,
@@ -479,6 +500,82 @@ export function RestaurantShiftLauncherModal({
                         )}
                       </div>
                     )}
+
+                    <div className="p-3 rounded-2xl border border-emerald-500/35 bg-emerald-500/5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <Label className="text-xs font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                          <Landmark size={14} />
+                          <span>ربط محافظ عملات الكاشير بالخزن الخاصة بها (إلزامي قبل البدء) *</span>
+                        </Label>
+                        <Badge
+                          variant={usdWalletSafeId && sspWalletSafeId ? "default" : "destructive"}
+                          className="text-[10px]"
+                        >
+                          {usdWalletSafeId && sspWalletSafeId ? "مربوطة ✓" : "مطلوب الربط"}
+                        </Badge>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-bold text-foreground flex items-center gap-1">
+                            <Wallet size={12} className="text-emerald-600" />
+                            <span>خزينة الترحيل لمحفظة الدولار (USD) *</span>
+                          </Label>
+                          <select
+                            data-testid="restaurant-wallet-usd-select"
+                            value={usdWalletSafeId}
+                            onChange={(e) => setUsdWalletSafeId(e.target.value)}
+                            className="w-full h-9 px-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          >
+                            <option value="">-- اختر خزينة الدولار (USD) --</option>
+                            {(state.treasuries || [])
+                              .filter(
+                                (rt) =>
+                                  !rt.deleted &&
+                                  (rt.currency === "USD" ||
+                                    rt.currency === "MULTI" ||
+                                    (rt.containers || []).some((c) => c.currency === "USD")),
+                              )
+                              .map((rt) => (
+                                <option key={rt.id} value={rt.id}>
+                                  {rt.name_ar} ({rt.currency})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <Label className="text-[11px] font-bold text-foreground flex items-center gap-1">
+                            <Wallet size={12} className="text-blue-600" />
+                            <span>خزينة الترحيل لمحفظة السوداني (SSP) *</span>
+                          </Label>
+                          <select
+                            data-testid="restaurant-wallet-ssp-select"
+                            value={sspWalletSafeId}
+                            onChange={(e) => setSspWalletSafeId(e.target.value)}
+                            className="w-full h-9 px-2.5 rounded-xl bg-background border border-border text-xs font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          >
+                            <option value="">-- اختر خزينة السوداني (SSP) --</option>
+                            {(state.treasuries || [])
+                              .filter(
+                                (rt) =>
+                                  !rt.deleted &&
+                                  (rt.currency === "SSP" ||
+                                    rt.currency === "MULTI" ||
+                                    (rt.containers || []).some((c) => c.currency === "SSP")),
+                              )
+                              .map((rt) => (
+                                <option key={rt.id} value={rt.id}>
+                                  {rt.name_ar} ({rt.currency})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      </div>
+                      <p className="text-[10px] text-muted-foreground font-semibold">
+                        عند إنهاء الوردية تتحول المبالغ المتجمعة في كل محفظة أوتوماتيكياً للخزينة المرتبطة بها مع إنشاء القيود.
+                      </p>
+                    </div>
 
                     <div className="pt-2 flex justify-end">
                       <Button

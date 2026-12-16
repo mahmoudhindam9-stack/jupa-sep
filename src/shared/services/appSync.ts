@@ -348,6 +348,7 @@ export function buildCompactErpPayload() {
     restaurantShifts: state.restaurantShifts || [],
     restaurantActiveShift: state.restaurantActiveShift || null,
     restaurantRefundRecords: state.restaurantRefundRecords || [],
+    restaurantOperationalTreasuries: state.restaurantOperationalTreasuries || [],
     parkShifts: state.parkShifts || [],
     parkActiveShift: state.parkActiveShift || null,
     parkTicketTransactions: state.parkTicketTransactions || [],
@@ -1093,6 +1094,18 @@ export function applyIncomingErpPayload(
       restaurantShifts: mergedRestaurantShifts,
       restaurantActiveShift: resolvedRestaurantActiveShift,
       restaurantRefundRecords: mergedRestaurantRefundRecords,
+      restaurantOperationalTreasuries:
+        isAuthoritativeResetOverride && Array.isArray(incoming.restaurantOperationalTreasuries)
+          ? incoming.restaurantOperationalTreasuries
+          : mergeById(
+              current.restaurantOperationalTreasuries || [],
+              Array.isArray(incoming.restaurantOperationalTreasuries)
+                ? incoming.restaurantOperationalTreasuries
+                : [],
+              new Set(),
+              undefined,
+              { preferLocalOnTie },
+            ),
       parkShifts: mergedParkShifts,
       parkActiveShift: resolvedParkActiveShift,
       parkTicketTransactions: mergedParkTickets,

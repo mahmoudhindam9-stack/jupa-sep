@@ -41,6 +41,8 @@ export function RestaurantCashierTreasuryModal({
     erpStore.getActiveRestaurantShift() ||
     (erpState.restaurantShifts || []).find((s) => s.status === "open") ||
     null;
+  const opWallets = erpStore.getRestaurantOperationalTreasuries();
+  const realTreasuries = (erpState.treasuries || []).filter((t) => !t.deleted);
   const canCloseShift = canCurrentUserCloseShift();
 
   const handleVoidActiveShiftOrder = async (order: any) => {
@@ -173,9 +175,10 @@ export function RestaurantCashierTreasuryModal({
   }, [orders, activeShift, isOpen, refreshTick]);
 
   const totals = useMemo(() => {
-    let usd = 0;
-    let ssp = 0;
-    let egp = 0;
+    const usdWallet = opWallets.find((w) => w.currency === "USD");
+    const sspWallet = opWallets.find((w) => w.currency === "SSP");
+    let usdFromOrders = 0;
+    let sspFromOrders = 0;
     let count = 0;
 
     for (const order of shiftOrders) {
@@ -189,16 +192,31 @@ export function RestaurantCashierTreasuryModal({
       );
 
       if (curr === "SSP") {
-        ssp += amt;
-      } else if (curr === "EGP") {
-        egp += amt;
+        sspFromOrders += amt;
       } else {
-        usd += amt;
+        usdFromOrders += amt;
       }
     }
 
-    return { usd, ssp, egp, count };
-  }, [shiftOrders, erpState.treasuryTransactions, exchangeRates]);
+    const walletUsd = Number(usdWallet?.balance || 0);
+    const walletSsp = Number(sspWallet?.balance || 0);
+    const hasWalletActivity =
+      Boolean(activeShift?.wallet_movements && Object.keys(activeShift.wallet_movements).length > 0) ||
+      walletUsd !== 0 ||
+      walletSsp !== 0;
+
+    return {
+      usd: hasWalletActivity ? walletUsd : usdFromOrders,
+      ssp: hasWalletActivity ? walletSsp : sspFromOrders,
+      count,
+      usdLinkedSafe:
+        realTreasuries.find((t) => t.id === usdWallet?.linked_real_treasury_id)?.name_ar ||
+        "غير مربوطة",
+      sspLinkedSafe:
+        realTreasuries.find((t) => t.id === sspWallet?.linked_real_treasury_id)?.name_ar ||
+        "غير مربوطة",
+    };
+  }, [shiftOrders, opWallets, activeShift, erpState.treasuryTransactions, exchangeRates, realTreasuries]);
 
   const handlePrintShiftSummary = () => {
     const html = `
@@ -206,11 +224,11 @@ export function RestaurantCashierTreasuryModal({
       <html dir="rtl" lang="ar">
       <head>
         <meta charset="UTF-8" />
-        <title>بيان رصيد خزينة كاشير المطعم</title>
+        <title>بيان رصيد محافظ خزينة كاشير المطعم</title>
         <style>
           body { font-family: 'Cairo', 'Tajawal', sans-serif; padding: 20px; color: #0f172a; }
           .header { text-align: center; border-bottom: 2px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px; }
-          .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 16px; }
+          .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 16px; }
           .box { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; }
           table { width: 100%; border-collapse: collapse; font-size: 12px; }
           th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: right; }
@@ -219,15 +237,14 @@ export function RestaurantCashierTreasuryModal({
       </head>
       <body>
         <div class="header">
-          <h2>بيان رصيد خزينة كاشير المطعم</h2>
+          <h2>بيان رصيد محافظ خزينة كاشير المطعم</h2>
           <div>${activeShift ? `وردية: ${activeShift.shift_number} — الكاشير: ${activeShift.cashier_name}` : "بدون وردية نشطة"}</div>
           <div>${new Date().toLocaleString("ar-EG")}</div>
         </div>
         <div class="grid">
           <div class="box"><strong>الرصيد الافتتاحي:</strong> $${Number(activeShift?.opening_balance || 0).toLocaleString()} USD</div>
-          <div class="box"><strong>مبيعات الدولار (USD):</strong> $${totals.usd.toLocaleString()} USD</div>
-          <div class="box"><strong>مبيعات الجنيه الجنوبي (SSP):</strong> ${totals.ssp.toLocaleString()} SSP</div>
-          <div class="box"><strong>مبيعات الجنيه المصري (EGP):</strong> ${totals.egp.toLocaleString()} EGP</div>
+          <div class="box"><strong>محفظة الدولار (USD):</strong> $${totals.usd.toLocaleString()} USD<br/><small>ترحيل إلى: ${totals.usdLinkedSafe}</small></div>
+          <div class="box"><strong>محفظة السوداني (SSP):</strong> ${totals.ssp.toLocaleString()} SSP<br/><small>ترحيل إلى: ${totals.sspLinkedSafe}</small></div>
         </div>
         <table>
           <thead>
@@ -325,8 +342,8 @@ export function RestaurantCashierTreasuryModal({
 
         {/* Body */}
         <div className="space-y-3 pt-2">
-          {/* Balance Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {/* Operational Wallet Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div className="p-2.5 rounded-xl bg-muted/40 border border-border">
               <div className="flex items-center justify-between text-muted-foreground mb-0.5">
                 <span className="text-[11px] font-bold">الرصيد الافتتاحي</span>
@@ -340,31 +357,27 @@ export function RestaurantCashierTreasuryModal({
 
             <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
               <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-400 mb-0.5">
-                <span className="text-[11px] font-bold">نقدي بالدولار (USD)</span>
+                <span className="text-[11px] font-bold">محفظة الدولار (USD)</span>
                 <DollarSign size={13} />
               </div>
               <div className="text-base font-black text-emerald-600 dark:text-emerald-400 font-mono">
                 ${totals.usd.toLocaleString()} <span className="text-[10px] font-normal">USD</span>
               </div>
+              <div className="text-[10px] font-bold text-emerald-800/80 dark:text-emerald-300/80 mt-0.5 truncate">
+                ↳ ترحيل إلى: {totals.usdLinkedSafe}
+              </div>
             </div>
 
             <div className="p-2.5 rounded-xl bg-blue-500/10 border border-blue-500/25">
               <div className="flex items-center justify-between text-blue-700 dark:text-blue-400 mb-0.5">
-                <span className="text-[11px] font-bold">بالعملة المحلية (SSP)</span>
+                <span className="text-[11px] font-bold">محفظة الجنيه السوداني (SSP)</span>
                 <Coins size={13} />
               </div>
               <div className="text-base font-black text-blue-600 dark:text-blue-400 font-mono">
                 {totals.ssp.toLocaleString()} <span className="text-[10px] font-normal">SSP</span>
               </div>
-            </div>
-
-            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25">
-              <div className="flex items-center justify-between text-amber-700 dark:text-amber-400 mb-0.5">
-                <span className="text-[11px] font-bold">بالجنيه المصري (EGP)</span>
-                <Coins size={13} />
-              </div>
-              <div className="text-base font-black text-amber-600 dark:text-amber-400 font-mono">
-                {totals.egp.toLocaleString()} <span className="text-[10px] font-normal">EGP</span>
+              <div className="text-[10px] font-bold text-blue-800/80 dark:text-blue-300/80 mt-0.5 truncate">
+                ↳ ترحيل إلى: {totals.sspLinkedSafe}
               </div>
             </div>
           </div>

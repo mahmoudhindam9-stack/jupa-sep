@@ -1,4 +1,4 @@
-const CACHE_VERSION = "restocash-erp-offline-v8";
+const CACHE_VERSION = "restocash-erp-offline-v9";
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
@@ -124,6 +124,44 @@ self.addEventListener("fetch", (event) => {
           if (cached) return cached;
           throw new Error("Offline and not in cache");
         }),
+    );
+  }
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || "/oven";
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if (client.url && client.url.includes(targetUrl) && "focus" in client) {
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+      return undefined;
+    }),
+  );
+});
+
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (data && data.type === "SHOW_KITCHEN_NOTIFICATION" && self.registration) {
+    const p = data.payload || {};
+    event.waitUntil(
+      self.registration.showNotification(p.title || "طلب جديد في المطبخ", {
+        body: p.body || "وصل طلب جديد إلى شاشة الفرن والمطبخ",
+        icon: "/icons/pwa-192x192.png",
+        badge: "/icons/pwa-192x192.png",
+        tag: p.tag || "kitchen-new-order",
+        renotify: true,
+        requireInteraction: true,
+        silent: false,
+        vibrate: [350, 120, 350, 120, 500],
+        data: { url: "/oven" },
+      }),
     );
   }
 });

@@ -830,6 +830,16 @@ export interface ParkOperationalTreasury {
   balance: number;
 }
 
+export interface RestaurantOperationalTreasury {
+  id: string;
+  name_ar: string;
+  payment_method: "cash";
+  currency: "USD" | "SSP";
+  linked_real_treasury_id: string;
+  balance: number;
+  updated_at?: string;
+}
+
 export interface ParkTicketCartItem {
   ticket_id: string;
   name_ar: string;
@@ -954,6 +964,27 @@ export interface RestaurantShift {
   cash_variance?: number;
   waived_orders_count?: number;
   total_waived_amount?: number;
+  wallet_links?: Record<string, string>;
+  wallet_movements?: Record<
+    string,
+    {
+      usd: number;
+      ssp: number;
+      currency: string;
+      amount: number;
+      reversed?: boolean;
+    }
+  >;
+  operational_treasury_balances_at_close?: Record<string, number>;
+  destination_transfers?: Array<{
+    op_treasury_id: string;
+    op_treasury_name: string;
+    real_treasury_id: string;
+    real_treasury_name: string;
+    currency: "USD" | "SSP";
+    amount: number;
+    journal_ref?: string;
+  }>;
 }
 
 export interface RestaurantRefundRecord {
@@ -1164,6 +1195,7 @@ export interface ERPStoreState {
   restaurantShifts?: RestaurantShift[];
   restaurantActiveShift?: RestaurantShift | null;
   restaurantRefundRecords?: RestaurantRefundRecord[];
+  restaurantOperationalTreasuries?: RestaurantOperationalTreasury[];
   deletedEmployeeIds?: string[];
   production_golive_reset_2026_12_06?: boolean;
   productionResetEpoch?: number;

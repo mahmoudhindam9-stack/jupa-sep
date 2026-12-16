@@ -27,6 +27,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { OfflineLanNetworkCard } from "@/components/admin/OfflineLanNetworkCard";
 import { DatabaseStorageCleanupCard } from "@/components/admin/DatabaseStorageCleanupCard";
+import { AlertSoundsManagerCard } from "@/components/admin/AlertSoundsManagerCard";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -82,6 +83,7 @@ import {
   Rocket,
   Tag,
   Globe,
+  Volume2,
 } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
@@ -122,6 +124,8 @@ function SystemUpdatePage() {
       raw === "system" ||
       raw === "github_sync" ||
       raw === "backup_restore" ||
+      raw === "lan_network" ||
+      raw === "alert_sounds" ||
       raw === "sync"
     ) {
       return "system";
@@ -155,8 +159,11 @@ function SystemUpdatePage() {
   useSyncedSubTab("/admin/system-update", currentTab, setCurrentTab, "system");
   const devDefTool: "access_package" | "github_vercel_config" | null =
     tabParam === "access_package" || tabParam === "github_vercel_config" ? tabParam : null;
-  const devOpsTool: "github_sync" | "backup_restore" | "lan_network" | null =
-    tabParam === "github_sync" || tabParam === "backup_restore" || tabParam === "lan_network"
+  const devOpsTool: "github_sync" | "backup_restore" | "lan_network" | "alert_sounds" | null =
+    tabParam === "github_sync" ||
+    tabParam === "backup_restore" ||
+    tabParam === "lan_network" ||
+    tabParam === "alert_sounds"
       ? tabParam
       : null;
   const devReportTool: "tables_report" | "release_status" | null =
@@ -927,6 +934,21 @@ function SystemUpdatePage() {
                       }),
                   },
                   {
+                    id: "alert_sounds",
+                    title: "تخصيص وتعديل أصوات التنبيهات",
+                    permKey: "developer_options",
+                    icon: Volume2,
+                    colorClass: "text-orange-600",
+                    bgClass: "bg-orange-500/10",
+                    badge: "الأصوات والنغمات",
+                    active: false,
+                    onClick: () =>
+                      navigate({
+                        to: "/admin/system-update",
+                        search: { tab: "alert_sounds" } as any,
+                      }),
+                  },
+                  {
                     id: "developer_studio",
                     title: "استوديو المطور Pro",
                     permKey: "developer_options",
@@ -940,8 +962,33 @@ function SystemUpdatePage() {
                 ].filter((c) => hasAnyRequestedPermission(activePerms, [c.permKey])),
               )}
 
+              {/* Direct Alert Sounds Customization Studio */}
+              <AlertSoundsManagerCard />
+
               {/* Direct Offline LAN Network Control Panel */}
               <OfflineLanNetworkCard />
+            </div>
+          )}
+
+          {devOpsTool === "alert_sounds" && (
+            <div className="space-y-4">
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    navigate({
+                      to: "/admin/system-update",
+                      search: { tab: "operations" } as any,
+                    })
+                  }
+                  className="text-xs font-bold rounded-xl cursor-pointer"
+                >
+                  العودة إلى العمليات
+                </Button>
+              </div>
+              <AlertSoundsManagerCard />
             </div>
           )}
 

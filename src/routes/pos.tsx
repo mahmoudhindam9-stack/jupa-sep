@@ -89,6 +89,7 @@ import {
   type PosCashPaymentMode,
   type PosCashSettlementResult,
 } from "@/shared/utils/posCashSettlement";
+import { ensureThirtyRestaurantTables } from "@/features/tables/utils/restaurantTables";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -128,7 +129,13 @@ type MenuItem = {
   ingredients?: any;
   inventory_tracking?: string;
 };
-type Table = { id: string; number: number; name: string | null; status: string };
+type Table = {
+  id: string;
+  number: number;
+  name: string | null;
+  capacity?: number;
+  status: "available" | "occupied" | "reserved" | "cleaning";
+};
 type CartLine = {
   lineKey: string;
   item: MenuItem;
@@ -641,19 +648,17 @@ function Index() {
       const localTables = getLocalTables();
       const dbIds = new Set(dbTables.map((t) => t.id));
       const uniqueLocal = localTables.filter((lt) => !dbIds.has(lt.id));
-      const merged = [...dbTables, ...uniqueLocal].sort((a, b) => a.number - b.number);
+      const merged = [...dbTables, ...uniqueLocal];
 
-      if (merged.length === 0) {
-        const defaultTables: Table[] = [
-          { id: "tbl-1", number: 1, name: "طاولة 1", status: "available" },
-          { id: "tbl-2", number: 2, name: "طاولة 2", status: "available" },
-          { id: "tbl-3", number: 3, name: "طاولة 3", status: "available" },
-          { id: "tbl-4", number: 4, name: "طاولة 4", status: "available" },
-        ];
-        return defaultTables;
+      const { tables: completedTables } = ensureThirtyRestaurantTables(merged);
+      try {
+        if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+          localStorage.setItem(LOCAL_TABLES_KEY, JSON.stringify(completedTables));
+        }
+      } catch {
+        // Ignore storage write errors
       }
-
-      return merged;
+      return completedTables;
     },
     refetchInterval: 15_000,
   });

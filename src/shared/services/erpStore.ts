@@ -45,6 +45,7 @@ import {
   type PayrollRecord,
   type PermissionTier,
   type PurchaseOrder,
+  type RestaurantOperationalTreasury,
   type RestaurantRefundRecord,
   type RestaurantShift,
   type Supplier,
@@ -80,6 +81,7 @@ import {
   DEFAULT_PARK_OPERATIONAL_TREASURIES,
   DEFAULT_PARK_TICKET_ITEMS,
   DEFAULT_PERMISSIONS,
+  DEFAULT_RESTAURANT_OPERATIONAL_TREASURIES,
   DEFAULT_SUPPLIERS,
   DEFAULT_TREASURIES,
   detectMallShopLocationFromNumber,
@@ -107,6 +109,9 @@ export class ERPStore {
   listeners = [];
   constructor() {
     this.state = this.loadState();
+    this.state.restaurantOperationalTreasuries = this.ensureRestaurantOperationalTreasuriesList(
+      this.state.restaurantOperationalTreasuries,
+    );
     this.syncMallShops(false);
     this.state.employees = ensureEmployeesWithUniqueCodes(this.state.employees);
     this.state.users = ensureCurrentManagedUsers(this.state.users, this.state.employees);
@@ -361,6 +366,11 @@ export class ERPStore {
                 }
                 if (Array.isArray(idbState.parkOperationalTreasuries)) {
                   idbState.parkOperationalTreasuries.forEach((t: any) => {
+                    t.balance = 0;
+                  });
+                }
+                if (Array.isArray(idbState.restaurantOperationalTreasuries)) {
+                  idbState.restaurantOperationalTreasuries.forEach((t: any) => {
                     t.balance = 0;
                   });
                 }
@@ -913,6 +923,9 @@ export class ERPStore {
                 ? parsed.parkOperationalTreasuries
                 : parsed.parkOperationalTreasuries.map((t: any) => ({ ...t, balance: 0 }))
               : DEFAULT_PARK_OPERATIONAL_TREASURIES,
+          restaurantOperationalTreasuries: this.ensureRestaurantOperationalTreasuriesList(
+            parsed.restaurantOperationalTreasuries,
+          ),
           parkTicketTransactions: isFreshFinancialStart && parsed.park_sales_hard_zero_reset_v4_2026_09_03
             ? parsed.parkTicketTransactions || []
             : [],
@@ -1017,6 +1030,9 @@ export class ERPStore {
     this.state.restaurantShifts = [];
     this.state.restaurantActiveShift = null;
     this.state.restaurantRefundRecords = [];
+    this.state.restaurantOperationalTreasuries = this.ensureRestaurantOperationalTreasuriesList(
+      this.state.restaurantOperationalTreasuries,
+    ).map((t) => ({ ...t, balance: 0 }));
 
     // 5. Mall & Garden revenues, expenses, and rental payments
     this.state.mallGardenRevenues = [];
@@ -1357,6 +1373,25 @@ export class ERPStore {
       }
     }
 
+    // Recalculate operational Restaurant cash wallets from surviving open shift movements
+    const activeRestShift = this.getActiveRestaurantShift();
+    this.state.restaurantOperationalTreasuries = this.ensureRestaurantOperationalTreasuriesList(
+      this.state.restaurantOperationalTreasuries,
+    ).map((op) => ({ ...op, balance: 0 }));
+    if (activeRestShift && activeRestShift.wallet_movements) {
+      const restUsdOp = this.state.restaurantOperationalTreasuries.find(
+        (w) => w.currency === "USD",
+      );
+      const restSspOp = this.state.restaurantOperationalTreasuries.find(
+        (w) => w.currency === "SSP",
+      );
+      Object.values(activeRestShift.wallet_movements).forEach((mov: any) => {
+        if (!mov || mov.reversed) return;
+        if (restUsdOp) restUsdOp.balance = Number(((restUsdOp.balance || 0) + Number(mov.usd || 0)).toFixed(2));
+        if (restSspOp) restSspOp.balance = Math.round((restSspOp.balance || 0) + Number(mov.ssp || 0));
+      });
+    }
+
     // Recalculate main treasury balances from surviving treasury transactions
     if (Array.isArray(this.state.treasuries)) {
       this.state.treasuries.forEach((tr) => {
@@ -1567,6 +1602,9 @@ export class ERPStore {
       restaurantShifts: [],
       restaurantActiveShift: null,
       restaurantRefundRecords: [],
+      restaurantOperationalTreasuries: DEFAULT_RESTAURANT_OPERATIONAL_TREASURIES.map((w) => ({
+        ...w,
+      })),
       orders: [],
       sales_invoices: [],
       financial_transactions_zero_reset_2026_10_26: true,
@@ -1666,6 +1704,9 @@ export class ERPStore {
     );
     const linkedTreasury = this.state.treasuries.find((t) => t.linked_to_restaurant);
     if (linkedTreasury) linkedTreasury.balance = 0;
+    this.state.restaurantOperationalTreasuries = this.ensureRestaurantOperationalTreasuriesList(
+      this.state.restaurantOperationalTreasuries,
+    ).map((t) => ({ ...t, balance: 0 }));
     this.saveState();
   }
   getState() {
@@ -5426,50 +5467,89 @@ export class ERPStore {
     cashSettlement?: PosCashSettlementResult,
   ) {
     const orderRef = `INV-${orderNumber}`;
-    const alreadyExists = (this.state.treasuryTransactions || []).some(
+    const activeShift = this.getActiveRestaurantShift();
+    const alreadyExistsInTreasury = (this.state.treasuryTransactions || []).some(
       (tx) =>
         tx.treasury_id === treasuryId &&
         tx.type === "sales" &&
         (tx.related_entity_id === orderRef ||
           (typeof tx.note === "string" && tx.note.includes(`طلب رقم #${orderNumber}`))),
     );
-    if (alreadyExists) {
+    const alreadyExistsInShift = Boolean(
+      activeShift?.generated_journal_refs?.includes(orderRef),
+    );
+    if (alreadyExistsInTreasury || alreadyExistsInShift) {
       return;
     }
 
     const numericTotal = Number(total || 0);
     const numericTax = Math.max(0, Number(tax || 0));
+    const currUpper = String(currency || "USD").toUpperCase();
 
-    // Individual sales are recorded in the active shift and shift closing report ONLY;
-    // a single consolidated journal entry is posted to General Ledger upon shift close.
-    const activeShift = this.getActiveRestaurantShift();
-    if (activeShift) {
+    // When an open Restaurant shift is active, sales accumulate strictly inside
+    // Restaurant operational currency wallets (USD & SSP) and are transferred
+    // automatically to linked real safes + posted to GL when the shift closes.
+    if (activeShift && activeShift.status === "open") {
       if (!activeShift.generated_journal_refs) activeShift.generated_journal_refs = [];
-      if (!activeShift.generated_journal_refs.includes(orderRef)) {
-        activeShift.generated_journal_refs.push(orderRef);
-        activeShift.orders_count = (activeShift.orders_count || 0) + 1;
-        activeShift.total_sales = (activeShift.total_sales || 0) + numericTotal;
-        activeShift.total_tax = (activeShift.total_tax || 0) + numericTax;
-        activeShift.net_total = Math.max(
-          0,
-          (activeShift.total_sales || 0) - (activeShift.total_refunds || 0),
-        );
-        if (!activeShift.payment_breakdown) {
-          activeShift.payment_breakdown = { cash: 0, card: 0, wallet: 0 };
-        }
-        if (paymentMethod === "card") {
-          activeShift.payment_breakdown.card =
-            (activeShift.payment_breakdown.card || 0) + numericTotal;
-        } else if (paymentMethod === "wallet") {
-          activeShift.payment_breakdown.wallet =
-            (activeShift.payment_breakdown.wallet || 0) + numericTotal;
-        } else {
-          activeShift.payment_breakdown.cash =
-            (activeShift.payment_breakdown.cash || 0) + numericTotal;
-        }
-        this.saveState();
+      activeShift.generated_journal_refs.push(orderRef);
+      activeShift.orders_count = (activeShift.orders_count || 0) + 1;
+      activeShift.total_sales = (activeShift.total_sales || 0) + numericTotal;
+      activeShift.total_tax = (activeShift.total_tax || 0) + numericTax;
+      activeShift.net_total = Math.max(
+        0,
+        (activeShift.total_sales || 0) - (activeShift.total_refunds || 0),
+      );
+      if (!activeShift.payment_breakdown) {
+        activeShift.payment_breakdown = { cash: 0, card: 0, wallet: 0 };
       }
+      if (paymentMethod === "card") {
+        activeShift.payment_breakdown.card =
+          (activeShift.payment_breakdown.card || 0) + numericTotal;
+      } else if (paymentMethod === "wallet") {
+        activeShift.payment_breakdown.wallet =
+          (activeShift.payment_breakdown.wallet || 0) + numericTotal;
+      } else {
+        activeShift.payment_breakdown.cash =
+          (activeShift.payment_breakdown.cash || 0) + numericTotal;
+      }
+
+      const opWallets = this.getRestaurantOperationalTreasuries();
+      const usdWallet = opWallets.find((w) => w.currency === "USD");
+      const sspWallet = opWallets.find((w) => w.currency === "SSP");
+      let usdDelta = 0;
+      let sspDelta = 0;
+      if (cashSettlement && paymentMethod === "cash") {
+        usdDelta = Number((cashSettlement.netUsd || 0).toFixed(2));
+        sspDelta = Math.round(cashSettlement.netSsp || 0);
+      } else if (currUpper === "SSP") {
+        sspDelta = Math.round(numericTotal);
+      } else {
+        usdDelta = Number(numericTotal.toFixed(2));
+      }
+
+      const nowIso = new Date().toISOString();
+      if (usdWallet && usdDelta !== 0) {
+        usdWallet.balance = Number(((usdWallet.balance || 0) + usdDelta).toFixed(2));
+        usdWallet.updated_at = nowIso;
+      }
+      if (sspWallet && sspDelta !== 0) {
+        sspWallet.balance = Math.round((sspWallet.balance || 0) + sspDelta);
+        sspWallet.updated_at = nowIso;
+      }
+      if (!activeShift.wallet_movements) activeShift.wallet_movements = {};
+      activeShift.wallet_movements[orderRef] = {
+        usd: usdDelta,
+        ssp: sspDelta,
+        currency: currUpper,
+        amount: numericTotal,
+      };
+
+      this.saveState();
+      this.notify();
+      return;
     }
+
+    // Legacy / direct fallback when called outside an open shift
     try {
       const noteBase = `إيرادات مبيعات المطعم - طلب رقم #${orderNumber}`;
       const fullNote = cashSettlement?.summaryNoteAr
@@ -5482,7 +5562,6 @@ export class ERPStore {
         (cashSettlement!.isSplit || cashSettlement!.hasCrossCurrencyChange);
 
       if (isMultiDrawerCash && cashSettlement) {
-        // Record exact net USD/SSP movement across both physical cash drawers without double-counting total revenue
         this.addTreasuryTransaction(
           treasuryId,
           "sales",
@@ -11871,6 +11950,75 @@ export class ERPStore {
     return Number(this.getExchangeRate("SSP") || 1);
   }
 
+  ensureRestaurantOperationalTreasuriesList(list?: any[]): RestaurantOperationalTreasury[] {
+    const src = Array.isArray(list) ? list : [];
+    return DEFAULT_RESTAURANT_OPERATIONAL_TREASURIES.map((def) => {
+      const existing = src.find(
+        (x: any) => x && (x.id === def.id || String(x.currency || "").toUpperCase() === def.currency),
+      );
+      if (!existing) return { ...def };
+      return {
+        ...def,
+        ...existing,
+        linked_real_treasury_id: String(existing.linked_real_treasury_id || "").trim(),
+        balance: Number(existing.balance || 0),
+      };
+    });
+  }
+
+  getRestaurantOperationalTreasuries(): RestaurantOperationalTreasury[] {
+    const cur = this.state.restaurantOperationalTreasuries;
+    if (
+      Array.isArray(cur) &&
+      cur.length === DEFAULT_RESTAURANT_OPERATIONAL_TREASURIES.length &&
+      DEFAULT_RESTAURANT_OPERATIONAL_TREASURIES.every((def) =>
+        cur.some((x) => x && x.id === def.id && x.currency === def.currency),
+      )
+    ) {
+      return cur;
+    }
+    this.state.restaurantOperationalTreasuries = this.ensureRestaurantOperationalTreasuriesList(cur);
+    return this.state.restaurantOperationalTreasuries;
+  }
+
+  updateRestaurantOperationalTreasuryLink(idOrCurrency: string, realTreasuryId: string) {
+    const cleanTargetId = String(realTreasuryId || "").trim();
+    const list = this.getRestaurantOperationalTreasuries();
+    const nowIso = new Date().toISOString();
+    this.state.restaurantOperationalTreasuries = list.map((w) =>
+      w.id === idOrCurrency || w.currency === String(idOrCurrency || "").toUpperCase()
+        ? { ...w, linked_real_treasury_id: cleanTargetId, updated_at: nowIso }
+        : w,
+    );
+    this.saveState();
+    this.logAction(
+      "ADMIN",
+      "ربط محفظة كاشير المطعم",
+      `تم ربط محفظة المطعم (${idOrCurrency}) بالخزينة الحقيقية ${cleanTargetId || "غير محدد"}`,
+      "UPDATE",
+    );
+    this.notify();
+  }
+
+  areRestaurantOperationalWalletsLinked(): {
+    linked: boolean;
+    missingCurrencies: Array<"USD" | "SSP">;
+    missingWallets: RestaurantOperationalTreasury[];
+  } {
+    const wallets = this.getRestaurantOperationalTreasuries();
+    const validRealTreasuryIds = new Set(
+      (this.state.treasuries || []).filter((t) => !t.deleted).map((t) => t.id),
+    );
+    const missingWallets = wallets.filter(
+      (w) => !w.linked_real_treasury_id || !validRealTreasuryIds.has(w.linked_real_treasury_id),
+    );
+    return {
+      linked: missingWallets.length === 0,
+      missingCurrencies: missingWallets.map((w) => w.currency),
+      missingWallets,
+    };
+  }
+
   startNewRestaurantShift(payload: {
     shift_number?: string;
     auto_shift_number?: string;
@@ -11882,6 +12030,8 @@ export class ERPStore {
     exchange_rate?: number;
     ssp_exchange_rate?: number;
     require_exchange_rate?: boolean;
+    require_wallet_links?: boolean;
+    wallet_links?: { USD?: string; SSP?: string };
     opening_balance?: number;
     opening_notes?: string;
     notes?: string;
@@ -11910,6 +12060,24 @@ export class ERPStore {
       );
     }
 
+    if (payload.wallet_links) {
+      if (payload.wallet_links.USD !== undefined) {
+        this.updateRestaurantOperationalTreasuryLink("USD", payload.wallet_links.USD);
+      }
+      if (payload.wallet_links.SSP !== undefined) {
+        this.updateRestaurantOperationalTreasuryLink("SSP", payload.wallet_links.SSP);
+      }
+    }
+
+    if (payload.require_wallet_links) {
+      const linkStatus = this.areRestaurantOperationalWalletsLinked();
+      if (!linkStatus.linked) {
+        throw new Error(
+          `يجب ربط كل محفظة عملة بالخزينة الخاصة بها قبل بدء الشفت (${linkStatus.missingCurrencies.join(" و ")}).`,
+        );
+      }
+    }
+
     const rawProvidedRate =
       payload.ssp_exchange_rate !== undefined && payload.ssp_exchange_rate !== null && String(payload.ssp_exchange_rate).trim() !== ""
         ? payload.ssp_exchange_rate
@@ -11934,9 +12102,7 @@ export class ERPStore {
     const chosenRate =
       rawProvidedRate !== undefined && Number(rawProvidedRate) > 0
         ? Number(rawProvidedRate)
-        : chosenCurrency === "USD"
-          ? fallbackMainSspRate
-          : fallbackMainSspRate;
+        : fallbackMainSspRate;
     const resolvedSspRate =
       payload.ssp_exchange_rate !== undefined &&
       payload.ssp_exchange_rate !== null &&
@@ -11948,6 +12114,14 @@ export class ERPStore {
           : fallbackMainSspRate;
     const openingBalance = Number(payload.opening_balance || 0);
     const openingNotes = payload.opening_notes ?? payload.notes;
+    const currentWallets = this.getRestaurantOperationalTreasuries();
+    const walletLinksSnapshot = currentWallets.reduce(
+      (acc, w) => {
+        if (w.linked_real_treasury_id) acc[w.currency] = w.linked_real_treasury_id;
+        return acc;
+      },
+      {} as Record<string, string>,
+    );
 
     const newShift: RestaurantShift = {
       id: "shift-rest-" + Date.now(),
@@ -11966,6 +12140,8 @@ export class ERPStore {
       opening_notes: openingNotes,
       notes: payload.notes ?? openingNotes,
       generated_journal_refs: [],
+      wallet_links: walletLinksSnapshot,
+      wallet_movements: {},
       orders_count: 0,
       total_sales: 0,
       total_tax: 0,
@@ -12001,6 +12177,7 @@ export class ERPStore {
         currency: newShift.currency,
         exchange_rate: newShift.exchange_rate,
         ssp_exchange_rate: newShift.ssp_exchange_rate,
+        wallet_links: newShift.wallet_links,
         cashier_id: newShift.cashier_id,
         cashier_username: newShift.cashier_username,
         cashier_type: newShift.cashier_type,
@@ -12207,9 +12384,28 @@ export class ERPStore {
       throw new Error("لا توجد وردية مطعم مفتوحة لإغلاقها!");
     }
 
+    const opWallets = this.getRestaurantOperationalTreasuries();
+    const hasNonZeroWalletBalance = opWallets.some((w) => Math.abs(Number(w.balance || 0)) > 0.001);
+    if (hasNonZeroWalletBalance) {
+      const linkStatus = this.areRestaurantOperationalWalletsLinked();
+      if (!linkStatus.linked) {
+        const missingWithBalance = opWallets.filter(
+          (w) =>
+            Math.abs(Number(w.balance || 0)) > 0.001 &&
+            linkStatus.missingCurrencies.includes(w.currency),
+        );
+        if (missingWithBalance.length > 0) {
+          throw new Error(
+            `يجب ربط محفظة ${missingWithBalance.map((w) => w.currency).join(" و ")} بالخزينة الخاصة بها قبل إغلاق الوردية وترحيل المبالغ.`,
+          );
+        }
+      }
+    }
+
     const now = new Date();
+    const nowIso = now.toISOString();
     activeShift.status = "closed";
-    activeShift.end_at = now.toISOString();
+    activeShift.end_at = nowIso;
     if (closingNotes) activeShift.closing_notes = closingNotes;
 
     // Compile refunds for this shift
@@ -12221,17 +12417,12 @@ export class ERPStore {
     activeShift.refunds_count = shiftRefunds.length;
     activeShift.net_total = Math.max(0, Number(activeShift.total_sales || 0) - totalRefundAmt);
 
-    // Post ONE single consolidated journal entry to General Ledger for this shift's sales
     const netSales = Number(activeShift.net_total || 0);
-    const shiftDate = (activeShift.start_at || now.toISOString()).split("T")[0];
+    const shiftDate = (activeShift.start_at || nowIso).split("T")[0];
     const cashierName = activeShift.cashier_name || "كاشير المطعم";
     const shiftCurrency = (activeShift.currency || "USD").toUpperCase();
-    const shiftRate =
-      shiftCurrency === "USD"
-        ? 1
-        : Number(activeShift.exchange_rate) > 0
-          ? Number(activeShift.exchange_rate)
-          : this.getExchangeRate(shiftCurrency);
+    const shiftSspRate = this.getActiveRestaurantShiftSspRate(activeShift);
+    const shiftRate = shiftCurrency === "USD" ? 1 : shiftSspRate;
     const consolidatedRef = `SHIFT-REST-${activeShift.auto_shift_number || activeShift.id}`;
 
     const expectedShiftAmount =
@@ -12273,12 +12464,138 @@ export class ERPStore {
     activeShift.grand_total_amount = grandTotalAmount;
     activeShift.cash_variance = cashVariance;
 
-    // CRITICAL: If POS sales during this shift already incremented the linked restaurant treasury,
-    // offset the applied reservation amount so the reservation cash NEVER enters any treasury twice!
     const linkedRestTreasury = (this.state.treasuries || []).find(
       (t) => t.linked_to_restaurant && !t.deleted,
     );
-    if (appliedReservationUsd > 0 && linkedRestTreasury) {
+
+    const opBalancesAtClose: Record<string, number> = {};
+    const destinationTransfers: NonNullable<RestaurantShift["destination_transfers"]> = [];
+    const totalPositiveWalletUsd = opWallets.reduce((sum, w) => {
+      const rawBal = Number(w.balance || 0);
+      if (rawBal <= 0) return sum;
+      return sum + (w.currency === "USD" ? rawBal : rawBal / shiftSspRate);
+    }, 0);
+
+    // Offset applied reservation amount against positive cash wallets if wallets hold the shift balance
+    let remainingResOffsetUsd =
+      hasNonZeroWalletBalance && appliedReservationUsd > 0
+        ? Math.min(totalPositiveWalletUsd, appliedReservationUsd)
+        : 0;
+
+    // 1. Auto-transfer each Restaurant currency operational wallet to its explicitly linked real treasury safe
+    const walletAccountingLegs: Array<{
+      account_code: string;
+      currency: "USD" | "SSP";
+      rate: number;
+      amount: number;
+      realTreasuryName: string;
+    }> = [];
+
+    if (hasNonZeroWalletBalance) {
+      opWallets.forEach((opWallet) => {
+        const rawBal = Number(opWallet.balance || 0);
+        opBalancesAtClose[opWallet.id] = rawBal;
+        if (Math.abs(rawBal) <= 0.001) {
+          opWallet.balance = 0;
+          return;
+        }
+
+        const realTr =
+          (this.state.treasuries || []).find(
+            (t) => !t.deleted && t.id === opWallet.linked_real_treasury_id,
+          ) ||
+          linkedRestTreasury ||
+          (this.state.treasuries || []).find((t) => !t.deleted);
+
+        const rateForWallet = opWallet.currency === "SSP" ? shiftSspRate : 1;
+        let effectiveAmt = rawBal;
+
+        if (effectiveAmt > 0 && remainingResOffsetUsd > 0) {
+          const walletUsd = opWallet.currency === "USD" ? effectiveAmt : effectiveAmt / rateForWallet;
+          const offsetUsd = Math.min(walletUsd, remainingResOffsetUsd);
+          const offsetInCurr =
+            opWallet.currency === "USD" ? offsetUsd : Math.round(offsetUsd * rateForWallet);
+          effectiveAmt = Math.max(0, Number((effectiveAmt - offsetInCurr).toFixed(2)));
+          remainingResOffsetUsd = Math.max(0, Number((remainingResOffsetUsd - offsetUsd).toFixed(2)));
+        }
+
+        if (opWallet.currency === "SSP") {
+          effectiveAmt = Math.round(effectiveAmt);
+        } else {
+          effectiveAmt = Number(effectiveAmt.toFixed(2));
+        }
+
+        if (realTr && Math.abs(effectiveAmt) > 0.001) {
+          const realCurr = String(realTr.currency || "USD").toUpperCase();
+          const deltaInRealBalance =
+            realCurr === opWallet.currency
+              ? effectiveAmt
+              : realCurr === "SSP"
+                ? Math.round(effectiveAmt * shiftSspRate)
+                : Number((opWallet.currency === "SSP" ? effectiveAmt / shiftSspRate : effectiveAmt).toFixed(2));
+
+          realTr.balance = Number(((realTr.balance || 0) + deltaInRealBalance).toFixed(2));
+          if (realTr.available_balance !== undefined) {
+            realTr.available_balance = realTr.balance;
+          }
+          if (Array.isArray(realTr.containers)) {
+            const matchedCnt =
+              realTr.containers.find(
+                (c: any) => c.currency === opWallet.currency && String(c.id).includes("cash"),
+              ) || realTr.containers.find((c: any) => c.currency === opWallet.currency);
+            if (matchedCnt) {
+              matchedCnt.balance =
+                opWallet.currency === "SSP"
+                  ? Math.round((matchedCnt.balance || 0) + effectiveAmt)
+                  : Number(((matchedCnt.balance || 0) + effectiveAmt).toFixed(2));
+            }
+          }
+          (realTr as any).updated_at = nowIso;
+
+          const txType = effectiveAmt >= 0 ? "transfer_in" : "transfer_out";
+          const txRecord = {
+            id: `tx-rest-close-${opWallet.currency.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            branch_id: this.state.currentBranchId,
+            treasury_id: realTr.id,
+            type: txType,
+            amount: Math.abs(effectiveAmt),
+            currency: opWallet.currency,
+            payment_method: "cash",
+            note: `ترحيل آلي من ${opWallet.name_ar} عند إغلاق وردية (${activeShift.shift_number}) - الكاشير: ${cashierName}`,
+            related_entity_id: consolidatedRef,
+            created_at: nowIso,
+          };
+          this.state.treasuryTransactions.unshift(txRecord);
+
+          destinationTransfers.push({
+            op_treasury_id: opWallet.id,
+            op_treasury_name: opWallet.name_ar,
+            real_treasury_id: realTr.id,
+            real_treasury_name: realTr.name_ar,
+            currency: opWallet.currency,
+            amount: effectiveAmt,
+            journal_ref: consolidatedRef,
+          });
+
+          walletAccountingLegs.push({
+            account_code: realTr.account_code || "101000",
+            currency: opWallet.currency,
+            rate: rateForWallet,
+            amount: effectiveAmt,
+            realTreasuryName: realTr.name_ar,
+          });
+        }
+
+        opWallet.balance = 0;
+        opWallet.updated_at = nowIso;
+      });
+      this.state.restaurantOperationalTreasuries = opWallets.map((w) => ({
+        ...w,
+        balance: 0,
+        updated_at: nowIso,
+      }));
+    } else if (appliedReservationUsd > 0 && linkedRestTreasury) {
+      // Legacy fallback: offset reservation if POS sales happened directly into real safe
       const shiftStartMs = new Date(activeShift.start_at || 0).getTime() - 60000;
       const shiftPosCashSalesSum = (this.state.treasuryTransactions || [])
         .filter(
@@ -12307,99 +12624,162 @@ export class ERPStore {
       }
     }
 
-    if (netSales > 0 || appliedReservationUsd > 0) {
+    activeShift.operational_treasury_balances_at_close = opBalancesAtClose;
+    activeShift.destination_transfers = destinationTransfers;
+
+    // 2. Post ONE consolidated balanced double-entry GL journal entry for the shift
+    if (walletAccountingLegs.length > 0 || netSales > 0 || appliedReservationUsd > 0) {
       const existingConsolidated = (this.state.journalEntries || []).find(
         (je) => je.reference === consolidatedRef,
       );
       if (!existingConsolidated) {
-        const pb = activeShift.payment_breakdown || { cash: 0, card: 0, wallet: 0 };
-        const rawSum = (Number(pb.cash) || 0) + (Number(pb.card) || 0) + (Number(pb.wallet) || 0);
         const lines: any[] = [];
-        const cashAcc = linkedRestTreasury?.account_code || "101000";
         const resLiabilityCode = appliedReservationUsd > 0 ? this.ensureReservationLiabilityAccount() : "21050";
 
-        if (rawSum > 0 && netSales > 0) {
-          const ratio = netSales / rawSum;
-          const rawNetCash = Number(((Number(pb.cash) || 0) * ratio).toFixed(2));
-          const netCash = Math.max(0, Number((rawNetCash - appliedReservationUsd).toFixed(2)));
-          const netCard = Number(((Number(pb.card) || 0) * ratio).toFixed(2));
-          const netWallet = Number(Math.max(0, netSales - rawNetCash - netCard).toFixed(2));
+        if (walletAccountingLegs.length > 0) {
+          let totalNetBaseUsd = 0;
+          walletAccountingLegs.forEach((leg) => {
+            if (leg.amount > 0) {
+              lines.push({
+                account_code: leg.account_code,
+                debit: leg.amount,
+                credit: 0,
+                currency: leg.currency,
+                rate: leg.rate,
+                description: `ترحيل مبيعات المطعم (${leg.currency}) إلى ${leg.realTreasuryName} - الكاشير: ${cashierName}`,
+              });
+              totalNetBaseUsd += leg.currency === "USD" ? leg.amount : leg.amount / leg.rate;
+            } else if (leg.amount < 0) {
+              const absAmt = Math.abs(leg.amount);
+              lines.push({
+                account_code: leg.account_code,
+                debit: 0,
+                credit: absAmt,
+                currency: leg.currency,
+                rate: leg.rate,
+                description: `صرف باقي عملة (${leg.currency}) من ${leg.realTreasuryName} - الكاشير: ${cashierName}`,
+              });
+              totalNetBaseUsd -= leg.currency === "USD" ? absAmt : absAmt / leg.rate;
+            }
+          });
 
-          if (netCash > 0) {
+          if (appliedReservationUsd > 0) {
             lines.push({
-              account_code: cashAcc,
-              debit: netCash,
+              account_code: resLiabilityCode,
+              debit: appliedReservationUsd,
               credit: 0,
-              currency: shiftCurrency,
-              rate: shiftRate,
-              description: `مبيعات المطعم (نقدي) - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+              currency: "USD",
+              rate: 1,
+              description: `تسوية حجز ${settledReservationRecord?.reservation_number || ""} (${settledReservationRecord?.customer_name || ""}) في وردية المطعم (أُودع بالخزينة مسبقاً)`,
+            });
+            totalNetBaseUsd += appliedReservationUsd;
+          }
+
+          const creditRevenueUsd = Number(Math.max(0, totalNetBaseUsd).toFixed(2));
+          if (creditRevenueUsd > 0) {
+            lines.push({
+              account_code: "401000",
+              debit: 0,
+              credit: creditRevenueUsd,
+              currency: "USD",
+              rate: 1,
+              description: `إيرادات مبيعات المطعم - الكاشير: ${cashierName} - التاريخ: ${shiftDate} (${activeShift.shift_number})`,
             });
           }
-          if (netCard > 0) {
+        } else {
+          // Legacy fallback (tests / manually edited shift totals without wallet movements)
+          const pb = activeShift.payment_breakdown || { cash: 0, card: 0, wallet: 0 };
+          const rawSum = (Number(pb.cash) || 0) + (Number(pb.card) || 0) + (Number(pb.wallet) || 0);
+          const cashAcc = linkedRestTreasury?.account_code || "101000";
+
+          if (rawSum > 0 && netSales > 0) {
+            const ratio = netSales / rawSum;
+            const rawNetCash = Number(((Number(pb.cash) || 0) * ratio).toFixed(2));
+            const netCash = Math.max(0, Number((rawNetCash - appliedReservationUsd).toFixed(2)));
+            const netCard = Number(((Number(pb.card) || 0) * ratio).toFixed(2));
+            const netWallet = Number(Math.max(0, netSales - rawNetCash - netCard).toFixed(2));
+
+            if (netCash > 0) {
+              lines.push({
+                account_code: cashAcc,
+                debit: netCash,
+                credit: 0,
+                currency: shiftCurrency,
+                rate: shiftRate,
+                description: `مبيعات المطعم (نقدي) - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+              });
+            }
+            if (netCard > 0) {
+              lines.push({
+                account_code: "102000",
+                debit: netCard,
+                credit: 0,
+                currency: shiftCurrency,
+                rate: shiftRate,
+                description: `مبيعات المطعم (بطاقة) - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+              });
+            }
+            if (netWallet > 0) {
+              lines.push({
+                account_code: "103000",
+                debit: netWallet,
+                credit: 0,
+                currency: shiftCurrency,
+                rate: shiftRate,
+                description: `مبيعات المطعم (محفظة) - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+              });
+            }
+          } else if (netSales > 0) {
+            const netCashOnly = Math.max(0, Number((netSales - appliedReservationUsd).toFixed(2)));
+            if (netCashOnly > 0) {
+              lines.push({
+                account_code: cashAcc,
+                debit: netCashOnly,
+                credit: 0,
+                currency: shiftCurrency,
+                rate: shiftRate,
+                description: `صافي مبيعات المطعم - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+              });
+            }
+          }
+
+          if (appliedReservationUsd > 0) {
             lines.push({
-              account_code: "102000",
-              debit: netCard,
+              account_code: resLiabilityCode,
+              debit: appliedReservationUsd,
               credit: 0,
               currency: shiftCurrency,
               rate: shiftRate,
-              description: `مبيعات المطعم (بطاقة) - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+              description: `تسوية حجز ${settledReservationRecord?.reservation_number || ""} (${settledReservationRecord?.customer_name || ""}) في وردية المطعم (أُودع بالخزينة مسبقاً)`,
             });
           }
-          if (netWallet > 0) {
+
+          const totalDebits = lines.reduce((sum, l) => sum + Number(l.debit || 0), 0);
+          if (totalDebits > 0) {
             lines.push({
-              account_code: "103000",
-              debit: netWallet,
-              credit: 0,
+              account_code: "401000",
+              debit: 0,
+              credit: Number(totalDebits.toFixed(2)),
               currency: shiftCurrency,
               rate: shiftRate,
-              description: `مبيعات المطعم (محفظة) - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
-            });
-          }
-        } else if (netSales > 0) {
-          const netCashOnly = Math.max(0, Number((netSales - appliedReservationUsd).toFixed(2)));
-          if (netCashOnly > 0) {
-            lines.push({
-              account_code: cashAcc,
-              debit: netCashOnly,
-              credit: 0,
-              currency: shiftCurrency,
-              rate: shiftRate,
-              description: `صافي مبيعات المطعم - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+              description: `إيرادات مبيعات المطعم - الكاشير: ${cashierName} - التاريخ: ${shiftDate} (${activeShift.shift_number})`,
             });
           }
         }
 
-        if (appliedReservationUsd > 0) {
-          lines.push({
-            account_code: resLiabilityCode,
-            debit: appliedReservationUsd,
-            credit: 0,
-            currency: shiftCurrency,
-            rate: shiftRate,
-            description: `تسوية حجز ${settledReservationRecord?.reservation_number || ""} (${settledReservationRecord?.customer_name || ""}) في وردية المطعم (أُودع بالخزينة مسبقاً)`,
-          });
-        }
-
-        const totalDebits = lines.reduce((sum, l) => sum + Number(l.debit || 0), 0);
-        if (totalDebits > 0) {
-          lines.push({
-            account_code: "401000",
-            debit: 0,
-            credit: Number(totalDebits.toFixed(2)),
-            currency: shiftCurrency,
-            rate: shiftRate,
-            description: `إيرادات مبيعات المطعم - الكاشير: ${cashierName} - التاريخ: ${shiftDate} (${activeShift.shift_number})`,
-          });
-
+        if (lines.length >= 2) {
           try {
             const je = this.addJournalEntry(
               `مبيعات المطعم - التاريخ: ${shiftDate} - الكاشير: ${cashierName} (${activeShift.shift_number})`,
               lines,
               consolidatedRef,
-              shiftCurrency,
+              walletAccountingLegs.length > 0 ? "USD" : shiftCurrency,
               shiftDate,
             );
-            activeShift.generated_journal_refs = [je.reference || je.id];
+            activeShift.generated_journal_refs = [
+              ...(activeShift.generated_journal_refs || []),
+              je.reference || je.id,
+            ];
           } catch (err) {
             console.warn("Could not post consolidated restaurant shift journal entry:", err);
           }
@@ -12407,7 +12787,6 @@ export class ERPStore {
       }
     }
 
-    // Requirement 2: Do NOT open a new shift automatically upon closing
     if (this.state.restaurantActiveShift?.id === activeShift.id) {
       this.state.restaurantActiveShift = null;
     }
@@ -12425,7 +12804,7 @@ export class ERPStore {
       cashier_name: activeShift.cashier_name,
       cashier_id: activeShift.cashier_id,
       performed_by: this.state.currentUser || activeShift.cashier_name,
-      details: `تم إغلاق وردية المطعم (${activeShift.shift_number}) وترحيل قيد مبيعات المطعم الموحد لدفتر الأستاذ`,
+      details: `تم إغلاق وردية المطعم (${activeShift.shift_number}) وترحيل محافظ العملات للخزائن المرتبطة وقيد المبيعات الموحد لدفتر الأستاذ`,
       metadata: {
         end_at: activeShift.end_at,
         closing_notes: closingNotes,
@@ -12434,6 +12813,8 @@ export class ERPStore {
         total_refunds: activeShift.total_refunds,
         net_total: activeShift.net_total,
         payment_breakdown: activeShift.payment_breakdown,
+        destination_transfers: destinationTransfers,
+        operational_balances: opBalancesAtClose,
       },
     });
 
@@ -12441,7 +12822,7 @@ export class ERPStore {
     this.logAction(
       "POS",
       "إغلاق وردية مطعم",
-      `تم إغلاق وردية المطعم (${activeShift.shift_number}) وترحيل قيد مبيعات المطعم الموحد لدفتر الأستاذ`,
+      `تم إغلاق وردية المطعم (${activeShift.shift_number}) وترحيل محافظ العملات وقيد مبيعات المطعم الموحد لدفتر الأستاذ`,
       "UPDATE",
     );
     return activeShift;
@@ -12585,7 +12966,8 @@ export class ERPStore {
     }
 
     const currentShift = this.getActiveRestaurantShift() || this.getOrCreateActiveRestaurantShift();
-    const currency = payload.currency || "EGP";
+    const origMovementPreview = currentShift.wallet_movements?.[orderSaleRef];
+    const currency = payload.currency || origMovementPreview?.currency || "USD";
     const paymentMethod = payload.payment_method || "cash";
     const cashierName = payload.cashier_name || currentShift.cashier_name || "كاشير المطعم";
 
@@ -12612,26 +12994,57 @@ export class ERPStore {
       currentShift.generated_journal_refs = [journalRef];
     }
 
-    // Deduct from treasury transactions (skip per-order journal entry; shift close posts consolidated net sales)
-    const targetTreasuryId =
-      payload.treasury_id ||
-      this.state.treasuries.find((t) => t.linked_to_restaurant && !t.deleted)?.id ||
-      "tr-1";
+    // Deduct from operational wallet (if open shift uses wallets) OR linked real treasury (post-close / legacy)
+    const currencyUpper = String(currency || "USD").toUpperCase();
+    const origMovement = currentShift.wallet_movements?.[orderSaleRef];
+    const usedOpenWallet =
+      currentShift.status === "open" &&
+      (!originalSaleTx || Boolean(origMovement && !origMovement.reversed));
 
-    try {
-      this.addTreasuryTransaction(
-        targetTreasuryId,
-        "refund",
-        refundAmt,
-        currency,
-        `مرتجع مبيعات المطعم - طلب رقم #${payload.order_number} - سبب: ${payload.refund_reason}`,
-        journalRef,
-        paymentMethod,
-        undefined,
-        true,
+    if (usedOpenWallet) {
+      const opWallets = this.getRestaurantOperationalTreasuries();
+      const targetWallet = opWallets.find((w) => w.currency === currencyUpper) || opWallets[0];
+      if (targetWallet) {
+        if (origMovement && !origMovement.reversed && Math.abs(refundAmt - Number(origMovement.amount || 0)) < 0.05) {
+          const usdW = opWallets.find((w) => w.currency === "USD");
+          const sspW = opWallets.find((w) => w.currency === "SSP");
+          if (usdW) usdW.balance = Number(((usdW.balance || 0) - Number(origMovement.usd || 0)).toFixed(2));
+          if (sspW) sspW.balance = Math.round((sspW.balance || 0) - Number(origMovement.ssp || 0));
+          origMovement.reversed = true;
+        } else {
+          targetWallet.balance =
+            targetWallet.currency === "SSP"
+              ? Math.round((targetWallet.balance || 0) - refundAmt)
+              : Number(((targetWallet.balance || 0) - refundAmt).toFixed(2));
+        }
+        targetWallet.updated_at = new Date().toISOString();
+      }
+    } else {
+      const matchingWallet = this.getRestaurantOperationalTreasuries().find(
+        (w) => w.currency === currencyUpper,
       );
-    } catch (err) {
-      console.error("Error adding treasury transaction for refund:", err);
+      const targetTreasuryId =
+        payload.treasury_id ||
+        originalSaleTx?.treasury_id ||
+        matchingWallet?.linked_real_treasury_id ||
+        this.state.treasuries.find((t) => t.linked_to_restaurant && !t.deleted)?.id ||
+        "tr-1";
+
+      try {
+        this.addTreasuryTransaction(
+          targetTreasuryId,
+          "refund",
+          refundAmt,
+          currency,
+          `مرتجع مبيعات المطعم - طلب رقم #${payload.order_number} - سبب: ${payload.refund_reason}`,
+          journalRef,
+          paymentMethod,
+          undefined,
+          true,
+        );
+      } catch (err) {
+        console.error("Error adding treasury transaction for refund:", err);
+      }
     }
 
     // Update shift refund totals
@@ -12814,6 +13227,14 @@ export class ERPStore {
           tx.related_entity_id !== orderRef &&
           !(typeof tx.note === "string" && tx.note.includes(`طلب رقم #${orderNum}`)),
       );
+    } else if (targetShift.wallet_movements?.[orderRef] && !targetShift.wallet_movements[orderRef].reversed) {
+      const mov = targetShift.wallet_movements[orderRef];
+      const opWallets = this.getRestaurantOperationalTreasuries();
+      const usdW = opWallets.find((w) => w.currency === "USD");
+      const sspW = opWallets.find((w) => w.currency === "SSP");
+      if (usdW) usdW.balance = Number(((usdW.balance || 0) - Number(mov.usd || 0)).toFixed(2));
+      if (sspW) sspW.balance = Math.round((sspW.balance || 0) - Number(mov.ssp || 0));
+      mov.reversed = true;
     }
 
     // Update open restaurant shift totals
@@ -13092,6 +13513,14 @@ export class ERPStore {
           tx.related_entity_id !== orderRef &&
           !(typeof tx.note === "string" && tx.note.includes(`طلب رقم #${orderNum}`)),
       );
+    } else if (targetShift.wallet_movements?.[orderRef] && !targetShift.wallet_movements[orderRef].reversed) {
+      const mov = targetShift.wallet_movements[orderRef];
+      const opWallets = this.getRestaurantOperationalTreasuries();
+      const usdW = opWallets.find((w) => w.currency === "USD");
+      const sspW = opWallets.find((w) => w.currency === "SSP");
+      if (usdW) usdW.balance = Number(((usdW.balance || 0) - Number(mov.usd || 0)).toFixed(2));
+      if (sspW) sspW.balance = Math.round((sspW.balance || 0) - Number(mov.ssp || 0));
+      mov.reversed = true;
     }
 
     // Update open restaurant shift monetary totals (order stays recorded with value 0.00; inventory untouched)

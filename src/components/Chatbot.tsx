@@ -59,6 +59,7 @@ import { authService } from "@/features/auth/services/authService";
 import { PERMISSIONS_UPDATED_EVENT } from "@/shared/services/userAuthorization";
 import { supabase } from "@/integrations/supabase/client";
 import { cn } from "@/lib/utils";
+import { initGlobalAlertAudioUnlock, playAlertSound } from "@/shared/services/alertSounds";
 
 export interface MessengerAttachment {
   id: string;
@@ -326,46 +327,14 @@ function formatRelativeTimeAr(isoString: string): string {
   }
 }
 
-// Synthesized Messenger Pop/Chime Notification via Web Audio API
+// Distinct Messenger Pop/Marimba Chime via central alertSounds engine
 export function playMessengerNotificationChime(): void {
   if (typeof window === "undefined") return;
   try {
     if (localStorage.getItem(MESSENGER_SOUND_MUTED_KEY) === "1") return;
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-
-    const now = ctx.currentTime;
-    // Tone 1: soft bright pop (587.33 Hz - D5)
-    const osc1 = ctx.createOscillator();
-    const gain1 = ctx.createGain();
-    osc1.type = "sine";
-    osc1.frequency.setValueAtTime(587.33, now);
-    osc1.frequency.exponentialRampToValueAtTime(880, now + 0.09);
-    gain1.gain.setValueAtTime(0.001, now);
-    gain1.gain.exponentialRampToValueAtTime(0.16, now + 0.02);
-    gain1.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-    osc1.connect(gain1);
-    gain1.connect(ctx.destination);
-    osc1.start(now);
-    osc1.stop(now + 0.19);
-
-    // Tone 2: harmonic chime (1174.66 Hz - D6)
-    const osc2 = ctx.createOscillator();
-    const gain2 = ctx.createGain();
-    osc2.type = "triangle";
-    osc2.frequency.setValueAtTime(1174.66, now + 0.08);
-    gain2.gain.setValueAtTime(0.001, now + 0.08);
-    gain2.gain.exponentialRampToValueAtTime(0.12, now + 0.1);
-    gain2.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-    osc2.connect(gain2);
-    gain2.connect(ctx.destination);
-    osc2.start(now + 0.08);
-    osc2.stop(now + 0.35);
-
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 500);
+    playAlertSound("chat_message", {
+      vibratePattern: [90, 50, 90],
+    });
   } catch {
     // Ignore audio context autoplay restriction errors
   }
@@ -1245,6 +1214,7 @@ export function Chatbot() {
 
   // Load persisted messages from IndexedDB on mount and purge all legacy default/seed messages
   useEffect(() => {
+    initGlobalAlertAudioUnlock();
     let mounted = true;
     loadMessagesFromIDB().then((stored) => {
       if (!mounted) return;

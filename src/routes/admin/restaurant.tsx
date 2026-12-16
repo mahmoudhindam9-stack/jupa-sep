@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   Grid3X3,
   History,
+  Landmark,
   Lock,
   Package,
   Play,
@@ -38,6 +39,7 @@ import { erpStore, RestaurantShift } from "@/shared/services/erpStore";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
 import { RestaurantShiftLauncherModal } from "@/components/restaurant/RestaurantShiftLauncherModal";
 import { RestaurantShiftClosingReportModal } from "@/components/restaurant/RestaurantShiftClosingReportModal";
+import { RestaurantOperationalTreasuriesModal } from "@/components/restaurant/RestaurantOperationalTreasuriesModal";
 import { QualityControlReportsView } from "@/components/restaurant/QualityControlReportsView";
 import { ShiftAuditLogViewerModal } from "@/components/admin/ShiftAuditLogViewerModal";
 import { menuService } from "@/features/menu/services/menuService";
@@ -152,6 +154,7 @@ function RestaurantHubPage() {
   const [viewingClosedShift, setViewingClosedShift] = useState<RestaurantShift | null>(null);
   const [selectedShiftForAudit, setSelectedShiftForAudit] = useState<RestaurantShift | null>(null);
   const [isShiftAuditLogOpen, setIsShiftAuditLogOpen] = useState(false);
+  const [isRestaurantTreasuriesModalOpen, setIsRestaurantTreasuriesModalOpen] = useState(false);
 
   const [editingShift, setEditingShift] = useState<RestaurantShift | null>(null);
   const [editShiftNumber, setEditShiftNumber] = useState("");
@@ -392,6 +395,20 @@ function RestaurantHubPage() {
         "inventory_view",
         "production",
         "production_view",
+      ],
+    },
+    {
+      title: "إعدادات وربط محافظ الكاشير",
+      icon: Landmark,
+      color: "from-emerald-500/20 to-teal-500/20 text-emerald-600 dark:text-emerald-400",
+      badge: `${(erpState.restaurantOperationalTreasuries || erpStore.getRestaurantOperationalTreasuries()).filter((w) => Boolean(w.linked_real_treasury_id)).length}/${(erpState.restaurantOperationalTreasuries || erpStore.getRestaurantOperationalTreasuries()).length} مربوطة`,
+      onClick: () => setIsRestaurantTreasuriesModalOpen(true),
+      permissionKeys: [
+        "pos",
+        "pos_access",
+        "treasury",
+        "treasury_view",
+        "restaurant_open_shift",
       ],
     },
   ].filter((m) => hasAnyRequestedPermission(activePerms, m.permissionKeys));
@@ -867,6 +884,11 @@ function RestaurantHubPage() {
         onClose={() => setIsShiftAuditLogOpen(false)}
         initialShiftId={selectedShiftForAudit?.id}
         initialShiftType="restaurant"
+      />
+
+      <RestaurantOperationalTreasuriesModal
+        isOpen={isRestaurantTreasuriesModalOpen}
+        onClose={() => setIsRestaurantTreasuriesModalOpen(false)}
       />
 
       {editingShift && (

@@ -22,6 +22,7 @@ import { printAccountingDocument, printRawHtml } from "@/shared/utils/printAccou
 import { Order } from "@/shared/types";
 import { menuService } from "@/features/menu/services/menuService";
 import { RestaurantShiftClosingReportModal } from "@/components/restaurant/RestaurantShiftClosingReportModal";
+import { RestaurantOperationalTreasuriesModal } from "@/components/restaurant/RestaurantOperationalTreasuriesModal";
 import {
   CashierTreasuryModals,
   getOrderCurrency,
@@ -50,6 +51,9 @@ import {
   ShieldAlert,
   Trash2,
   BadgePercent,
+  Landmark,
+  CheckCircle2,
+  AlertCircle,
 } from "lucide-react";
 import {
   Dialog,
@@ -116,6 +120,7 @@ function CashierTreasuryPage() {
   const [transferCurrency, setTransferCurrency] = useState<string>("USD");
   const [transferPaymentMethod, setTransferPaymentMethod] = useState<string>("cash");
   const [showReportPreview, setShowReportPreview] = useState<boolean>(false);
+  const [isOpWalletsModalOpen, setIsOpWalletsModalOpen] = useState<boolean>(false);
 
   const currentIdentity = getCurrentUserIdentitySync();
   const isCashier = currentIdentity.isCashier;
@@ -1019,6 +1024,16 @@ function CashierTreasuryPage() {
 
               <Button
                 size="sm"
+                variant="outline"
+                onClick={() => setIsOpWalletsModalOpen(true)}
+                className="font-bold text-xs h-8 px-3 rounded-xl flex items-center gap-1.5 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 cursor-pointer"
+              >
+                <Landmark size={13} />
+                <span>ربط محافظ الكاشير</span>
+              </Button>
+
+              <Button
+                size="sm"
                 onClick={() => {
                   setTransferCurrency("USD");
                   setTransferPaymentMethod("cash");
@@ -1133,6 +1148,73 @@ function CashierTreasuryPage() {
                 className="h-8 text-[11px] rounded-xl bg-background px-2"
               />
             </div>
+          </div>
+        </div>
+
+        {/* Operational Currency Wallets Strip (Like Park Cashier Treasury) */}
+        <div className="bg-card border border-border rounded-2xl p-3 shadow-xs space-y-2">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <Landmark size={15} className="text-emerald-600" />
+              <h2 className="text-xs sm:text-sm font-black text-foreground">
+                محافظ كاشير المطعم التشغيلية (تُرحّل تلقائياً للخزائن المربوطة عند إغلاق الوردية)
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsOpWalletsModalOpen(true)}
+              className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+            >
+              تعديل ربط الخزائن
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {(erpState.restaurantOperationalTreasuries ||
+              erpStore.getRestaurantOperationalTreasuries()
+            ).map((wallet: any) => {
+              const linkedSafe = (erpState.treasuries || []).find(
+                (t: any) => t.id === wallet.linked_real_treasury_id && !t.deleted,
+              );
+              return (
+                <div
+                  key={wallet.id}
+                  onClick={() => setIsOpWalletsModalOpen(true)}
+                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 cursor-pointer transition ${
+                    linkedSafe
+                      ? "bg-emerald-500/5 border-emerald-500/25 hover:border-emerald-500/50"
+                      : "bg-amber-500/5 border-amber-500/40 hover:border-amber-500/70"
+                  }`}
+                >
+                  <div className="space-y-0.5 text-right">
+                    <div className="text-xs font-black text-foreground">{wallet.name_ar}</div>
+                    <div className="flex items-center gap-1 text-[11px] font-bold">
+                      {linkedSafe ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                          <CheckCircle2 size={12} />
+                          ↳ ترحيل إلى: {linkedSafe.name_ar}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
+                          <AlertCircle size={12} />
+                          غير مربوطة بخزنة — اضغط للربط
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-left font-mono shrink-0">
+                    <div className="text-sm sm:text-base font-black text-foreground">
+                      {Number(wallet.balance || 0).toLocaleString("en-US", {
+                        minimumFractionDigits: wallet.currency === "SSP" ? 0 : 2,
+                        maximumFractionDigits: wallet.currency === "SSP" ? 0 : 2,
+                      })}{" "}
+                      <span className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                        {wallet.currency}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 
@@ -1909,6 +1991,11 @@ function CashierTreasuryPage() {
         setShowReportPreview={setShowReportPreview}
         reportData={reportData}
         handleConfirmPrint={handleConfirmPrint}
+      />
+
+      <RestaurantOperationalTreasuriesModal
+        isOpen={isOpWalletsModalOpen}
+        onClose={() => setIsOpWalletsModalOpen(false)}
       />
     </div>
   );

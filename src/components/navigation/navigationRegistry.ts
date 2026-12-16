@@ -669,7 +669,9 @@ export const NAVIGATION_DEPARTMENTS: NavDepartment[] = [
               s.includes("tab=system") ||
               s.includes("tab=sync") ||
               s.includes("tab=github_sync") ||
-              s.includes("tab=backup_restore"))),
+              s.includes("tab=backup_restore") ||
+              s.includes("tab=lan_network") ||
+              s.includes("tab=alert_sounds"))),
       },
       {
         id: "sys-reports",

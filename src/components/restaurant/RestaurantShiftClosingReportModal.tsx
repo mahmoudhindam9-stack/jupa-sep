@@ -230,6 +230,7 @@ export function RestaurantShiftClosingReportModal({
       if (amt <= 0) return;
       const pm = (o.payment_method || "cash").toLowerCase();
       const isCard = pm.includes("card") || pm.includes("بطاقة") || pm.includes("شبكة") || pm.includes("visa");
+      const orderCurr = String(o.pricing_currency || currentShift.currency || "USD").toUpperCase();
       shiftEntryList.push({
         id: `SHIFT-ORD-${o.id}`,
         date: (o.created_at || currentShift.start_at || new Date().toISOString()).split("T")[0],
@@ -237,15 +238,17 @@ export function RestaurantShiftClosingReportModal({
         reference: refCode,
         total_debit: amt,
         total_credit: amt,
+        currency: orderCurr,
         status: "posted",
         created_by: currentShift.cashier_name,
         lines: [
           {
             id: `L1-${o.id}`,
             account_code: isCard ? "1102" : "1101",
-            account_name: isCard ? "البنك / الشبكة" : "الصندوق / الخزينة النقدية",
+            account_name: isCard ? "البنك / الشبكة" : "محفظة الكاشير",
             debit: amt,
             credit: 0,
+            currency: orderCurr,
           },
           {
             id: `L2-${o.id}`,
@@ -253,6 +256,7 @@ export function RestaurantShiftClosingReportModal({
             account_name: "إيرادات مبيعات المطعم والكافيه",
             debit: 0,
             credit: amt,
+            currency: orderCurr,
           },
         ],
       });
@@ -375,10 +379,27 @@ export function RestaurantShiftClosingReportModal({
       ? new Date(currentShift.end_at).toLocaleString("ar-EG")
       : new Date().toLocaleString("ar-EG");
 
+    const shiftCurrLabel = String(currentShift.currency || "USD").toUpperCase();
+    const opWalletsPrintHtml = (currentShift.destination_transfers || [])
+      .map(
+        (tr) => `
+        <tr style="border-bottom: 1px solid #cbd5e1; font-size: 11px;">
+          <td style="padding: 6px 8px; font-weight: bold;">${tr.op_treasury_name}</td>
+          <td style="padding: 6px 8px;">${tr.real_treasury_name}</td>
+          <td style="padding: 6px 8px; text-align: left; font-family: monospace; font-weight: bold; color: #047857;">
+            ${tr.currency === "USD" ? `$${Number(tr.amount).toLocaleString()} USD` : `${Number(tr.amount).toLocaleString()} SSP`}
+          </td>
+          <td style="padding: 6px 8px; text-align: center; font-family: monospace;">${tr.journal_ref || "-"}</td>
+        </tr>
+      `,
+      )
+      .join("");
+
     const ordersRowsHtml = shiftOrders
       .map((o: any, idx: number) => {
         const timeStr = o.created_at ? new Date(o.created_at).toLocaleTimeString("ar-EG") : "--";
         const itemsCount = o.items ? o.items.length : 0;
+        const rowCurr = String(o.pricing_currency || shiftCurrLabel).toUpperCase();
         return `
           <tr style="border-bottom: 1px solid #e2e8f0; font-size: 11px;">
             <td style="padding: 6px 8px; text-align: center;">${idx + 1}</td>
@@ -387,7 +408,7 @@ export function RestaurantShiftClosingReportModal({
             <td style="padding: 6px 8px; text-align: center;">${o.order_type === "dine_in" ? "صالة" : o.order_type === "takeaway" ? "تيك أواي" : "توصيل"}</td>
             <td style="padding: 6px 8px; text-align: center;">${itemsCount} أصناف</td>
             <td style="padding: 6px 8px; text-align: center;">${o.payment_method === "card" ? "بطاقة / شبكة" : o.payment_method === "wallet" ? "محفظة إلكترونية" : "نقدي"}</td>
-            <td style="padding: 6px 8px; text-align: left; font-family: monospace; font-weight: bold;">${Number(o.total || 0).toLocaleString()} EGP</td>
+            <td style="padding: 6px 8px; text-align: left; font-family: monospace; font-weight: bold;">${Number(o.total || 0).toLocaleString()} ${rowCurr}</td>
           </tr>
         `;
       })
@@ -396,6 +417,7 @@ export function RestaurantShiftClosingReportModal({
     const refundsRowsHtml = shiftRefunds
       .map((r, idx) => {
         const timeStr = new Date(r.created_at).toLocaleTimeString("ar-EG");
+        const refCurr = String(r.currency || shiftCurrLabel).toUpperCase();
         return `
           <tr style="border-bottom: 1px solid #fecdd3; background-color: #fff1f2; font-size: 11px;">
             <td style="padding: 6px 8px; text-align: center; color: #e11d48; font-weight: bold;">مرتجع #${idx + 1}</td>
@@ -404,14 +426,14 @@ export function RestaurantShiftClosingReportModal({
             <td style="padding: 6px 8px; text-align: center;">${r.cashier_name}</td>
             <td style="padding: 6px 8px; text-align: right; color: #be123c;">${r.refund_reason}</td>
             <td style="padding: 6px 8px; text-align: center; font-family: monospace;">${r.journal_ref || "-"}</td>
-            <td style="padding: 6px 8px; text-align: left; font-family: monospace; font-weight: bold; color: #e11d48;">-${Number(r.refund_amount).toLocaleString()} EGP</td>
+            <td style="padding: 6px 8px; text-align: left; font-family: monospace; font-weight: bold; color: #e11d48;">-${Number(r.refund_amount).toLocaleString()} ${refCurr}</td>
           </tr>
         `;
       })
       .join("");
 
     const journalEntriesHtml = shiftJournalEntries
-      .map((je, jeIdx) => {
+      .map((je) => {
         const linesHtml = je.lines
           .map(
             (l) => `
@@ -424,7 +446,7 @@ export function RestaurantShiftClosingReportModal({
             <td style="padding: 4px 6px; text-align: left; font-family: monospace; color: ${l.credit > 0 ? "#b91c1c" : "#94a3b8"}; font-weight: ${l.credit > 0 ? "bold" : "normal"};">
               ${l.credit > 0 ? l.credit.toLocaleString() : "-"}
             </td>
-            <td style="padding: 4px 6px; text-align: center; font-size: 10px;">${l.currency || "EGP"}</td>
+            <td style="padding: 4px 6px; text-align: center; font-size: 10px;">${l.currency || shiftCurrLabel}</td>
           </tr>
         `,
           )
@@ -499,25 +521,25 @@ export function RestaurantShiftClosingReportModal({
         <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 20px;">
           <div style="border: 1px solid #bfdbfe; background-color: #eff6ff; border-radius: 8px; padding: 10px; text-align: center;">
             <div style="font-size: 11px; color: #1e40af; font-weight: bold;">إجمالي المبيعات (Gross)</div>
-            <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #1e3a8a; margin-top: 2px;">${grossSales.toLocaleString()} EGP</div>
+            <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #1e3a8a; margin-top: 2px;">${grossSales.toLocaleString()} ${shiftCurrLabel}</div>
             <div style="font-size: 10px; color: #60a5fa;">${shiftOrders.length} طلبات مبيعات</div>
           </div>
 
           <div style="border: 1px solid #fecdd3; background-color: #fff1f2; border-radius: 8px; padding: 10px; text-align: center;">
             <div style="font-size: 11px; color: #be123c; font-weight: bold;">إجمالي المرتجعات (Refunds)</div>
-            <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #e11d48; margin-top: 2px;">-${totalRefundsAmount.toLocaleString()} EGP</div>
+            <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #e11d48; margin-top: 2px;">-${totalRefundsAmount.toLocaleString()} ${shiftCurrLabel}</div>
             <div style="font-size: 10px; color: #f43f5e;">${shiftRefunds.length} حركة مسترجعة</div>
           </div>
 
           <div style="border: 1px solid #bbf7d0; background-color: #f0fdf4; border-radius: 8px; padding: 10px; text-align: center;">
             <div style="font-size: 11px; color: #166534; font-weight: bold;">صافي الإيراد (Net Revenue)</div>
-            <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #15803d; margin-top: 2px;">${netSalesAmount.toLocaleString()} EGP</div>
+            <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #15803d; margin-top: 2px;">${netSalesAmount.toLocaleString()} ${shiftCurrLabel}</div>
             <div style="font-size: 10px; color: #4ade80;">بعد خصم المرتجعات</div>
           </div>
 
           <div style="border: 1px solid #fed7aa; background-color: #fff7ed; border-radius: 8px; padding: 10px; text-align: center;">
             <div style="font-size: 11px; color: #9a3412; font-weight: bold;">الرصيد الافتتاحي</div>
-            <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #c2410c; margin-top: 2px;">${Number(currentShift.opening_balance || 0).toLocaleString()} EGP</div>
+            <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #c2410c; margin-top: 2px;">${Number(currentShift.opening_balance || 0).toLocaleString()} ${shiftCurrLabel}</div>
             <div style="font-size: 10px; color: #fb923c;">عهدة الدرج</div>
           </div>
         </div>
@@ -610,6 +632,30 @@ export function RestaurantShiftClosingReportModal({
           </table>
         </div>
 
+        ${
+          opWalletsPrintHtml
+            ? `
+        <div style="margin-bottom: 24px;">
+          <h2 style="font-size: 14px; font-weight: 800; border-bottom: 2px solid #0d9488; padding-bottom: 4px; margin-bottom: 8px; color: #0f766e;">
+            ترحيل محافظ العملات التشغيلية إلى الخزائن المرتبطة
+          </h2>
+          <table style="width: 100%; border-collapse: collapse;">
+            <thead>
+              <tr style="background-color: #f0fdfa; font-size: 11px; color: #0f766e; border-bottom: 1px solid #99f6e4;">
+                <th style="padding: 6px 8px; text-align: right;">محفظة الكاشير</th>
+                <th style="padding: 6px 8px; text-align: right;">الخزينة المستهدفة</th>
+                <th style="padding: 6px 8px; text-align: left;">المبلغ المرحل</th>
+                <th style="padding: 6px 8px; text-align: center;">مرجع القيد</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${opWalletsPrintHtml}
+            </tbody>
+          </table>
+        </div>`
+            : ""
+        }
+
         <!-- Section 3: Generated Double-Entry Accounting Journal Entries -->
         <div style="margin-bottom: 24px;">
           <h2 style="font-size: 14px; font-weight: 800; border-bottom: 2px solid #059669; padding-bottom: 4px; margin-bottom: 8px; color: #065f46;">
@@ -690,33 +736,34 @@ export function RestaurantShiftClosingReportModal({
           </div>
         </DialogHeader>
 
-        {/* Compact KPI Strip (No explanatory subtitles) */}
+        {/* Compact KPI Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <div className="px-3 py-2 rounded-xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900 flex items-center justify-between">
             <span className="text-xs text-blue-700 dark:text-blue-300 font-bold">المبيعات</span>
             <span className="text-sm font-black font-mono text-blue-900 dark:text-blue-100">
-              {grossSales.toLocaleString()} EGP
+              {grossSales.toLocaleString()} {currentShift?.currency || "USD"}
             </span>
           </div>
 
           <div className="px-3 py-2 rounded-xl bg-rose-50/70 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900 flex items-center justify-between">
             <span className="text-xs text-rose-700 dark:text-rose-300 font-bold">المرتجعات</span>
             <span className="text-sm font-black font-mono text-rose-900 dark:text-rose-100">
-              -{totalRefundsAmount.toLocaleString()} EGP
+              -{totalRefundsAmount.toLocaleString()} {currentShift?.currency || "USD"}
             </span>
           </div>
 
           <div className="px-3 py-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 flex items-center justify-between">
             <span className="text-xs text-emerald-700 dark:text-emerald-300 font-bold">الصافي</span>
             <span className="text-sm font-black font-mono text-emerald-900 dark:text-emerald-100">
-              {netSalesAmount.toLocaleString()} EGP
+              {netSalesAmount.toLocaleString()} {currentShift?.currency || "USD"}
             </span>
           </div>
 
           <div className="px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900 flex items-center justify-between">
             <span className="text-xs text-amber-700 dark:text-amber-300 font-bold">الافتتاحي</span>
             <span className="text-sm font-black font-mono text-amber-900 dark:text-amber-100">
-              {Number(currentShift?.opening_balance || 0).toLocaleString()} EGP
+              {Number(currentShift?.opening_balance || 0).toLocaleString()}{" "}
+              {currentShift?.currency || "USD"}
             </span>
           </div>
         </div>
@@ -731,7 +778,7 @@ export function RestaurantShiftClosingReportModal({
                 : "text-muted-foreground hover:text-foreground hover:bg-muted"
             }`}
           >
-            ملخص التحصيل
+            ملخص التحصيل والمحافظ
           </button>
           <button
             onClick={() => setActiveTab("transactions")}
@@ -760,25 +807,75 @@ export function RestaurantShiftClosingReportModal({
         {/* TAB 1: SUMMARY */}
         {activeTab === "summary" && (
           <div className="space-y-3">
+            {/* Operational Currency Wallets & Destination Transfers */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {currentShift?.status === "closed" &&
+              Array.isArray(currentShift.destination_transfers) &&
+              currentShift.destination_transfers.length > 0 ? (
+                currentShift.destination_transfers.map((tr) => (
+                  <div
+                    key={tr.op_treasury_id}
+                    className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div>
+                      <div className="font-black text-foreground">{tr.op_treasury_name}</div>
+                      <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                        تم الترحيل تلقائياً ← {tr.real_treasury_name}
+                      </div>
+                    </div>
+                    <span className="font-mono font-black text-sm text-emerald-700 dark:text-emerald-300">
+                      {tr.currency === "USD"
+                        ? `$${Number(tr.amount).toLocaleString()}`
+                        : `${Number(tr.amount).toLocaleString()} SSP`}
+                    </span>
+                  </div>
+                ))
+              ) : (
+                erpStore.getRestaurantOperationalTreasuries().map((w) => {
+                  const linkedSafe = erpStore
+                    .getState()
+                    .treasuries.find((t) => !t.deleted && t.id === w.linked_real_treasury_id);
+                  return (
+                    <div
+                      key={w.id}
+                      className="p-2.5 rounded-xl bg-muted/40 border border-border flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div>
+                        <div className="font-black text-foreground">{w.name_ar}</div>
+                        <div className="text-[11px] font-bold text-muted-foreground">
+                          الخزينة المرتبطة للترحيل: {linkedSafe?.name_ar || "غير مربوطة !"}
+                        </div>
+                      </div>
+                      <span className="font-mono font-black text-sm text-primary">
+                        {w.currency === "USD"
+                          ? `$${Number(w.balance || 0).toLocaleString()}`
+                          : `${Number(w.balance || 0).toLocaleString()} SSP`}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div className="p-3 rounded-xl bg-muted/40 border border-border flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">💵 نقدي</span>
                 <span className="font-mono font-black text-sm text-foreground">
-                  {(paymentBreakdown.cash || 0).toLocaleString()} EGP
+                  {(paymentBreakdown.cash || 0).toLocaleString()} {currentShift?.currency || "USD"}
                 </span>
               </div>
 
               <div className="p-3 rounded-xl bg-muted/40 border border-border flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">💳 بطاقة بنكية</span>
                 <span className="font-mono font-black text-sm text-foreground">
-                  {(paymentBreakdown.card || 0).toLocaleString()} EGP
+                  {(paymentBreakdown.card || 0).toLocaleString()} {currentShift?.currency || "USD"}
                 </span>
               </div>
 
               <div className="p-3 rounded-xl bg-muted/40 border border-border flex items-center justify-between">
                 <span className="text-xs font-bold text-foreground">📱 محفظة</span>
                 <span className="font-mono font-black text-sm text-foreground">
-                  {(paymentBreakdown.wallet || 0).toLocaleString()} EGP
+                  {(paymentBreakdown.wallet || 0).toLocaleString()} {currentShift?.currency || "USD"}
                 </span>
               </div>
             </div>
