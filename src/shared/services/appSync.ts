@@ -2034,6 +2034,29 @@ export function createAppSync(queryClient: QueryClient) {
     emitSyncStatusChanged();
   };
 
+  // Resume cloud sync immediately after authentication is restored. Supabase invokes
+  // auth callbacks synchronously, so defer the follow-up request to avoid callback deadlocks.
+  const {
+    data: { subscription: authSubscription },
+  } = supabase.auth.onAuthStateChange((event, session) => {
+    hasCloudSession = Boolean(session?.user?.id);
+    emitSyncStatusChanged();
+
+    const hasQueuedLocalWork = hasLocalUnsyncedMutation || hasPendingOfflineChanges();
+    if (session?.user?.id && (event === "INITIAL_SESSION" || event === "SIGNED_IN" || hasQueuedLocalWork)) {
+      window.setTimeout(() => {
+        void syncNowWithCloud().catch((error) => {
+          console.warn("[AppSync] Sync after authentication restoration failed:", error);
+          setPendingOfflineChanges(true);
+          emitSyncStatusChanged();
+        });
+      }, 0);
+    } else if (!session?.user?.id && hasQueuedLocalWork) {
+      setPendingOfflineChanges(true);
+      emitSyncStatusChanged();
+    }
+  });
+
   window.addEventListener("storage", onStorage);
   window.addEventListener(SYNC_EVENT, onCustomSync);
   window.addEventListener("erp-store-saved", scheduleCloudAndRealtimePush);
@@ -2193,6 +2216,7 @@ export function createAppSync(queryClient: QueryClient) {
     window.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("online", onOnline);
     window.removeEventListener("offline", onOffline);
+    authSubscription?.unsubscribe();
     window.clearInterval(pulse);
     window.clearInterval(cloudInterval);
     window.clearInterval(lanSyncInterval);
