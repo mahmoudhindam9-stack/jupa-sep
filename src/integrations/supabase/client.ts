@@ -156,14 +156,17 @@ function createSupabaseClient() {
     throw new Error(message);
   }
 
-export type SupabaseAuthStorageWindow = Pick<Window, "localStorage" | "sessionStorage">;
+
 
 /**
  * Keeps Supabase's rotating access/refresh token pair in exactly one storage area.
  * When "Remember me" is disabled, sessionStorage is authoritative and stale
  * localStorage tokens must never shadow the newer session token.
  */
-export function createSupabaseAuthStorage(storageWindow: SupabaseAuthStorageWindow) {
+export function createSupabaseAuthStorage(storageWindow: {
+  localStorage: Storage;
+  sessionStorage: Storage;
+}) {
   const rememberSession = () => storageWindow.localStorage.getItem("remember_me") !== "false";
 
   return {
