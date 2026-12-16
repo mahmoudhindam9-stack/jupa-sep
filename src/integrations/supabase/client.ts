@@ -97,6 +97,43 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
   };
 }
 
+/**
+ * Keeps Supabase's rotating access/refresh token pair in exactly one storage area.
+ * When "Remember me" is disabled, sessionStorage is authoritative and stale
+ * localStorage tokens must never shadow the newer session token.
+ */
+export function createSupabaseAuthStorage(storageWindow: {
+  localStorage: Storage;
+  sessionStorage: Storage;
+}) {
+  const rememberSession = () => storageWindow.localStorage.getItem("remember_me") !== "false";
+
+  return {
+    getItem(key: string) {
+      if (rememberSession()) {
+        return storageWindow.localStorage.getItem(key) ?? storageWindow.sessionStorage.getItem(key);
+      }
+      return storageWindow.sessionStorage.getItem(key);
+    },
+    setItem(key: string, value: string) {
+      if (rememberSession()) {
+        storageWindow.sessionStorage.removeItem(key);
+        storageWindow.localStorage.setItem(key, value);
+      } else {
+        storageWindow.localStorage.removeItem(key);
+        storageWindow.sessionStorage.setItem(key, value);
+      }
+    },
+    removeItem(key: string) {
+      storageWindow.localStorage.removeItem(key);
+      storageWindow.sessionStorage.removeItem(key);
+    },
+  };
+}
+
+const customStorage =
+  typeof window !== "undefined" ? createSupabaseAuthStorage(window) : undefined;
+
 function createSupabaseClient() {
   const DEFAULT_SUPABASE_URL = "https://myqtvbfibvgxkqwxvuru.supabase.co";
   const MYQTV_PROJECT_REF = "myqtvbfibvgxkqwxvuru";
@@ -158,42 +195,8 @@ function createSupabaseClient() {
 
 
 
-/**
- * Keeps Supabase's rotating access/refresh token pair in exactly one storage area.
- * When "Remember me" is disabled, sessionStorage is authoritative and stale
- * localStorage tokens must never shadow the newer session token.
- */
-export function createSupabaseAuthStorage(storageWindow: {
-  localStorage: Storage;
-  sessionStorage: Storage;
-}) {
-  const rememberSession = () => storageWindow.localStorage.getItem("remember_me") !== "false";
-
-  return {
-    getItem(key: string) {
-      if (rememberSession()) {
-        return storageWindow.localStorage.getItem(key) ?? storageWindow.sessionStorage.getItem(key);
-      }
-      return storageWindow.sessionStorage.getItem(key);
-    },
-    setItem(key: string, value: string) {
-      if (rememberSession()) {
-        storageWindow.sessionStorage.removeItem(key);
-        storageWindow.localStorage.setItem(key, value);
-      } else {
-        storageWindow.localStorage.removeItem(key);
-        storageWindow.sessionStorage.setItem(key, value);
-      }
-    },
-    removeItem(key: string) {
-      storageWindow.localStorage.removeItem(key);
-      storageWindow.sessionStorage.removeItem(key);
-    },
-  };
-}
-
 const customStorage =
-  typeof window !== "undefined" ? createSupabaseAuthStorage(window) : undefined;
+    typeof window !== "undefined" ? createSupabaseAuthStorage(window) : undefined;
 
   return createClient<Database>(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
     global: {
