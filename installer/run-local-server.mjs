@@ -591,7 +591,18 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
   }
 
   const releaseTag = String(latestRelease?.tag_name || "").replace(/^[vV]/, "").split("-")[0];
-  const expectedAssetName = "Restocash-ERP-Setup-" + targetVersion + ".exe";
+  const appExecutable = String(process.env.RESTOCASH_EXECUTABLE_PATH || "").trim();
+  if (!appExecutable || !path.isAbsolute(appExecutable) || !fs.existsSync(appExecutable)) {
+    throw new Error("تعذر تحديد ملف EXE المفتوح حاليًا لتحديثه في نفس المسار.");
+  }
+
+  // Keep the distribution type consistent. Portable installations must be
+  // replaced with the Portable artifact; installing Setup beside a Portable
+  // EXE would simply relaunch the old Portable copy and trigger the same
+  // update again on every launch.
+  const isPortableBuild = /portable/i.test(path.basename(appExecutable));
+  const artifactKind = isPortableBuild ? "Portable" : "Setup";
+  const expectedAssetName = "Restocash-ERP-" + artifactKind + "-" + targetVersion + ".exe";
   const matchingRelease = releaseTag === targetVersion ? latestRelease : null;
   const asset = Array.isArray(matchingRelease?.assets)
     ? matchingRelease.assets.find((item) => item?.name === expectedAssetName && typeof item?.browser_download_url === "string")
@@ -604,22 +615,24 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
       encodeURIComponent(targetVersion) + "/" + encodeURIComponent(expectedAssetName);
 
   const parentPid = Number(process.env.RESTOCASH_PARENT_PID || 0);
-  const appExecutable = String(process.env.RESTOCASH_EXECUTABLE_PATH || "").trim();
-  if (!Number.isInteger(parentPid) || parentPid <= 0 || !appExecutable || !path.isAbsolute(appExecutable)) {
-    throw new Error("تعذر تحديد مسار البرنامج المثبت لإعادة تشغيله بعد التحديث.");
+  if (!Number.isInteger(parentPid) || parentPid <= 0) {
+    throw new Error("تعذر تحديد عملية البرنامج الحالية لإغلاقها بأمان قبل التحديث.");
   }
 
   const updateDir = path.join(VAULT_DIR, "updates");
   fs.mkdirSync(updateDir, { recursive: true });
   const safeVersion = targetVersion.replace(/[^0-9A-Za-z.-]/g, "_");
-  const installerPath = path.join(updateDir, "Restocash-ERP-Setup-" + safeVersion + ".exe");
+  const installerPath = path.join(updateDir, expectedAssetName);
   const partialPath = installerPath + ".download";
-  const scriptPath = path.join(updateDir, "install-" + safeVersion + ".ps1");
+  const scriptPath = path.join(updateDir, "install-" + artifactKind.toLowerCase() + "-" + safeVersion + ".ps1");
   const logPath = path.join(VAULT_DIR, "updater-install.log");
 
   try {
     lastUpdateStatus = "downloading_installer";
-    appendUpdaterLog("Downloading " + expectedAssetName + " from " + assetDownloadUrl);
+    appendUpdaterLog(
+      "Downloading " + expectedAssetName + " for " + artifactKind.toLowerCase() +
+      " installation from " + assetDownloadUrl,
+    );
     try {
       await downloadFile(assetDownloadUrl, partialPath);
     } catch (primaryDownloadError) {
@@ -632,10 +645,10 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
 
     const stats = fs.statSync(partialPath);
     if (stats.size < 1024 * 1024) {
-      throw new Error("ملف التثبيت الذي تم تنزيله أصغر من الحجم المتوقع؛ تم رفضه.");
+      throw new Error("ملف التحديث الذي تم تنزيله أصغر من الحجم المتوقع؛ تم رفضه.");
     }
     if (Number(asset?.size) > 0 && stats.size !== Number(asset.size)) {
-      throw new Error("حجم ملف التثبيت غير مطابق لـ GitHub (" + stats.size + "/" + asset.size + " bytes).");
+      throw new Error("حجم ملف التحديث غير مطابق لـ GitHub (" + stats.size + "/" + asset.size + " bytes).");
     }
 
     const fd = fs.openSync(partialPath, "r");
@@ -650,7 +663,7 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
       const actualDigest = await hashFileSha256(partialPath);
       const expectedDigest = asset.digest.slice("sha256:".length).toLowerCase();
       if (actualDigest.toLowerCase() !== expectedDigest) {
-        throw new Error("فشل التحقق من SHA-256 لملف التحديث؛ لم يتم تشغيل المثبت.");
+        throw new Error("فشل التحقق من SHA-256 لملف التحديث؛ لم يتم تشغيله.");
       }
     }
 
@@ -662,22 +675,64 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
       "$InstallerPath = " + quotePowerShell(installerPath),
       "$AppExePath = " + quotePowerShell(appExecutable),
       "$UpdateLog = " + quotePowerShell(logPath),
+      "$TargetVersion = " + quotePowerShell(targetVersion),
+      "$IsPortable = " + (isPortableBuild ? "$true" : "$false"),
       "$ParentPid = " + parentPid,
-      "$ServerPid = " + process.pid,
+      "$ServerPid = " + Number(process.env.RESTOCASH_PARENT_PID || 0) + " - 1",
+      "$HealthUrl = 'http://127.0.0.1:4173/api/health'",
       "function Write-UpdateLog([string]$Message) { Add-Content -LiteralPath $UpdateLog -Value ((Get-Date -Format o) + ' ' + $Message) -Encoding UTF8 }",
       "try {",
-      "  Write-UpdateLog 'Waiting for Restocash ERP to close before installing.'",
+      "  Write-UpdateLog ('Waiting for Restocash ERP to close before installing v' + $TargetVersion + ' (' + $(if ($IsPortable) { 'Portable' } else { 'Setup' }) + ').')",
       "  if (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {",
       "    try { Wait-Process -Id $ParentPid -Timeout 120 -ErrorAction Stop } catch { Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }",
       "  }",
+      "  # The Electron parent normally stops its managed server on exit. Only stop",
+      "  # a listener left behind by the same packaged installation, never by name.",
       "  if ($ServerPid -gt 0) { Stop-Process -Id $ServerPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }",
-      "  Write-UpdateLog 'Starting the Windows installer silently.'",
-      "  $InstallProcess = Start-Process -FilePath $InstallerPath -ArgumentList '/S' -Wait -PassThru",
-      "  if ($InstallProcess.ExitCode -ne 0) { throw ('Installer exited with code ' + $InstallProcess.ExitCode) }",
+      "  if ($IsPortable) {",
+      "    # Replace the exact Portable EXE that was launched. Do not install a",
+      "    # separate Setup copy in AppData and then reopen the old Portable file.",
+      "    $NewExePath = $AppExePath + '.update-' + $TargetVersion",
+      "    $BackupExePath = $AppExePath + '.previous'",
+      "    Copy-Item -LiteralPath $InstallerPath -Destination $NewExePath -Force",
+      "    $NewSignature = [System.IO.File]::ReadAllBytes($NewExePath)",
+      "    if ($NewSignature.Length -lt 2 -or [System.Text.Encoding]::ASCII.GetString($NewSignature, 0, 2) -ne 'MZ') { throw 'Downloaded Portable EXE failed its MZ signature check.' }",
+      "    Remove-Item -LiteralPath $BackupExePath -Force -ErrorAction SilentlyContinue",
+      "    Move-Item -LiteralPath $AppExePath -Destination $BackupExePath -Force",
+      "    try { Move-Item -LiteralPath $NewExePath -Destination $AppExePath -Force } catch { Move-Item -LiteralPath $BackupExePath -Destination $AppExePath -Force; throw }",
+      "    Write-UpdateLog ('Replaced Portable executable in place: ' + $AppExePath)",
+      "  } else {",
+      "    # Preserve custom installation locations. NSIS /D must be the final",
+      "    # argument; without it a custom install can be left untouched while",
+      "    # the updater silently installs a second copy in the default folder.",
+      "    $InstallDir = Split-Path -Parent $AppExePath",
+      "    $InstallerArguments = '/S /D=' + [char]34 + $InstallDir + [char]34",
+      "    Write-UpdateLog ('Installing Setup into the existing directory: ' + $InstallDir)",
+      "    $InstallProcess = Start-Process -FilePath $InstallerPath -ArgumentList $InstallerArguments -Wait -PassThru",
+      "    if ($InstallProcess.ExitCode -ne 0) { throw ('Installer exited with code ' + $InstallProcess.ExitCode) }",
+      "    if (!(Test-Path -LiteralPath $AppExePath)) { throw ('The installer did not update the running EXE path: ' + $AppExePath) }",
+      "    $InstalledPackagePath = Join-Path $InstallDir 'resources\\package.json'",
+      "    if (!(Test-Path -LiteralPath $InstalledPackagePath)) { throw ('Installed package version file was not found: ' + $InstalledPackagePath) }",
+      "    $InstalledPackage = Get-Content -LiteralPath $InstalledPackagePath -Raw -Encoding UTF8 | ConvertFrom-Json",
+      "    if ([string]$InstalledPackage.version -ne $TargetVersion) { throw ('Installed version mismatch. Expected ' + $TargetVersion + ', found ' + [string]$InstalledPackage.version) }",
+      "    Write-UpdateLog ('Setup installed and package.json confirms v' + $TargetVersion)",
+      "  }",
       "  Start-Sleep -Seconds 2",
-      "  if (Test-Path -LiteralPath $AppExePath) { Start-Process -FilePath $AppExePath }",
-      "  Write-UpdateLog 'Update installation completed and application restart requested.'",
-      "  Start-Sleep -Seconds 5",
+      "  Start-Process -FilePath $AppExePath",
+      "  Write-UpdateLog 'Application restart requested; verifying the version reported by the local server.'",
+      "  $Verified = $false",
+      "  $ReportedVersion = ''",
+      "  for ($i = 0; $i -lt 45; $i++) {",
+      "    try {",
+      "      $Health = Invoke-RestMethod -Uri $HealthUrl -TimeoutSec 2",
+      "      $ReportedVersion = [string]$Health.version",
+      "      if ($ReportedVersion -eq $TargetVersion) { $Verified = $true; break }",
+      "    } catch { }",
+      "    Start-Sleep -Seconds 1",
+      "  }",
+      "  if (!$Verified) { throw ('The app restarted but is still reporting version ' + $ReportedVersion + '; expected ' + $TargetVersion + '. The update was not confirmed.') }",
+      "  Write-UpdateLog ('SUCCESS: local server confirms Restocash ERP v' + $TargetVersion)",
+      "  Start-Sleep -Seconds 3",
       "  Remove-Item -LiteralPath $InstallerPath -Force -ErrorAction SilentlyContinue",
       "  Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue",
       "} catch { Write-UpdateLog ('UPDATE FAILED: ' + $_.Exception.Message); exit 1 }"
@@ -691,7 +746,10 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
     helper.unref();
 
     lastUpdateStatus = "installer_started";
-    appendUpdaterLog("Verified " + expectedAssetName + "; silent installer handoff started (pid " + helper.pid + ").");
+    appendUpdaterLog(
+      "Verified " + expectedAssetName + " (mode " + artifactKind.toLowerCase() +
+      "); update helper started (pid " + helper.pid + ").",
+    );
     setTimeout(() => {
       try { process.kill(parentPid, "SIGTERM"); } catch { /* app already closed */ }
     }, 1400).unref();
@@ -700,7 +758,10 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
       installerStarted: true,
       remoteVersion: targetVersion,
       installerName: expectedAssetName,
-      message: "تم تنزيل الإصدار v" + targetVersion + " والتحقق من سلامة ملف التثبيت. سيغلق البرنامج مؤقتًا، ويثبت التحديث تلقائيًا، ثم يعيد التشغيل.",
+      installMode: isPortableBuild ? "portable_in_place" : "setup_same_directory",
+      message:
+        "تم التحقق من ملف " + artifactKind + " للإصدار v" + targetVersion +
+        ". سيغلق البرنامج، ويستبدل النسخة المفتوحة نفسها، ثم يتحقق من رقم الإصدار بعد إعادة التشغيل.",
     };
   } catch (error) {
     for (const file of [partialPath, installerPath, scriptPath]) {
