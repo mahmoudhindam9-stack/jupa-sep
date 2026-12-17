@@ -105,7 +105,7 @@ export interface AppSyncStatus {
   hasCloudSession: boolean;
   isSyncing: boolean;
   lastSyncAt: string | null;
-  mode: "cloud+realtime" | "realtime" | "local" | "offline";
+  mode: "cloud+realtime" | "cloud" | "realtime" | "local" | "offline";
 }
 
 function emitSyncStatusChanged() {
@@ -133,7 +133,7 @@ export function getAppSyncStatus(): AppSyncStatus {
         ? "local"
         : isRealtimeSubscribed
           ? "cloud+realtime"
-          : "realtime",
+          : "cloud",
   };
 }
 
@@ -2027,6 +2027,9 @@ export function createAppSync(queryClient: QueryClient) {
   };
   const onOnline = () => {
     emitSyncStatusChanged();
+    if (!isRealtimeSubscribed) {
+      scheduleRealtimeReconnect("network restored");
+    }
     void syncNowWithCloud({ manual: true }).catch(() => {
       setPendingOfflineChanges(true);
       emitSyncStatusChanged();
@@ -2077,12 +2080,54 @@ export function createAppSync(queryClient: QueryClient) {
     void backupLocalStateToDesktopVault();
   });
 
+  let realtimeDisposed = false;
+  let realtimeReconnectTimer: number | null = null;
+  let realtimeReconnectAttempt = 0;
+  let liveChannelGeneration = 0;
+
+  const scheduleRealtimeReconnect = (reason: string) => {
+    if (realtimeDisposed || !isNavigatorOnline()) return;
+
+    isRealtimeSubscribed = false;
+    emitSyncStatusChanged();
+    if (realtimeReconnectTimer !== null) return;
+
+    const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(realtimeReconnectAttempt, 5));
+    realtimeReconnectAttempt += 1;
+    console.warn(`[AppSync] Realtime reconnect scheduled in ${delayMs}ms: ${reason}`);
+
+    realtimeReconnectTimer = window.setTimeout(() => {
+      realtimeReconnectTimer = null;
+      if (realtimeDisposed || !isNavigatorOnline()) return;
+
+      const previousChannel = liveChannel;
+      liveChannel = null;
+      isRealtimeSubscribed = false;
+      // Ignore delayed callbacks from a channel that is being replaced.
+      liveChannelGeneration += 1;
+
+      const reconnect = () => {
+        if (!realtimeDisposed && isNavigatorOnline()) {
+          createLiveChannel();
+        }
+      };
+
+      if (previousChannel) {
+        void supabase.removeChannel(previousChannel).then(reconnect).catch(reconnect);
+      } else {
+        reconnect();
+      }
+    }, delayMs);
+  };
+
   // Set up Supabase Realtime Broadcast + Postgres Changes channel
   if (liveChannel) {
     void supabase.removeChannel(liveChannel);
   }
 
-  liveChannel = supabase
+  const createLiveChannel = () => {
+    const channelGeneration = ++liveChannelGeneration;
+    liveChannel = supabase
     .channel(LIVE_SYNC_CHANNEL_NAME, {
       config: {
         broadcast: { self: false },
@@ -2177,14 +2222,31 @@ export function createAppSync(queryClient: QueryClient) {
     .on("postgres_changes", { event: "*", schema: "public", table: "inventory_transactions" }, () =>
       refresh(),
     )
-    .subscribe((status) => {
+    .subscribe((status, error) => {
+      if (realtimeDisposed || channelGeneration !== liveChannelGeneration) return;
+
       isRealtimeSubscribed = status === "SUBSCRIBED";
       emitSyncStatusChanged();
+
       if (isRealtimeSubscribed) {
-        // Perform one initial lightweight cloud sync on connect
+        if (realtimeReconnectTimer !== null) {
+          window.clearTimeout(realtimeReconnectTimer);
+          realtimeReconnectTimer = null;
+        }
+        realtimeReconnectAttempt = 0;
+        // Perform one initial lightweight cloud sync on connect.
         void syncNowWithCloud();
+        return;
+      }
+
+      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+        scheduleRealtimeReconnect(
+          error instanceof Error ? error.message : String(status),
+        );
       }
     });
+  };
+  createLiveChannel();
 
   // Periodic background cloud sync + local pulse check
   const pulse = window.setInterval(() => {
@@ -2202,6 +2264,20 @@ export function createAppSync(queryClient: QueryClient) {
     }
   }, 120_000);
 
+  // While Realtime is degraded, keep cloud copies converging without waiting for the 2-minute safety poll.
+  const degradedCloudInterval = window.setInterval(() => {
+    if (
+      document.visibilityState === "visible" &&
+      isNavigatorOnline() &&
+      hasCloudSession &&
+      !isRealtimeSubscribed
+    ) {
+      void syncNowWithCloud().catch((error) => {
+        console.warn("[AppSync] Degraded-mode cloud sync failed:", error);
+      });
+    }
+  }, 20_000);
+
   // Live Offline LAN sync: keep all phones/PCs connected to the local LAN server synchronized every 3s
   const lanSyncInterval = window.setInterval(() => {
     if (document.visibilityState === "visible" && isStandaloneDesktopOrigin()) {
@@ -2210,6 +2286,12 @@ export function createAppSync(queryClient: QueryClient) {
   }, 3000);
 
   return () => {
+    realtimeDisposed = true;
+    liveChannelGeneration += 1;
+    if (realtimeReconnectTimer !== null) {
+      window.clearTimeout(realtimeReconnectTimer);
+      realtimeReconnectTimer = null;
+    }
     window.removeEventListener("storage", onStorage);
     window.removeEventListener(SYNC_EVENT, onCustomSync);
     window.removeEventListener("erp-store-saved", scheduleCloudAndRealtimePush);
@@ -2223,6 +2305,7 @@ export function createAppSync(queryClient: QueryClient) {
     authSubscription?.unsubscribe();
     window.clearInterval(pulse);
     window.clearInterval(cloudInterval);
+    window.clearInterval(degradedCloudInterval);
     window.clearInterval(lanSyncInterval);
     if (pushDebounceTimer !== null) {
       window.clearTimeout(pushDebounceTimer);
