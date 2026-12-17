@@ -4807,7 +4807,7 @@ export function VouchersLedgerSection({
                     statementRows.push({
                       date: v.created_at.slice(0, 10),
                       ref: v.reference_number || v.id.substring(0, 8),
-                      description: `${v.category} — ${v.description} (فاتورة نقدية مسددة بالكامل)`,
+                      description: v.description || v.notes || "—",
                       debit: isSup ? paidNow : invTotal,
                       credit: isSup ? invTotal : paidNow,
                       currency: v.currency || "EGP",
