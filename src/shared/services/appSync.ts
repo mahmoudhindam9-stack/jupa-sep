@@ -2129,122 +2129,126 @@ export function createAppSync(queryClient: QueryClient) {
     const channelGeneration = ++liveChannelGeneration;
     liveChannel = supabase
       .channel(LIVE_SYNC_CHANNEL_NAME, {
-      config: {
-        broadcast: { self: false },
-      },
-    })
+        config: {
+          broadcast: { self: false },
+        },
+      })
       .on("broadcast", { event: "erp_sync" }, ({ payload }) => {
-      if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
-      // Do NOT re-push received broadcast payloads back to Supabase (prevents multi-tab DB write/egress storms)
-      applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
-      lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
-      lastSyncAtIso = new Date().toISOString();
-      emitSyncStatusChanged();
-    })
-    .on("broadcast", { event: "hr_users_sync" }, ({ payload }) => {
-      if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
-      applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
-      lastSyncAtIso = new Date().toISOString();
-      emitSyncStatusChanged();
-    })
-    .on("broadcast", { event: "pending_orders_cleared" }, ({ payload }) => {
-      if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
-      tableOrdersStore.applyRemoteClearedBeforeTs(
-        payload.clearedBeforeTs,
-        payload.cancelledIds,
-      );
-      window.dispatchEvent(
-        new CustomEvent("restocash-pending-orders-cleared", {
-          detail: { ...payload, __fromRemote: true },
-        }),
-      );
-      if (activeQueryClient) {
-        activeQueryClient.invalidateQueries();
-      }
-      lastSyncAtIso = new Date().toISOString();
-      emitSyncStatusChanged();
-    })
-    .on("broadcast", { event: "sync_request" }, ({ payload }) => {
-      if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
-      if (payload.reason === "manual_version_button") {
-        const compact = buildCompactErpPayload();
-        void sendRealtimeBroadcast("erp_sync", compact);
-      }
-    })
-    .on("postgres_changes", { event: "*", schema: "public", table: "erp_store_state" }, (chg) => {
-      const nextRow = (chg as any)?.new;
-      if (
-        !nextRow ||
-        nextRow.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
-        nextRow.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID ||
-        nextRow.id === REAL_STOCKTAKE_CLOUD_MARKER_ID ||
-        nextRow.id === REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID ||
-        nextRow.id === "default"
-      ) {
-        return;
-      }
-      // Ignore self-echo for the exact updated_at we already pushed/pulled
-      if (
-        nextRow.id === GLOBAL_ERP_STATE_ROW_ID &&
-        nextRow.updated_at &&
-        String(nextRow.updated_at) === lastRemoteGlobalUpdatedAt
-      ) {
-        return;
-      }
-      if (nextRow?.state && typeof nextRow.state === "object") {
-        if (nextRow.id === GLOBAL_ERP_STATE_ROW_ID && nextRow.updated_at) {
-          lastRemoteGlobalUpdatedAt = String(nextRow.updated_at);
-        }
-        applyIncomingErpPayload(nextRow.state);
-        if (nextRow.id === GLOBAL_ERP_STATE_ROW_ID && !hasLocalUnsyncedMutation) {
-          lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+        if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
+        // Do NOT re-push received broadcast payloads back to Supabase (prevents multi-tab DB write/egress storms)
+        applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
+        lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+        lastSyncAtIso = new Date().toISOString();
+        emitSyncStatusChanged();
+      })
+      .on("broadcast", { event: "hr_users_sync" }, ({ payload }) => {
+        if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
+        applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
+        lastSyncAtIso = new Date().toISOString();
+        emitSyncStatusChanged();
+      })
+      .on("broadcast", { event: "pending_orders_cleared" }, ({ payload }) => {
+        if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
+        tableOrdersStore.applyRemoteClearedBeforeTs(
+          payload.clearedBeforeTs,
+          payload.cancelledIds,
+        );
+        window.dispatchEvent(
+          new CustomEvent("restocash-pending-orders-cleared", {
+            detail: { ...payload, __fromRemote: true },
+          }),
+        );
+        if (activeQueryClient) {
+          activeQueryClient.invalidateQueries();
         }
         lastSyncAtIso = new Date().toISOString();
         emitSyncStatusChanged();
-      }
-    })
-    .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, () => {
-      void syncUsersDirectoryWithDatabase().then(() => {
-        refresh();
-      });
-    })
-    .on("postgres_changes", { event: "*", schema: "public", table: "shift_audit_logs" }, () => {
-      refresh();
-    })
-    .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => refresh())
-    .on("postgres_changes", { event: "*", schema: "public", table: "tables" }, () => refresh())
-    .on("postgres_changes", { event: "*", schema: "public", table: "menu_items" }, () => refresh())
-    .on("postgres_changes", { event: "*", schema: "public", table: "inventory" }, () => refresh())
-    .on("postgres_changes", { event: "*", schema: "public", table: "warehouses" }, () => refresh())
-    .on("postgres_changes", { event: "*", schema: "public", table: "warehouse_inventory" }, () =>
-      refresh(),
-    )
-    .on("postgres_changes", { event: "*", schema: "public", table: "inventory_transactions" }, () =>
-      refresh(),
-    )
-      .subscribe((status, error) => {
-      if (realtimeDisposed || channelGeneration !== liveChannelGeneration) return;
-
-      isRealtimeSubscribed = status === "SUBSCRIBED";
-      emitSyncStatusChanged();
-
-      if (isRealtimeSubscribed) {
-        if (realtimeReconnectTimer !== null) {
-          window.clearTimeout(realtimeReconnectTimer);
-          realtimeReconnectTimer = null;
+      })
+      .on("broadcast", { event: "sync_request" }, ({ payload }) => {
+        if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
+        if (payload.reason === "manual_version_button") {
+          const compact = buildCompactErpPayload();
+          void sendRealtimeBroadcast("erp_sync", compact);
         }
-        realtimeReconnectAttempt = 0;
-        // Perform one initial lightweight cloud sync on connect.
-        void syncNowWithCloud();
-        return;
-      }
+      })
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "erp_store_state" },
+        (chg) => {
+          const nextRow = (chg as any)?.new;
+          if (
+            !nextRow ||
+            nextRow.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
+            nextRow.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID ||
+            nextRow.id === REAL_STOCKTAKE_CLOUD_MARKER_ID ||
+            nextRow.id === REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID ||
+            nextRow.id === "default"
+          ) {
+            return;
+          }
+          // Ignore self-echo for the exact updated_at we already pushed/pulled
+          if (
+            nextRow.id === GLOBAL_ERP_STATE_ROW_ID &&
+            nextRow.updated_at &&
+            String(nextRow.updated_at) === lastRemoteGlobalUpdatedAt
+          ) {
+            return;
+          }
+          if (nextRow?.state && typeof nextRow.state === "object") {
+            if (nextRow.id === GLOBAL_ERP_STATE_ROW_ID && nextRow.updated_at) {
+              lastRemoteGlobalUpdatedAt = String(nextRow.updated_at);
+            }
+            applyIncomingErpPayload(nextRow.state);
+            if (nextRow.id === GLOBAL_ERP_STATE_ROW_ID && !hasLocalUnsyncedMutation) {
+              lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+            }
+            lastSyncAtIso = new Date().toISOString();
+            emitSyncStatusChanged();
+          }
+        },
+      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, () => {
+        void syncUsersDirectoryWithDatabase().then(() => {
+          refresh();
+        });
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "shift_audit_logs" }, () => {
+        refresh();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => refresh())
+      .on("postgres_changes", { event: "*", schema: "public", table: "tables" }, () => refresh())
+      .on("postgres_changes", { event: "*", schema: "public", table: "menu_items" }, () => refresh())
+      .on("postgres_changes", { event: "*", schema: "public", table: "inventory" }, () => refresh())
+      .on("postgres_changes", { event: "*", schema: "public", table: "warehouses" }, () => refresh())
+      .on("postgres_changes", { event: "*", schema: "public", table: "warehouse_inventory" }, () =>
+        refresh(),
+      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_transactions" }, () =>
+        refresh(),
+      )
+      .subscribe((status, error) => {
+        if (realtimeDisposed || channelGeneration !== liveChannelGeneration) return;
 
-      if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
-        scheduleRealtimeReconnect(
-          error instanceof Error ? error.message : String(status),
-        );
-      }
-    });
+        isRealtimeSubscribed = status === "SUBSCRIBED";
+        emitSyncStatusChanged();
+
+        if (isRealtimeSubscribed) {
+          if (realtimeReconnectTimer !== null) {
+            window.clearTimeout(realtimeReconnectTimer);
+            realtimeReconnectTimer = null;
+          }
+          realtimeReconnectAttempt = 0;
+          // Perform one initial lightweight cloud sync on connect.
+          void syncNowWithCloud();
+          return;
+        }
+
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          scheduleRealtimeReconnect(
+            error instanceof Error ? error.message : String(status),
+          );
+        }
+      });
   };
   createLiveChannel();
 
