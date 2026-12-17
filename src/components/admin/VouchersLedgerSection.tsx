@@ -7,6 +7,7 @@ import {
   Supplier,
   ParkCustomer,
   Employee,
+  MallShop,
   VoucherPurchaseItem,
   isLevel4Account,
 } from "../../shared/services/erpStore";
@@ -54,6 +55,7 @@ import {
   Briefcase,
   Paperclip,
   Upload,
+  Store,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ScannerTriggerButton } from "../shared/ScannerTriggerButton";
@@ -184,6 +186,8 @@ const DEPARTMENT_PRESETS: Record<VoucherDepartmentKey, DepartmentPreset> = {
     ],
     defaultReceiptCategories: [
       { name: "إيراد إيجارات المول", account_code: "43010100" },
+      { name: "إيرادات تأجير محلات المول", account_code: "41020100" },
+      { name: "إيرادات محلات السنترال بوب", account_code: "43020100" },
       { name: "تسوية عهد وأمانات", account_code: "41010110" },
       { name: "إيرادات استثمارية وتمويلية", account_code: "41010100" },
     ],
@@ -288,6 +292,7 @@ export function VouchersLedgerSection({
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
   const [treasuries, setTreasuries] = useState<Treasury[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [mallShops, setMallShops] = useState<MallShop[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [customers, setCustomers] = useState<ParkCustomer[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -359,6 +364,9 @@ export function VouchersLedgerSection({
   const [newCustomerPhone, setNewCustomerPhone] = useState("");
 
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("");
+  const [selectedMallShopId, setSelectedMallShopId] = useState<string>("");
+  const [mallRentYear, setMallRentYear] = useState<number>(() => new Date().getFullYear());
+  const [mallRentMonth, setMallRentMonth] = useState<number>(() => new Date().getMonth() + 1);
   const [isCustodyDisbursement, setIsCustodyDisbursement] = useState<boolean>(false);
   const [isSalaryDisbursement, setIsSalaryDisbursement] = useState<boolean>(false);
   const [isLoanDisbursement, setIsLoanDisbursement] = useState<boolean>(false);
@@ -419,6 +427,9 @@ export function VouchersLedgerSection({
       supplier_id?: string;
       customer_id?: string;
       employee_id?: string;
+      mall_shop_id?: string;
+      mall_rent_year?: number;
+      mall_rent_month?: number;
       purchase_items?: VoucherPurchaseItem[];
     }>
   >(() => {
@@ -456,6 +467,7 @@ export function VouchersLedgerSection({
     setSuppliers([...(erpStore.getSuppliers() || [])]);
     setCustomers([...(erpStore.getParkCustomers() || [])]);
     setEmployees([...(state.employees || [])]);
+    setMallShops([...(state.mallShops || [])]);
     setAccounts([...(erpStore.getState().accounts || [])]);
     setJournalEntries([...(state.journalEntries || [])]);
     setInventoryItems([...(localWarehouseStore.getInventory() || [])]);
@@ -514,9 +526,15 @@ export function VouchersLedgerSection({
   }, [editingVoucher]);
 
   useEffect(() => {
+    const syncRes = erpStore.syncMallAccountsWithChartOfAccounts();
+    if (syncRes.restoredCount > 0 || syncRes.updatedCount > 0) {
+      loadData();
+    }
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const deptParam = params.get("dept");
+      const shopIdParam = params.get("shopId");
+      const typeParam = params.get("type");
       if (
         deptParam === "mall" ||
         deptParam === "park" ||
@@ -524,6 +542,50 @@ export function VouchersLedgerSection({
         deptParam === "admin"
       ) {
         setDepartmentFilter(deptParam);
+        if (shopIdParam) {
+          const allShops = erpStore.getState().mallShops || [];
+          const targetShop = allShops.find((s) => s.id === shopIdParam);
+          if (targetShop) {
+            const targetType = typeParam === "payment" ? "payment" : "receipt";
+            setFormType(targetType);
+            setFormDepartment("mall");
+            setSelectedMallShopId(targetShop.id);
+            setFormCategory("إيراد إيجارات المول");
+            const activeAccs = erpStore.getState().accounts || [];
+            const hasShopAcc = activeAccs.some(
+              (a) => a.code === targetShop.account_number && a.status !== "inactive",
+            );
+            setFormAccountCode(hasShopAcc ? targetShop.account_number : "43010100");
+            const party =
+              targetShop.tenant_name && targetShop.tenant_name !== "-"
+                ? targetShop.tenant_name
+                : targetShop.name_ar;
+            setFormBeneficiary(party);
+            setFormBeneficiaryPhone(
+              targetShop.phone && targetShop.phone !== "-" ? targetShop.phone : "",
+            );
+            const curr =
+              targetShop.contract?.currency ||
+              erpStore.getState().treasuries?.find((t) => t.name_ar.includes("مول"))?.currency ||
+              "USD";
+            const cleanCurr = curr === "MULTI" ? "USD" : curr;
+            const rate = erpStore.getExchangeRate(cleanCurr) || 1;
+            userLockedCurrencyRef.current = true;
+            setFormCurrency(cleanCurr);
+            setFormExchangeRate(String(rate));
+            if (Number(targetShop.monthly_rent || 0) > 0) {
+              const converted =
+                cleanCurr === "USD"
+                  ? Number(targetShop.monthly_rent)
+                  : Number((Number(targetShop.monthly_rent) * rate).toFixed(2));
+              setFormAmount(String(converted));
+            }
+            setWizardStep("entry_form");
+            if (mode !== "operations") {
+              setIsAddModalOpen(true);
+            }
+          }
+        }
         return;
       }
     }
@@ -624,6 +686,9 @@ export function VouchersLedgerSection({
     setSelectedCustomerId("");
     setIsAddingCustomer(false);
     setSelectedEmployeeId("");
+    setSelectedMallShopId("");
+    setMallRentYear(new Date().getFullYear());
+    setMallRentMonth(new Date().getMonth() + 1);
     setIsCustodyDisbursement(false);
     setIsSalaryDisbursement(false);
     setIsLoanDisbursement(false);
@@ -656,6 +721,9 @@ export function VouchersLedgerSection({
     setSelectedSupplierId("");
     setSelectedCustomerId("");
     setSelectedEmployeeId("");
+    setSelectedMallShopId("");
+    setMallRentYear(new Date().getFullYear());
+    setMallRentMonth(new Date().getMonth() + 1);
     setIsEventReservation(false);
     setEventTitle("");
     const defEvRange = getDefaultEventDateRange();
@@ -716,6 +784,9 @@ export function VouchersLedgerSection({
     setSelectedSupplierId(draft.supplier_id || "");
     setSelectedCustomerId(draft.customer_id || "");
     setSelectedEmployeeId(draft.employee_id || "");
+    setSelectedMallShopId(draft.mall_shop_id || "");
+    setMallRentYear(draft.mall_rent_year || new Date().getFullYear());
+    setMallRentMonth(draft.mall_rent_month || new Date().getMonth() + 1);
     setPurchaseItems(Array.isArray(draft.purchase_items) ? draft.purchase_items : []);
     setWizardStep("entry_form");
     toast.success("تم استرجاع مسودة السند لاستكمالها");
@@ -774,6 +845,9 @@ export function VouchersLedgerSection({
     setSelectedCustomerId("");
     setIsAddingCustomer(false);
     setSelectedEmployeeId("");
+    setSelectedMallShopId("");
+    setMallRentYear(new Date().getFullYear());
+    setMallRentMonth(new Date().getMonth() + 1);
     setPurchaseItems([]);
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
@@ -830,6 +904,15 @@ export function VouchersLedgerSection({
     setSelectedSupplierId(v.supplier_id || "");
     setSelectedCustomerId(v.customer_id || "");
     setSelectedEmployeeId(v.employee_id || "");
+    const resolvedShopId =
+      v.mall_shop_id ||
+      (v.account_code
+        ? mallShops.find((s) => String(s.account_number || "").trim() === v.account_code)?.id || ""
+        : "");
+    setSelectedMallShopId(resolvedShopId);
+    const vDateObj = v.created_at ? new Date(v.created_at) : new Date();
+    setMallRentYear(v.mall_rent_year || vDateObj.getFullYear());
+    setMallRentMonth(v.mall_rent_month || vDateObj.getMonth() + 1);
     setIsCustodyDisbursement(
       Boolean(
         vType === "payment" &&
@@ -1309,6 +1392,46 @@ export function VouchersLedgerSection({
     [employees, selectedEmployeeId],
   );
 
+  const selectedMallShopObj = useMemo(
+    () => (selectedMallShopId ? mallShops.find((s) => s.id === selectedMallShopId) : undefined),
+    [mallShops, selectedMallShopId],
+  );
+
+  const handleSelectMallShop = (shopId: string) => {
+    setSelectedMallShopId(shopId);
+    if (!shopId) return;
+    setSelectedSupplierId("");
+    setSelectedCustomerId("");
+    setSelectedEmployeeId("");
+    setIsCustodyDisbursement(false);
+    const shop = mallShops.find((s) => s.id === shopId);
+    if (!shop) return;
+    const partyLabel =
+      shop.tenant_name && shop.tenant_name !== "-" ? shop.tenant_name : shop.name_ar;
+    setFormBeneficiary(partyLabel);
+    setFormBeneficiaryPhone(shop.phone && shop.phone !== "-" ? shop.phone : "");
+    if (formType === "receipt") {
+      setFormCategory("إيراد إيجارات المول");
+    }
+    const shopAccCode = String(shop.account_number || "").trim();
+    if (shopAccCode && level4Accounts.some((a) => a.code === shopAccCode)) {
+      setFormAccountCode(shopAccCode);
+    }
+    if (!formAmount && Number(shop.monthly_rent || 0) > 0) {
+      const rateNum = Number(formExchangeRate) || exchangeRates[formCurrency] || 1;
+      const suggested =
+        formCurrency === "USD"
+          ? Number(shop.monthly_rent)
+          : Number((Number(shop.monthly_rent) * rateNum).toFixed(2));
+      setFormAmount(String(suggested));
+    }
+    if (!formDescription.trim()) {
+      setFormDescription(
+        `تحصيل إيجار محل ${shop.shop_number} (${partyLabel}) عن شهر ${mallRentMonth}/${mallRentYear}`,
+      );
+    }
+  };
+
   // Resolved phone on the voucher (explicit input > selected supplier/customer/employee)
   const resolvedVoucherRawPhone = useMemo(() => {
     const explicit = formBeneficiaryPhone.trim();
@@ -1317,6 +1440,9 @@ export function VouchersLedgerSection({
       selectedSupplierObj?.phone ||
       selectedCustomerObj?.phone ||
       selectedEmployeeObj?.phone ||
+      (selectedMallShopObj?.phone && selectedMallShopObj.phone !== "-"
+        ? selectedMallShopObj.phone
+        : "") ||
       ""
     ).trim();
   }, [
@@ -1324,6 +1450,7 @@ export function VouchersLedgerSection({
     selectedSupplierObj?.phone,
     selectedCustomerObj?.phone,
     selectedEmployeeObj?.phone,
+    selectedMallShopObj?.phone,
   ]);
 
   const resolvedVoucherWhatsAppPhone = useMemo(
@@ -1413,6 +1540,9 @@ export function VouchersLedgerSection({
       supplier_id: selectedSupplierId || undefined,
       customer_id: selectedCustomerId || undefined,
       employee_id: selectedEmployeeId || undefined,
+      mall_shop_id: selectedMallShopId || undefined,
+      mall_rent_year: mallRentYear,
+      mall_rent_month: mallRentMonth,
       purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
     };
 
@@ -1482,12 +1612,20 @@ export function VouchersLedgerSection({
     const supplierObj = selectedSupplierObj;
     const customerObj = selectedCustomerObj;
     const employeeObj = selectedEmployeeObj;
+    const mallShopObj = selectedMallShopObj;
     const preset = DEPARTMENT_PRESETS[formDepartment];
     const trName = getTreasuryName(formTreasuryId);
     const counterpartyLabel =
       supplierObj?.name_ar ||
       customerObj?.name_ar ||
       employeeObj?.name ||
+      (mallShopObj
+        ? `محل ${mallShopObj.shop_number} - ${
+            mallShopObj.tenant_name && mallShopObj.tenant_name !== "-"
+              ? mallShopObj.tenant_name
+              : mallShopObj.name_ar
+          }`
+        : "") ||
       formBeneficiary.trim() ||
       formCategory;
     const effectivePhone = resolvedVoucherRawPhone || undefined;
@@ -1580,6 +1718,11 @@ export function VouchersLedgerSection({
           is_custody:
             formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
           issued_lang: activeVoucherLang,
+          mall_shop_id: mallShopObj ? mallShopObj.id : "",
+          mall_shop_number: mallShopObj?.shop_number || "",
+          mall_shop_account_code: mallShopObj?.account_number || "",
+          mall_rent_year: mallShopObj ? mallRentYear : undefined,
+          mall_rent_month: mallShopObj ? mallRentMonth : undefined,
         });
 
         if (formType === "payment" && isCustodyDisbursement && selectedEmployeeId && employeeObj) {
@@ -1712,6 +1855,11 @@ export function VouchersLedgerSection({
             event_start_datetime: shouldBookEventReservation ? eventStartDatetime : undefined,
             event_end_datetime: shouldBookEventReservation ? eventEndDatetime : undefined,
             issued_lang: activeVoucherLang,
+            mall_shop_id: mallShopObj?.id || undefined,
+            mall_shop_number: mallShopObj?.shop_number || undefined,
+            mall_shop_account_code: mallShopObj?.account_number || undefined,
+            mall_rent_year: mallShopObj ? mallRentYear : undefined,
+            mall_rent_month: mallShopObj ? mallRentMonth : undefined,
           },
         );
 
@@ -3436,12 +3584,33 @@ export function VouchersLedgerSection({
                       </label>
                       <AccountSearchSelect
                         value={formAccountCode}
-                        onChange={(code) => setFormAccountCode(code)}
+                        onChange={(code) => {
+                          setFormAccountCode(code);
+                          const matchedShops = mallShops.filter(
+                            (s) => String(s.account_number || "").trim() === String(code || "").trim(),
+                          );
+                          if (matchedShops.length > 0) {
+                            const currentPointsHere = matchedShops.some(
+                              (s) => s.id === selectedMallShopId,
+                            );
+                            if (!currentPointsHere) {
+                              const picked = matchedShops[0];
+                              setSelectedMallShopId(picked.id);
+                              if (!formBeneficiary.trim()) {
+                                setFormBeneficiary(
+                                  picked.tenant_name && picked.tenant_name !== "-"
+                                    ? picked.tenant_name
+                                    : picked.name_ar,
+                                );
+                              }
+                            }
+                          }
+                        }}
                         accounts={level4Accounts}
                         level4Only={true}
                         compact={true}
                         ariaLabel="الحساب المحاسبي"
-                        placeholder="ابحث باسم أو رقم الحساب المحاسبي..."
+                        placeholder="ابحث باسم أو رقم الحساب المحاسبي أو رقم المحل..."
                       />
                     </div>
 
@@ -3564,6 +3733,142 @@ export function VouchersLedgerSection({
                             عند الحفظ سيتم ترحيل سند القبض تلقائياً إلى إيرادات الإيفنتات والحفلات (مصدر دخل مستقل في التقارير المالية) وإظهار الحجز فوراً في مربع الحجوزات الحالية مع إمكانية إصدار باركود الدخول.
                           </p>
                         </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* MALL SHOP RENT LINKING CARD (اختيار المحل التجاري وربط التحصيل بتقارير المول) */}
+                  {(formDepartment === "mall" ||
+                    Boolean(selectedMallShopId) ||
+                    mallShops.some(
+                      (s) => String(s.account_number || "").trim() === String(formAccountCode || "").trim(),
+                    )) && (
+                    <div className="rounded-2xl border-2 border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-xs font-black text-indigo-900 dark:text-indigo-200 flex items-center gap-1.5">
+                          <Store className="w-4 h-4 text-indigo-600" />
+                          <span>محل المول / المستأجر (ربط مباشر بتقارير المول وسجل الإيجارات)</span>
+                        </label>
+                        {selectedMallShopObj && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (selectedMallShopObj.account_number) {
+                                  setFormAccountCode(selectedMallShopObj.account_number);
+                                }
+                              }}
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                                formAccountCode === selectedMallShopObj.account_number
+                                  ? "bg-indigo-600 text-white border-indigo-600"
+                                  : "bg-background text-indigo-700 dark:text-indigo-300 border-indigo-300"
+                              }`}
+                            >
+                              حساب المحل #{selectedMallShopObj.account_number}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                erpStore.ensureMallRentRevenueAccount();
+                                setFormCategory("إيراد إيجارات المول");
+                                setFormAccountCode("43010100");
+                              }}
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                                formAccountCode === "43010100"
+                                  ? "bg-emerald-600 text-white border-emerald-600"
+                                  : "bg-background text-emerald-700 dark:text-emerald-300 border-emerald-300"
+                              }`}
+                            >
+                              إيراد إيجار #43010100
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                erpStore.ensureMallRentRevenueAccount();
+                                setFormCategory("إيرادات تأجير محلات المول");
+                                setFormAccountCode("41020100");
+                              }}
+                              className={`px-2 py-0.5 rounded-lg text-[10px] font-black border cursor-pointer transition ${
+                                formAccountCode === "41020100"
+                                  ? "bg-teal-600 text-white border-teal-600"
+                                  : "bg-background text-teal-700 dark:text-teal-300 border-teal-300"
+                              }`}
+                            >
+                              تأجير المول #41020100
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                        <div className="sm:col-span-7 space-y-1">
+                          <label className="text-[11px] font-black text-muted-foreground block">
+                            اختر المحل أو المستأجر
+                          </label>
+                          <select
+                            value={selectedMallShopId}
+                            onChange={(e) => handleSelectMallShop(e.target.value)}
+                            aria-label="محل المول"
+                            className="w-full h-9 px-2.5 bg-background border border-indigo-300 dark:border-indigo-700 rounded-xl text-xs font-bold text-foreground"
+                          >
+                            <option value="">-- بدون ربط بمحل محدد --</option>
+                            {mallShops.map((shop) => {
+                              const tenantLabel =
+                                shop.tenant_name && shop.tenant_name !== "-"
+                                  ? shop.tenant_name
+                                  : shop.name_ar;
+                              return (
+                                <option key={shop.id} value={shop.id}>
+                                  {shop.shop_number} — {tenantLabel} (#{shop.account_number}) — الإيجار: $
+                                  {Number(shop.monthly_rent || 0).toLocaleString()}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-3 space-y-1">
+                          <label className="text-[11px] font-black text-muted-foreground block">
+                            إيجار عن شهر
+                          </label>
+                          <select
+                            value={mallRentMonth}
+                            onChange={(e) => setMallRentMonth(Number(e.target.value) || 1)}
+                            aria-label="إيجار عن شهر"
+                            className="w-full h-9 px-2 bg-background border border-indigo-300 dark:border-indigo-700 rounded-xl text-xs font-bold text-foreground"
+                          >
+                            {Array.from({ length: 12 }, (_, idx) => idx + 1).map((m) => (
+                              <option key={m} value={m}>
+                                شهر {m}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="sm:col-span-2 space-y-1">
+                          <label className="text-[11px] font-black text-muted-foreground block">
+                            السنة
+                          </label>
+                          <input
+                            type="number"
+                            min={2020}
+                            max={2035}
+                            value={mallRentYear}
+                            onChange={(e) =>
+                              setMallRentYear(Number(e.target.value) || new Date().getFullYear())
+                            }
+                            dir="ltr"
+                            aria-label="سنة الإيجار"
+                            className="w-full h-9 px-2 bg-background border border-indigo-300 dark:border-indigo-700 rounded-xl text-xs font-mono font-bold text-center text-foreground"
+                          />
+                        </div>
+                      </div>
+                      {selectedMallShopObj && (
+                        <p className="text-[11px] font-bold text-indigo-800 dark:text-indigo-300">
+                          عند حفظ سند القبض سيتم تسجيل الدفعة تلقائياً في تقارير تحصيل الإيجار لصفحة إدارة المول للمحل{" "}
+                          <span className="font-black">({selectedMallShopObj.shop_number})</span> عن شهر{" "}
+                          <span className="font-mono font-black">
+                            {mallRentMonth}/{mallRentYear}
+                          </span>
+                          .
+                        </p>
                       )}
                     </div>
                   )}

@@ -1,10 +1,11 @@
 // @ts-nocheck
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useSyncExternalStore } from "react";
 import * as XLSX from "xlsx";
 import { toast } from "sonner";
 import { erpStore } from "@/shared/services/erpStore";
 import { canCurrentUserCloseShift } from "@/shared/services/userAuthorization";
 import { printAccountingDocument } from "@/shared/utils/printAccountingDocument";
+import { ParkOperationalTreasuriesModal } from "@/components/mall/ParkTicketsPOS";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +34,10 @@ import {
   RotateCcw,
   XCircle,
   Trash2,
+  Landmark,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 
 interface ParkCashierTreasuryManagerViewProps {
@@ -55,7 +60,11 @@ export function ParkCashierTreasuryManagerView({
   onRefundTransaction,
 }: ParkCashierTreasuryManagerViewProps) {
   const canCloseShifts = canCurrentUserCloseShift();
-  const erpState = erpStore.getState();
+  const erpState = useSyncExternalStore(
+    (cb) => erpStore.subscribe(cb),
+    () => erpStore.getState(),
+    () => erpStore.getState(),
+  );
 
   // Search & Filter states
   const [searchTerm, setSearchTerm] = useState("");
@@ -67,7 +76,8 @@ export function ParkCashierTreasuryManagerView({
   const [endDate, setEndDate] = useState<string>("");
   const [activePreset, setActivePreset] = useState<string>("all");
 
-  // Transfer & Journal Entry Modal state
+  // Operational wallets & Transfer Modal states
+  const [isOpWalletsModalOpen, setIsOpWalletsModalOpen] = useState(false);
   const [transferDialogOpen, setTransferDialogOpen] = useState(false);
   const [transferTargetTreasury, setTransferTargetTreasury] = useState("");
   const [transferAmount, setTransferAmount] = useState<number>(0);
@@ -306,12 +316,29 @@ export function ParkCashierTreasuryManagerView({
     endDate,
   ]);
 
+  const activeTreasuries = (erpState.treasuries || []).filter((t: any) => t && !t.deleted);
+  const parkOperationalWallets = erpStore.getParkOperationalTreasuries();
   const parkTreasury =
-    (erpState.treasuries || []).find(
-      (t: any) => !t.deleted && (t.name_ar?.includes("الحديقة") || t.id === "tr-park"),
-    ) ||
-    (erpState.treasuries || [])[0];
-  const parkTreasuryId = parkTreasury?.id || "tr-1";
+    activeTreasuries.find(
+      (t: any) => t.name_ar?.includes("الحديقة") || t.id === "tr-park",
+    ) || activeTreasuries[0];
+  const parkTreasuryId = parkTreasury?.id || "";
+
+  const handleSyncWalletsWithActiveSafes = () => {
+    const updated = erpStore.syncParkOperationalTreasuriesWithActiveSafes({
+      autoMatch: true,
+      save: true,
+    });
+    const missing = updated.filter((w) => !w.linked_real_treasury_id);
+    if (missing.length === 0) {
+      toast.success("تمت مزامنة محافظ كاشير الحديقة مع الخزائن الحالية النشطة");
+    } else {
+      toast.warning(
+        `تم تنظيف الروابط المحذوفة؛ يرجى تحديد خزينة لعملة (${missing.map((m) => m.currency).join(" و ")})`,
+      );
+      setIsOpWalletsModalOpen(true);
+    }
+  };
 
   const shiftSalesUsdTotal = useMemo(() => {
     return filteredTransactions
@@ -473,6 +500,16 @@ export function ParkCashierTreasuryManagerView({
 
             <Button
               size="sm"
+              variant="outline"
+              onClick={() => setIsOpWalletsModalOpen(true)}
+              className="border-emerald-500/35 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300 font-bold text-xs h-8 px-3 rounded-xl flex items-center gap-1.5 cursor-pointer"
+            >
+              <Landmark size={13} />
+              <span>محافظ كاشير الحديقة (USD/SSP)</span>
+            </Button>
+
+            <Button
+              size="sm"
               onClick={() => {
                 setTransferCurrency("USD");
                 setTransferPaymentMethod("cash");
@@ -586,6 +623,82 @@ export function ParkCashierTreasuryManagerView({
               className="h-8 text-[11px] rounded-xl bg-background px-2"
             />
           </div>
+        </div>
+      </div>
+
+      {/* Park Operational Currency Wallets Strip (Aligned with Restaurant Cashier Treasury) */}
+      <div className="bg-card border border-border rounded-2xl p-3 shadow-xs space-y-2">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-2">
+            <Landmark size={15} className="text-teal-600" />
+            <h2 className="text-xs sm:text-sm font-black text-foreground">
+              محافظ كاشير الحديقة التشغيلية (تُرحّل تلقائياً للخزائن النشطة المربوطة عند إغلاق
+              الوردية)
+            </h2>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={handleSyncWalletsWithActiveSafes}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+            >
+              <RefreshCw size={12} />
+              <span>مزامنة الخزائن الحالية</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsOpWalletsModalOpen(true)}
+              className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+            >
+              تعديل ربط الخزائن
+            </button>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {parkOperationalWallets.map((wallet: any) => {
+            const linkedSafe = activeTreasuries.find(
+              (t: any) => t.id === wallet.linked_real_treasury_id,
+            );
+            return (
+              <div
+                key={wallet.id}
+                onClick={() => setIsOpWalletsModalOpen(true)}
+                className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 cursor-pointer transition ${
+                  linkedSafe
+                    ? "bg-emerald-500/5 border-emerald-500/25 hover:border-emerald-500/50"
+                    : "bg-amber-500/5 border-amber-500/40 hover:border-amber-500/70"
+                }`}
+              >
+                <div className="space-y-0.5 text-right">
+                  <div className="text-xs font-black text-foreground">{wallet.name_ar}</div>
+                  <div className="flex items-center gap-1 text-[11px] font-bold">
+                    {linkedSafe ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400">
+                        <CheckCircle2 size={12} />
+                        ↳ ترحيل إلى: {linkedSafe.name_ar}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-400">
+                        <AlertCircle size={12} />
+                        غير مربوطة بخزنة نشطة — اضغط للربط أو المزامنة
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="text-left font-mono shrink-0">
+                  <div className="text-sm sm:text-base font-black text-foreground">
+                    {Number(wallet.balance || 0).toLocaleString("en-US", {
+                      minimumFractionDigits: wallet.currency === "SSP" ? 0 : 2,
+                      maximumFractionDigits: wallet.currency === "SSP" ? 0 : 2,
+                    })}{" "}
+                    <span className="text-[11px] text-teal-600 dark:text-teal-400">
+                      {wallet.currency}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -1021,6 +1134,12 @@ export function ParkCashierTreasuryManagerView({
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Operational Wallets Link & Sync Modal */}
+      <ParkOperationalTreasuriesModal
+        isOpen={isOpWalletsModalOpen}
+        onClose={() => setIsOpWalletsModalOpen(false)}
+      />
     </div>
   );
 }

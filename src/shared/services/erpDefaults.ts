@@ -248,18 +248,18 @@ export const DEFAULT_PARK_CUSTOMERS: ParkCustomer[] = [
 export const DEFAULT_PARK_OPERATIONAL_TREASURIES: ParkOperationalTreasury[] = [
   {
     id: "opt-cash-usd",
-    name_ar: "كاش دولار (USD Cash)",
+    name_ar: "محفظة كاشير الحديقة — دولار (USD)",
     payment_method: "cash",
     currency: "USD",
-    linked_real_treasury_id: "tr-1",
+    linked_real_treasury_id: "",
     balance: 0,
   },
   {
     id: "opt-cash-ssp",
-    name_ar: "كاش سوداني (SSP Cash)",
+    name_ar: "محفظة كاشير الحديقة — جنيه سوداني (SSP)",
     payment_method: "cash",
     currency: "SSP",
-    linked_real_treasury_id: "tr-1",
+    linked_real_treasury_id: "",
     balance: 0,
   },
 ];

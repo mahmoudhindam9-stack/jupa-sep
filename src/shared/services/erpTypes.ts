@@ -239,6 +239,11 @@ export interface Voucher {
   event_start_datetime?: string;
   event_end_datetime?: string;
   issued_lang?: "ar" | "en";
+  mall_shop_id?: string;
+  mall_shop_number?: string;
+  mall_shop_account_code?: string;
+  mall_rent_year?: number;
+  mall_rent_month?: number;
 }
 
 export interface Account {
@@ -772,6 +777,10 @@ export interface MallRentalPayment {
   payment_date?: string;
   payment_method?: string;
   receipt_number?: string;
+  voucher_id?: string;
+  voucher_reference?: string;
+  currency?: string;
+  amount_usd?: number;
   notes?: string;
 }
 

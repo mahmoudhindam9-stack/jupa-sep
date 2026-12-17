@@ -22,6 +22,7 @@ import {
 import { useSettings, translations } from "@/hooks/use-settings";
 import { translateToEnglish } from "@/shared/services/translationService";
 import { resolveOrderCurrencySnapshot, formatOrderAmount } from "@/shared/utils/productOptions";
+import { inventoryService } from "@/features/inventory/services/inventoryService";
 import { useToast } from "@/hooks/use-toast";
 import {
   CheckCircle,
@@ -213,9 +214,35 @@ function OrdersPage() {
         const { tableOrdersStore } = await import("@/shared/services/tableOrdersStore");
         tableOrdersStore.markDeliveredByOrderOrTable({ orderId: id });
       }
+
+      if (status === "cancelled") {
+        const targetOrder = orders.find((o) => o.id === id);
+        const notesStr = String(targetOrder?.notes || "");
+        const isWaived = Boolean((targetOrder as any)?.is_waived) || notesStr.includes("[WAIVED]");
+        if (targetOrder && !isWaived) {
+          try {
+            const itemsList = Array.isArray(targetOrder.items)
+              ? targetOrder.items
+              : typeof targetOrder.items === "string"
+                ? JSON.parse(targetOrder.items)
+                : [];
+            await inventoryService.restoreOrderIngredients(
+              targetOrder.id,
+              itemsList,
+              Number(targetOrder.order_number || 0),
+            );
+          } catch {
+            // ignore restore failure if order wasn't tracked
+          }
+        }
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "orders"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "inventory_transactions"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_transactions"] });
       toast({
         title: isAr ? "تم التحديث" : "Updated",
         description: isAr ? "تم تحديث حالة الطلب بنجاح." : "Order status updated successfully.",
@@ -232,11 +259,35 @@ function OrdersPage() {
 
   const deleteOrder = useMutation({
     mutationFn: async (id: string) => {
+      const targetOrder = orders.find((o) => o.id === id);
       const { error } = await supabase.from("orders").delete().eq("id", id);
       if (error) throw error;
+
+      const notesStr = String(targetOrder?.notes || "");
+      const isWaived = Boolean((targetOrder as any)?.is_waived) || notesStr.includes("[WAIVED]");
+      if (targetOrder && targetOrder.status !== "cancelled" && !isWaived) {
+        try {
+          const itemsList = Array.isArray(targetOrder.items)
+            ? targetOrder.items
+            : typeof targetOrder.items === "string"
+              ? JSON.parse(targetOrder.items)
+              : [];
+          await inventoryService.restoreOrderIngredients(
+            targetOrder.id,
+            itemsList,
+            Number(targetOrder.order_number || 0),
+          );
+        } catch {
+          // ignore restore failure
+        }
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "orders"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "inventory_transactions"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_transactions"] });
       toast({
         title: isAr ? "تم الحذف" : "Deleted",
         description: isAr ? "تم حذف الطلب بنجاح." : "Order deleted successfully.",

@@ -1129,18 +1129,28 @@ export function applyIncomingErpPayload(
       parkTicketItems: mergedParkTicketItems,
       parkCustomers: mergedParkCustomers,
       parkGames: mergedParkGames,
-      parkOperationalTreasuries:
-        isAuthoritativeResetOverride && Array.isArray(incoming.parkOperationalTreasuries)
-          ? incoming.parkOperationalTreasuries
-          : mergeById(
-              current.parkOperationalTreasuries || [],
-              Array.isArray(incoming.parkOperationalTreasuries)
-                ? incoming.parkOperationalTreasuries
-                : [],
-              new Set(),
-              undefined,
-              { preferLocalOnTie },
-            ),
+      parkOperationalTreasuries: (() => {
+        const rawMerged =
+          isAuthoritativeResetOverride && Array.isArray(incoming.parkOperationalTreasuries)
+            ? incoming.parkOperationalTreasuries
+            : mergeById(
+                current.parkOperationalTreasuries || [],
+                Array.isArray(incoming.parkOperationalTreasuries)
+                  ? incoming.parkOperationalTreasuries
+                  : [],
+                new Set(),
+                undefined,
+                { preferLocalOnTie },
+              );
+        const activeIds = new Set(
+          (mergedTreasuries || []).filter((t: any) => t && !t.deleted).map((t: any) => t.id),
+        );
+        return (rawMerged || []).map((w: any) =>
+          w && w.linked_real_treasury_id && activeIds.size > 0 && !activeIds.has(w.linked_real_treasury_id)
+            ? { ...w, linked_real_treasury_id: "" }
+            : w,
+        );
+      })(),
       vouchers: mergedVouchers,
       employeeCustodies: mergedEmployeeCustodies,
       reservations: mergedReservations,

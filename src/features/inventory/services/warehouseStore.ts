@@ -22,6 +22,7 @@ const INVENTORY_ITEMS_KEY = "ydb_inventory_items_v2";
 const INVENTORY_INITIALIZED_KEY = "ydb_inventory_initialized_v2";
 const TRANSACTIONS_KEY = "ydb_inventory_transactions_v2";
 const DEDUCTED_ORDERS_KEY = "restocash_deducted_order_ids_v1";
+const RESTORED_ORDERS_KEY = "restocash_restored_order_ids_v1";
 const DELETED_WAREHOUSES_KEY = "ydb_deleted_warehouses_v2";
 const DELETED_INVENTORY_ITEMS_KEY = "ydb_deleted_inventory_items_v2";
 
@@ -930,6 +931,7 @@ export class LocalWarehouseStore {
     if (!list.includes(key)) {
       this.setItem(DEDUCTED_ORDERS_KEY, [key, ...list].slice(0, 500));
     }
+    this.unmarkOrderRestored(key);
   }
 
   unmarkOrderDeducted(orderId?: string | null): void {
@@ -937,6 +939,34 @@ export class LocalWarehouseStore {
     const key = String(orderId);
     const list = this.getDeductedOrderIds().filter((id) => id !== key);
     this.setItem(DEDUCTED_ORDERS_KEY, list);
+  }
+
+  // --- Single Restoration Lock per Order ---
+  getRestoredOrderIds(): string[] {
+    return this.getItem<string[]>(RESTORED_ORDERS_KEY, []);
+  }
+
+  isOrderRestored(orderId?: string | null): boolean {
+    if (!orderId) return false;
+    return this.getRestoredOrderIds().includes(String(orderId));
+  }
+
+  markOrderRestored(orderId?: string | null): void {
+    if (!orderId) return;
+    const key = String(orderId);
+    const list = this.getRestoredOrderIds();
+    if (!list.includes(key)) {
+      this.setItem(RESTORED_ORDERS_KEY, [key, ...list].slice(0, 500));
+    }
+  }
+
+  unmarkOrderRestored(orderId?: string | null): void {
+    if (!orderId) return;
+    const key = String(orderId);
+    const list = this.getRestoredOrderIds().filter((id) => id !== key);
+    if (list.length !== this.getRestoredOrderIds().length) {
+      this.setItem(RESTORED_ORDERS_KEY, list);
+    }
   }
 }
 

@@ -945,28 +945,40 @@ function MallManagementPage() {
           ? `${shop.contract.start_date} إلى ${shop.contract.end_date}`
           : "-";
 
-      const payment = payments.find(
+      const monthPayments = payments.filter(
         (p) => p.shop_id === shop.id && p.year === reportYear && p.month === reportMonth,
       );
+      const latestPayment = monthPayments[monthPayments.length - 1];
 
       const monthlyRent = isRented ? shop.monthly_rent : 0;
-      const amountPaid = payment ? payment.amount_paid : 0;
-      const outstanding = isRented ? Math.max(0, monthlyRent - amountPaid) : 0;
+      const amountPaid = Number(
+        monthPayments.reduce((sum, p) => sum + Number(p.amount_paid || 0), 0).toFixed(2),
+      );
+      const outstanding = isRented ? Math.max(0, Number((monthlyRent - amountPaid).toFixed(2))) : 0;
       const statusText =
         shop.status === "rented" ? "مؤجر" : shop.status === "vacant" ? "فارغ" : "صيانة";
 
+      const receiptsLabel = Array.from(
+        new Set(
+          monthPayments
+            .map((p) => p.voucher_reference || p.receipt_number)
+            .filter(Boolean),
+        ),
+      ).join("، ");
+
       let paymentDetails = "-";
-      if (payment) {
-        if (payment.status === "paid") {
-          paymentDetails = `مسدد بالكامل (${payment.payment_method === "cash" ? "نقدي" : "تحويل"} - ${payment.payment_date || ""})`;
-        } else if (payment.status === "partial") {
-          paymentDetails = `مسدد جزئي $${payment.amount_paid} (${payment.payment_method === "cash" ? "نقدي" : "تحويل"})`;
+      if (monthPayments.length > 0 && amountPaid > 0) {
+        const methodAr = latestPayment?.payment_method === "cash" ? "نقدي" : "تحويل";
+        if (monthlyRent === 0 || amountPaid >= monthlyRent) {
+          paymentDetails = `مسدد بالكامل (${methodAr}${latestPayment?.payment_date ? ` - ${latestPayment.payment_date}` : ""})`;
         } else {
-          paymentDetails = "غير مسدد";
+          paymentDetails = `مسدد جزئي $${amountPaid} (${methodAr})`;
         }
-        if (payment.receipt_number) {
-          paymentDetails += ` | إيصال: ${payment.receipt_number}`;
+        if (receiptsLabel) {
+          paymentDetails += ` | سند/إيصال: ${receiptsLabel}`;
         }
+      } else if (monthPayments.length > 0) {
+        paymentDetails = "غير مسدد";
       } else if (isRented) {
         paymentDetails = "لم يتم تسجيل دفعات لهذا الشهر";
       }
@@ -1331,16 +1343,25 @@ function MallManagementPage() {
 
   const handleOpenPayment = (shop: MallShop, monthNum?: number) => {
     const m = monthNum || selectedMonth;
-    const existing = payments.find(
+    const monthMatches = payments.filter(
       (p) => p.shop_id === shop.id && p.year === selectedYear && p.month === m,
     );
+    const existing = monthMatches.find((p) => !p.voucher_id) || monthMatches[monthMatches.length - 1];
+    const totalAlreadyPaid = monthMatches.reduce((sum, p) => sum + Number(p.amount_paid || 0), 0);
     setPaymentForm({
       shop_id: shop.id,
       year: selectedYear,
       month: m,
       amount_due: shop.monthly_rent,
-      amount_paid: existing ? existing.amount_paid : shop.monthly_rent,
-      status: existing ? existing.status : "paid",
+      amount_paid: monthMatches.length > 0 ? totalAlreadyPaid : shop.monthly_rent,
+      status:
+        monthMatches.length > 0
+          ? totalAlreadyPaid >= shop.monthly_rent
+            ? "paid"
+            : totalAlreadyPaid > 0
+              ? "partial"
+              : "unpaid"
+          : "paid",
       payment_date: existing?.payment_date || new Date().toISOString().split("T")[0],
       payment_method: existing?.payment_method || "bank_transfer",
       receipt_number: existing?.receipt_number || `REC-${Math.floor(1000 + Math.random() * 9000)}`,
@@ -2306,13 +2327,36 @@ function MallManagementPage() {
       {activeTab === "reports" && isMallSubpageOpen && (
         <div className="space-y-6 animate-in fade-in duration-200">
           <div className="flex items-center justify-between flex-wrap gap-3">
-            <h2 className="text-base font-black text-foreground">
-              تقارير حالة المول ونسب الإشغال والعقود
-            </h2>
-            <div className="flex items-center gap-2">
+            <div>
+              <h2 className="text-base font-black text-foreground">
+                تقارير حالة المول ونسب الإشغال ومتابعة تحصيل الإيجارات
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                مرتبط تلقائياً بسندات القبض وحسابات المحلات وإيراد إيجارات المول
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5 bg-card border border-border rounded-xl px-2.5 h-9">
+                <span className="text-[11px] font-bold text-muted-foreground">شهر التقرير:</span>
+                <input
+                  type="month"
+                  value={reportDate.slice(0, 7)}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setReportDate(`${e.target.value}-01`);
+                    }
+                  }}
+                  dir="ltr"
+                  aria-label="شهر التقرير"
+                  className="bg-transparent text-xs font-mono font-bold text-foreground focus:outline-none"
+                />
+              </div>
               <Button
                 variant="print"
-                onClick={() => setIsStatusReportModalOpen(true)}
+                onClick={() => {
+                  setReportShopId("all");
+                  setIsStatusReportModalOpen(true);
+                }}
                 className="font-bold gap-1.5 rounded-xl text-xs h-9 cursor-pointer"
               >
                 <Printer size={15} />
@@ -2322,33 +2366,31 @@ function MallManagementPage() {
                 variant="excel"
                 onClick={() =>
                   exportToExcel(
-                    shops.map((s) => {
+                    reportData.rows.map((r) => {
+                      const shopObj = shops.find((s) => s.id === r.id);
                       const baseRow: Record<string, any> = {
-                        "المسلسل الدائم": s.serial_number || "-",
-                        "رقم المحل": s.shop_number,
-                        "النشاط التجاري": s.name_ar,
-                        الموقع: MALL_SHOP_LOCATION_LABELS[resolveMallShopLocation(s)]?.ar || "-",
-                        "حالة الإنشاء والتجهيز":
-                          MALL_SHOP_CONSTRUCTION_LABELS[s.construction_status || "finished"]?.ar ||
-                          "مشطب",
-                        المستأجر: s.tenant_name || "-",
-                        الهاتف: s.phone || "-",
-                        "حالة الإشغال":
-                          s.status === "rented"
-                            ? "مؤجر"
-                            : s.status === "vacant"
-                              ? "فارغ"
-                              : "صيانة",
-                        "الإيجار التعاقدي ($)": s.monthly_rent,
-                        "بداية العقد": s.contract?.start_date || "-",
-                        "نهاية العقد": s.contract?.end_date || "-",
+                        "المسلسل الدائم": r.serialNumber || "-",
+                        "رقم المحل": r.shopNumber,
+                        "رقم الحساب": r.accountNumber || "-",
+                        "النشاط التجاري": r.shopName,
+                        الموقع: r.locationText || "-",
+                        "حالة الإنشاء والتجهيز": r.constructionStatusText || "مشطب",
+                        المستأجر: r.tenant || "-",
+                        الهاتف: r.phone || "-",
+                        "حالة الإشغال": r.statusText,
+                        "الإيجار التعاقدي ($)": r.monthlyRent,
+                        "المسدد للشهر ($)": r.amountPaid,
+                        "المتبقي للشهر ($)": r.outstanding,
+                        "تفاصيل السداد والسند": r.paymentDetails,
+                        "بداية العقد": shopObj?.contract?.start_date || "-",
+                        "نهاية العقد": shopObj?.contract?.end_date || "-",
                       };
-                      getShopCustomFieldsDisplayList(s, customFields).forEach((cf) => {
+                      r.customFieldsList.forEach((cf) => {
                         baseRow[cf.label] = cf.value;
                       });
                       return baseRow;
                     }),
-                    `mall_shops_report_${new Date().toISOString().slice(0, 10)}`,
+                    `mall_rent_report_${reportDate.slice(0, 7)}`,
                   )
                 }
                 className="font-bold gap-1.5 rounded-xl text-xs h-9 cursor-pointer"
@@ -2382,11 +2424,50 @@ function MallManagementPage() {
             </Card>
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Card className="border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/40 dark:bg-indigo-950/20 rounded-2xl p-5 shadow-xs">
+              <span className="text-xs font-bold text-muted-foreground">
+                إجمالي الإيجار المستحق ({reportData.reportMonth}/{reportData.reportYear})
+              </span>
+              <h3 className="text-2xl font-black text-indigo-700 dark:text-indigo-300 mt-2 font-mono">
+                ${reportData.totalRent.toLocaleString()}
+              </h3>
+            </Card>
+            <Card className="border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20 rounded-2xl p-5 shadow-xs">
+              <span className="text-xs font-bold text-muted-foreground">
+                المحصل فعلياً (شامل السندات)
+              </span>
+              <h3 className="text-2xl font-black text-emerald-700 dark:text-emerald-300 mt-2 font-mono">
+                ${reportData.totalPaid.toLocaleString()}
+              </h3>
+            </Card>
+            <Card className="border border-rose-200/80 dark:border-rose-900/50 bg-rose-50/40 dark:bg-rose-950/20 rounded-2xl p-5 shadow-xs">
+              <span className="text-xs font-bold text-muted-foreground">
+                المتبقي / المتأخرات للشهر
+              </span>
+              <h3 className="text-2xl font-black text-rose-700 dark:text-rose-300 mt-2 font-mono">
+                ${reportData.totalOutstanding.toLocaleString()}
+              </h3>
+            </Card>
+            <Card className="border border-border/80 bg-card rounded-2xl p-5 shadow-xs">
+              <span className="text-xs font-bold text-muted-foreground">نسبة تحصيل الشهر</span>
+              <h3 className="text-2xl font-black text-primary mt-2 font-mono">
+                {reportData.totalRent > 0
+                  ? Math.round((reportData.totalPaid / reportData.totalRent) * 100)
+                  : 0}
+                %
+              </h3>
+            </Card>
+          </div>
+
           <Card className="border border-border/80 bg-card rounded-2xl shadow-xs overflow-hidden">
-            <CardHeader className="p-4 border-b border-border/60">
+            <CardHeader className="p-4 border-b border-border/60 flex flex-row items-center justify-between flex-wrap gap-2">
               <CardTitle className="text-base font-black text-foreground">
-                البيان الشامل لوحدات وعقود المول ({shops.length})
+                البيان الشامل لوحدات وعقود المول وتحصيل الإيجارات ({reportData.rows.length})
               </CardTitle>
+              <span className="text-xs font-mono font-bold text-muted-foreground">
+                فترة التقرير: {reportData.reportMonth}/{reportData.reportYear}
+              </span>
             </CardHeader>
             <CardContent className="p-0 overflow-x-auto">
               <table className="w-full text-right text-xs">
@@ -2394,54 +2475,82 @@ function MallManagementPage() {
                   <tr>
                     <th className="p-3">رقم المحل</th>
                     <th className="p-3">النشاط التجاري</th>
-                    <th className="p-3">المستأجر (اضغط لكشف الحساب)</th>
+                    <th className="p-3">المستأجر والحساب (اضغط لكشف الحساب)</th>
                     <th className="p-3">الحالة</th>
-                    <th className="p-3">فترة العقد</th>
-                    <th className="p-3">القيمة التعاقدية</th>
+                    <th className="p-3">الإيجار الشهري</th>
+                    <th className="p-3">المسدد للشهر</th>
+                    <th className="p-3">المتبقي للشهر</th>
+                    <th className="p-3">تفاصيل السداد / السند</th>
+                    <th className="p-3 text-center">التحصيل</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
-                  {shops.map((shop) => (
-                    <tr key={shop.id} className="hover:bg-muted/30 transition">
-                      <td className="p-3 font-black text-foreground">#{shop.shop_number}</td>
-                      <td className="p-3 font-bold text-foreground">{shop.name_ar}</td>
+                  {reportData.rows.map((row) => (
+                    <tr key={row.id} className="hover:bg-muted/30 transition">
+                      <td className="p-3 font-black text-foreground">#{row.shopNumber}</td>
+                      <td className="p-3 font-bold text-foreground">{row.shopName}</td>
                       <td className="p-3 text-foreground">
                         <button
                           type="button"
                           onClick={() => {
-                            setReportShopId(shop.id);
+                            setReportShopId(row.id);
                             setIsStatusReportModalOpen(true);
                           }}
-                          className="app-link underline font-black text-indigo-600 dark:text-indigo-400 cursor-pointer"
+                          className="app-link underline font-black text-indigo-600 dark:text-indigo-400 cursor-pointer text-right"
                           title="اضغط لعرض كشف حساب المستأجر والدفعات"
                         >
-                          {shop.tenant_name || "-"} (#{shop.account_number})
+                          {row.tenant} (#{row.accountNumber})
                         </button>
                       </td>
                       <td className="p-3">
                         <span
                           className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full ${
-                            shop.status === "rented"
+                            row.status === "rented"
                               ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                              : shop.status === "vacant"
+                              : row.status === "vacant"
                                 ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
                                 : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
                           }`}
                         >
-                          {shop.status === "rented"
-                            ? "مؤجر"
-                            : shop.status === "vacant"
-                              ? "فارغ"
-                              : "صيانة"}
+                          {row.statusText}
                         </span>
                       </td>
-                      <td className="p-3 font-mono text-muted-foreground">
-                        {shop.contract
-                          ? `${shop.contract.start_date} → ${shop.contract.end_date}`
-                          : "-"}
-                      </td>
                       <td className="p-3 font-mono font-black text-primary">
-                        ${shop.monthly_rent.toLocaleString()}
+                        ${row.monthlyRent.toLocaleString()}
+                      </td>
+                      <td className="p-3 font-mono font-black text-emerald-600">
+                        ${row.amountPaid.toLocaleString()}
+                      </td>
+                      <td
+                        className={`p-3 font-mono font-black ${
+                          row.outstanding > 0 ? "text-rose-600" : "text-muted-foreground"
+                        }`}
+                      >
+                        ${row.outstanding.toLocaleString()}
+                      </td>
+                      <td className="p-3 text-[11px] text-muted-foreground max-w-[240px]">
+                        {row.paymentDetails}
+                      </td>
+                      <td className="p-3 text-center">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            navigate({
+                              to: "/admin/ledger",
+                              search: {
+                                tab: "vouchers",
+                                dept: "mall",
+                                type: "receipt",
+                                shopId: row.id,
+                              } as any,
+                            })
+                          }
+                          className="h-7 px-2.5 text-[11px] font-bold rounded-lg gap-1 cursor-pointer border-indigo-300 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/30"
+                        >
+                          <Receipt size={12} />
+                          قبض بالسندات
+                        </Button>
                       </td>
                     </tr>
                   ))}

@@ -83,6 +83,7 @@ import {
   formatOrderAmount,
 } from "@/shared/utils/productOptions";
 import { getRawMaterialSpec } from "@/shared/data/defaultRecipes";
+import { MATERIAL_KEY_TO_REAL_STOCKTAKE_ID } from "@/features/menu/data/realMenuRecipes";
 import { PosMultiCurrencyCashPanel } from "@/components/pos/PosMultiCurrencyCashPanel";
 import {
   calculatePosCashSettlement,
@@ -1007,8 +1008,12 @@ function Index() {
           if (deductQty <= 0) continue;
           let masterInvItem = add.inventory_id ? allInvMap[add.inventory_id] : undefined;
           if (!masterInvItem && add.materialKey) {
-            const spec = getRawMaterialSpec(add.materialKey);
-            if (spec) masterInvItem = allInvByName.get(spec.name_ar.trim());
+            const realInvId = MATERIAL_KEY_TO_REAL_STOCKTAKE_ID[add.materialKey];
+            if (realInvId) masterInvItem = allInvMap[realInvId];
+            if (!masterInvItem) {
+              const spec = getRawMaterialSpec(add.materialKey);
+              if (spec) masterInvItem = allInvByName.get(spec.name_ar.trim());
+            }
           }
           if (masterInvItem) {
             pushRequiredInv(masterInvItem, deductQty, add.deduct_unit || masterInvItem.unit, cartItem.quantity);
@@ -1160,8 +1165,12 @@ function Index() {
             if (deductQty <= 0) continue;
             let masterInvItem = add.inventory_id ? allInvMap[add.inventory_id] : undefined;
             if (!masterInvItem && add.materialKey) {
-              const spec = getRawMaterialSpec(add.materialKey);
-              if (spec) masterInvItem = allInvByName.get(spec.name_ar.trim());
+              const realInvId = MATERIAL_KEY_TO_REAL_STOCKTAKE_ID[add.materialKey];
+              if (realInvId) masterInvItem = allInvMap[realInvId];
+              if (!masterInvItem) {
+                const spec = getRawMaterialSpec(add.materialKey);
+                if (spec) masterInvItem = allInvByName.get(spec.name_ar.trim());
+              }
             }
             if (masterInvItem) {
               const convertedWeight = convertToInventoryUnit(
@@ -1506,6 +1515,8 @@ function Index() {
         queryClient.invalidateQueries({ queryKey: ["orders"] });
         queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
         queryClient.invalidateQueries({ queryKey: ["admin", "inventory_transactions"] });
+        queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_inventory"] });
+        queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_transactions"] });
       })();
 
       return {

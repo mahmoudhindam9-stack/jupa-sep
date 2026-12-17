@@ -245,7 +245,14 @@ function ParkManagementPage() {
           s.cashier_name?.toLowerCase() === currentIdentity.fullName.toLowerCase()),
     );
   }, [rawShifts, isCashier, cashierActiveShift, currentIdentity]);
-  const operationalTreasuries = state.parkOperationalTreasuries || [];
+  const operationalTreasuries = erpStore.getParkOperationalTreasuries();
+  const activeSafeIds = useMemo(
+    () => new Set((state.treasuries || []).filter((t: any) => t && !t.deleted).map((t: any) => t.id)),
+    [state.treasuries],
+  );
+  const linkedOperationalCount = operationalTreasuries.filter(
+    (w: any) => w.linked_real_treasury_id && activeSafeIds.has(w.linked_real_treasury_id),
+  ).length;
 
   const filteredTransactions = useMemo(() => {
     return transactions.filter((tx: any) => {
@@ -328,10 +335,10 @@ function ParkManagementPage() {
       onClick: () => setIsParkCustomersModalOpen(true),
     },
     {
-      title: "إعدادات الخزائن التشغيلية",
+      title: "محافظ كاشير الحديقة والخزائن",
       icon: Landmark,
       color: "from-blue-500/20 to-cyan-500/20 text-blue-600 dark:text-blue-400",
-      badge: `${operationalTreasuries.length} خزينة`,
+      badge: `${linkedOperationalCount}/${operationalTreasuries.length} مربوطة`,
       permissionKeys: ["page_park_treasury"],
       onClick: () => setIsParkTreasuriesModalOpen(true),
     },

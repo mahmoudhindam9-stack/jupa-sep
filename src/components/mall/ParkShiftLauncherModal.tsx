@@ -111,11 +111,22 @@ export function ParkShiftLauncherModal({
       setShiftExchangeRate(referenceSspRate > 0 ? String(referenceSspRate) : "");
       setShiftNotes("");
 
+      const activeSafeIds = new Set(
+        (state.treasuries || []).filter((t) => t && !t.deleted).map((t) => t.id),
+      );
       const opWallets = erpStore.getParkOperationalTreasuries();
       const usdW = opWallets.find((w) => w.currency === "USD");
       const sspW = opWallets.find((w) => w.currency === "SSP");
-      setUsdWalletSafeId(usdW?.linked_real_treasury_id || "");
-      setSspWalletSafeId(sspW?.linked_real_treasury_id || "");
+      setUsdWalletSafeId(
+        usdW?.linked_real_treasury_id && activeSafeIds.has(usdW.linked_real_treasury_id)
+          ? usdW.linked_real_treasury_id
+          : "",
+      );
+      setSspWalletSafeId(
+        sspW?.linked_real_treasury_id && activeSafeIds.has(sspW.linked_real_treasury_id)
+          ? sspW.linked_real_treasury_id
+          : "",
+      );
 
       if (isCashier) {
         setSelectedCashierType("manual");
@@ -222,8 +233,8 @@ export function ParkShiftLauncherModal({
     const parsedOpeningBalance = Math.max(0, Number(openingBalance) || 0);
 
     try {
-      erpStore.updateParkOperationalTreasuryLink("op-park-usd", usdWalletSafeId);
-      erpStore.updateParkOperationalTreasuryLink("op-park-ssp", sspWalletSafeId);
+      erpStore.updateParkOperationalTreasuryLink("opt-cash-usd", usdWalletSafeId);
+      erpStore.updateParkOperationalTreasuryLink("opt-cash-ssp", sspWalletSafeId);
 
       const newShift = erpStore.startNewParkShift({
         auto_shift_number: autoShiftNumber || erpStore.generateUniqueParkShiftNumber(),

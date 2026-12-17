@@ -18,6 +18,7 @@ import {
   Trash2,
   Printer,
   RotateCcw,
+  RefreshCw,
   FileSpreadsheet,
   Search,
   Building2,
@@ -1760,83 +1761,180 @@ export function ParkOperationalTreasuriesModal({
   isOpen: boolean;
   onClose: () => void;
 }) {
-  const state = erpStore.getState();
-  const realTreasuries = state.treasuries || [];
-  const [opTreasuries, setOpTreasuries] = useState(erpStore.getParkOperationalTreasuries());
+  const [state, setState] = useState(erpStore.getState());
+  const [opTreasuries, setOpTreasuries] = useState(() => [
+    ...erpStore.getParkOperationalTreasuries(),
+  ]);
+
+  useEffect(() => {
+    const syncLocal = () => {
+      setState(erpStore.getState());
+      setOpTreasuries([...erpStore.getParkOperationalTreasuries()]);
+    };
+    if (isOpen) {
+      syncLocal();
+    }
+    const unsub = erpStore.subscribe(syncLocal);
+    return unsub;
+  }, [isOpen]);
+
+  const realTreasuries = (state.treasuries || []).filter((rt: any) => rt && !rt.deleted);
+  const linkCheck = erpStore.areParkOperationalWalletsLinked();
 
   const handleLinkChange = (opId: string, realId: string) => {
     erpStore.updateParkOperationalTreasuryLink(opId, realId);
-    setOpTreasuries(erpStore.getParkOperationalTreasuries());
-    toast.success("تم التحديث بنجاح!");
+    setOpTreasuries([...erpStore.getParkOperationalTreasuries()]);
+    toast.success("تم ربط المحفظة بالخزينة الحقيقية بنجاح");
+  };
+
+  const handleSyncActiveSafes = () => {
+    const updated = erpStore.syncParkOperationalTreasuriesWithActiveSafes({
+      autoMatch: true,
+      save: true,
+    });
+    setOpTreasuries([...updated]);
+    const stillMissing = updated.filter((w) => !w.linked_real_treasury_id);
+    if (stillMissing.length === 0) {
+      toast.success("تمت مزامنة محافظ كاشير الحديقة مع الخزائن الحالية النشطة بنجاح");
+    } else {
+      toast.warning(
+        `تم تنظيف الروابط المحذوفة ومزامنة المتاح. يرجى اختيار خزينة يدوياً لعملة (${stillMissing.map((w) => w.currency).join(" و ")})`,
+      );
+    }
   };
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-[700px] rounded-3xl max-h-[85vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="text-base font-black flex items-center gap-2 text-teal-600">
-            <Landmark size={18} />
-            إدارة الخزائن التشغيلية الثمانية (8)
-          </DialogTitle>
+    <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent
+        className="sm:max-w-[760px] rounded-3xl max-h-[88vh] overflow-y-auto text-right"
+        dir="rtl"
+      >
+        <DialogHeader className="text-right">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <DialogTitle className="text-base font-black flex items-center gap-2 text-teal-600 dark:text-teal-400">
+              <Landmark size={18} />
+              <span>إدارة محافظ كاشير الحديقة والربط بالخزائن (USD / SSP)</span>
+            </DialogTitle>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleSyncActiveSafes}
+              className="h-8 px-3 rounded-xl text-xs font-bold gap-1.5 border-teal-500/35 text-teal-700 dark:text-teal-300 hover:bg-teal-500/10 cursor-pointer"
+            >
+              <RefreshCw size={13} />
+              <span>مزامنة الخزائن الحالية</span>
+            </Button>
+          </div>
           <DialogDescription className="text-xs">
-            يتم توجيه مبيعات التذاكر تلقائياً إلى الخزينة التشغيلية المناسبة حسب طريقة الدفع
-            والعملة، وعند إغلاق الوردية يتم ترحيلها تلقائياً للخزائن الحقيقية.
+            يتم توجيه مبيعات تذاكر الحديقة خلال الوردية المفتوحة إلى محفظتي الكاشير (دولار وجنيه
+            سوداني)، وعند إغلاق الوردية يتم ترحيل الأرصدة تلقائياً للخزائن الفعلية النشطة المرتبطة.
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 py-2 text-xs">
+        {!linkCheck.linked && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <AlertCircle size={15} className="shrink-0" />
+              <span>
+                يوجد رابط خزينة محذوفة أو غير محدد لعملة ({linkCheck.missingCurrencies.join(" و ")}
+                ). اختر خزينة حالية أو اضغط مزامنة الخزائن الحالية.
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div className="space-y-3 py-1 text-xs">
           <div className="overflow-x-auto border border-border rounded-2xl">
             <table className="w-full text-right border-collapse">
               <thead>
                 <tr className="bg-muted/50 border-b border-border font-black text-muted-foreground">
-                  <th className="p-3">اسم الخزينة التشغيلية</th>
-                  <th className="p-3">طريقة الدفع والعملة</th>
+                  <th className="p-3">محفظة الكاشير التشغيلية</th>
+                  <th className="p-3">العملة</th>
                   <th className="p-3">الرصيد الحالي</th>
-                  <th className="p-3">الربط بالخزينة الحقيقية للترحيل</th>
+                  <th className="p-3">الحالة</th>
+                  <th className="p-3">الربط بالخزينة الحالية للترحيل</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {opTreasuries.map((op) => (
-                  <tr key={op.id} className="hover:bg-muted/30 transition">
-                    <td className="p-3 font-bold text-foreground">{op.name_ar}</td>
-                    <td className="p-3">
-                      <Badge variant="outline" className="text-[10px] font-bold">
-                        {op.payment_method} | {op.currency}
-                      </Badge>
-                    </td>
-                    <td className="p-3 font-black text-teal-600">
-                      {op.currency === "USD"
-                        ? `$${op.balance}`
-                        : `${op.balance.toLocaleString()} SSP`}
-                    </td>
-                    <td className="p-3">
-                      <Select
-                        value={op.linked_real_treasury_id}
-                        onValueChange={(val) => handleLinkChange(op.id, val)}
-                      >
-                        <SelectTrigger className="h-8 text-xs font-bold rounded-xl">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {realTreasuries
-                            .filter((rt) => rt.currency === op.currency)
-                            .map((rt) => (
+                {opTreasuries.map((op) => {
+                  const compatibleTreasuries = realTreasuries.filter(
+                    (rt: any) =>
+                      rt.currency === op.currency ||
+                      rt.currency === "MULTI" ||
+                      (Array.isArray(rt.containers) &&
+                        rt.containers.some((c: any) => c.currency === op.currency)),
+                  );
+                  const isLinked = Boolean(
+                    op.linked_real_treasury_id &&
+                      realTreasuries.some((rt: any) => rt.id === op.linked_real_treasury_id),
+                  );
+
+                  return (
+                    <tr key={op.id} className="hover:bg-muted/30 transition">
+                      <td className="p-3 font-bold text-foreground">
+                        <div className="flex items-center gap-1.5">
+                          <Wallet size={14} className="text-teal-600 shrink-0" />
+                          <span>{op.name_ar}</span>
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        <Badge variant="outline" className="text-[11px] font-mono font-bold">
+                          {op.currency}
+                        </Badge>
+                      </td>
+                      <td className="p-3 font-black font-mono text-teal-600 dark:text-teal-400">
+                        {op.currency === "USD"
+                          ? `$${Number(op.balance || 0).toLocaleString()}`
+                          : `${Number(op.balance || 0).toLocaleString()} SSP`}
+                      </td>
+                      <td className="p-3">
+                        {isLinked ? (
+                          <Badge className="bg-emerald-600 text-white text-[10px] gap-1">
+                            <CheckCircle2 size={11} /> مربوطة
+                          </Badge>
+                        ) : (
+                          <Badge variant="destructive" className="text-[10px]">
+                            غير مربوطة
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="p-3 min-w-[230px]">
+                        <Select
+                          value={isLinked ? op.linked_real_treasury_id : undefined}
+                          onValueChange={(val) => handleLinkChange(op.id, val)}
+                        >
+                          <SelectTrigger className="h-9 text-xs font-bold rounded-xl">
+                            <SelectValue placeholder="اختر الخزينة النشطة..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {compatibleTreasuries.map((rt: any) => (
                               <SelectItem key={rt.id} value={rt.id}>
-                                {rt.name_ar} ({rt.account_code || rt.id})
+                                {rt.name_ar} ({rt.currency}) — {rt.account_code || rt.id}
                               </SelectItem>
                             ))}
-                        </SelectContent>
-                      </Select>
-                    </td>
-                  </tr>
-                ))}
+                          </SelectContent>
+                        </Select>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </div>
 
-        <DialogFooter>
-          <Button onClick={onClose} className="bg-teal-600 text-white rounded-xl font-bold">
+        <DialogFooter className="sm:justify-between gap-2">
+          <div className="text-[11px] text-muted-foreground font-bold self-center">
+            {linkCheck.linked
+              ? "جميع محافظ كاشير الحديقة مربوطة بخزائن نشطة وجاهزة للترحيل"
+              : "أكمل ربط المحافظ غير المربوطة بخزائن نشطة"}
+          </div>
+          <Button
+            type="button"
+            onClick={onClose}
+            className="bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold cursor-pointer"
+          >
             حفظ وإغلاق
           </Button>
         </DialogFooter>

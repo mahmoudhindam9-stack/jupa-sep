@@ -3,6 +3,7 @@ import { Category, MenuItem } from "@/shared/types";
 import { getDefaultRecipeSpecByName } from "@/shared/data/defaultRecipes";
 import { resolveProductCustomizationConfig } from "@/shared/utils/productOptions";
 import {
+  applyDefaultRealRecipesToLocalMenu,
   ensureRealMenuSyncedToSupabase,
   LEGACY_DEFAULT_MENU_CATEGORY_IDS,
   LEGACY_DEFAULT_MENU_ITEM_IDS,
@@ -11,6 +12,7 @@ import {
   REAL_MENU_DEFAULT_IMAGE_BY_ID,
   REAL_MENU_ITEMS,
 } from "../data/realMenuCatalog";
+import { isLegacyPlaceholderRecipe } from "../data/realMenuRecipes";
 
 const LOCAL_ITEMS_KEY = "local_custom_menu_items";
 const LOCAL_DELETED_ITEMS_KEY = "local_deleted_menu_items";
@@ -58,6 +60,39 @@ function isRLSorPermissionError(err: any): boolean {
 export const menuService = {
   async ensureRealMenuSynced(options?: { force?: boolean }): Promise<boolean> {
     return ensureRealMenuSyncedToSupabase(options);
+  },
+
+  async applyDefaultRealRecipesToAllItems(options?: {
+    overwriteCustom?: boolean;
+  }): Promise<{ updatedCount: number }> {
+    const { updatedCount } = applyDefaultRealRecipesToLocalMenu(options);
+    try {
+      const { data: authState } = await supabase.auth.getSession();
+      if (authState?.session?.user?.id && updatedCount > 0) {
+        const currentLocalItems = getLocal<Record<string, MenuItem>>(LOCAL_ITEMS_KEY, {});
+        for (const item of REAL_MENU_ITEMS) {
+          const target = currentLocalItems[item.id];
+          if (target && Array.isArray(target.ingredients) && target.ingredients.length > 0) {
+            await this.upsertMenuItem(
+              {
+                name_ar: target.name_ar,
+                price: target.price,
+                category_id: target.category_id,
+                image_url: target.image_url,
+                is_available: target.is_available,
+                requires_oven: target.requires_oven,
+                ingredients: target.ingredients,
+                inventory_tracking: target.inventory_tracking || "recipe_required",
+              },
+              target.id,
+            ).catch(() => undefined);
+          }
+        }
+      }
+    } catch {
+      // Offline / no auth session; local storage already updated
+    }
+    return { updatedCount };
   },
 
   async getCategories(): Promise<Category[]> {
@@ -236,16 +271,28 @@ export const menuService = {
           notes: ing.notes,
         })) || [];
 
-      const ingredientsList =
+      const localIngs =
+        (Array.isArray(localRecipes[item.id]) && localRecipes[item.id].length > 0
+          ? localRecipes[item.id]
+          : latestLocalItems[item.id]?.ingredients) || [];
+      const dbIngs =
         dbIngredients.length > 0
           ? dbIngredients
-          : Array.isArray(item.ingredients) && item.ingredients.length > 0
+          : Array.isArray(item.ingredients)
             ? item.ingredients
-            : localRecipes[item.id] || [];
+            : [];
+
+      const ingredientsList =
+        dbIngs.length > 0 &&
+        !(isLegacyPlaceholderRecipe(dbIngs) && localIngs.length > 0 && !isLegacyPlaceholderRecipe(localIngs))
+          ? dbIngs
+          : localIngs.length > 0
+            ? localIngs
+            : dbIngs;
 
       const trackingMode =
-        item.inventory_tracking ||
         localTracking[item.id] ||
+        item.inventory_tracking ||
         (ingredientsList.length > 0 ? "recipe_required" : "not_tracked");
 
       const requiresOven = item.requires_oven ?? latestLocalItems[item.id]?.requires_oven;

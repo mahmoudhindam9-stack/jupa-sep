@@ -1,7 +1,12 @@
 import { supabase } from "@/integrations/supabase/client";
-import type { Category, MenuItem } from "@/shared/types";
+import type { Category, MenuItem, MenuItemIngredient } from "@/shared/types";
+import {
+  getDefaultRealIngredientsForMenuItem,
+  isLegacyPlaceholderRecipe,
+} from "./realMenuRecipes";
 
 export const REAL_MENU_MIGRATION_LOCAL_KEY = "restocash_real_menu_2026_12_16_migrated_v1";
+export const REAL_MENU_RECIPES_MIGRATION_KEY = "restocash_real_menu_recipes_2026_12_17_v1";
 export const REAL_MENU_CLOUD_MARKER_ID = "real_menu_2026_12_16_v1";
 
 const LOCAL_ITEMS_KEY = "local_custom_menu_items";
@@ -174,31 +179,8 @@ const REAL_MENU_SPECS: RealMenuSeedSpec[] = [
 ];
 
 export const REAL_MENU_ITEMS: MenuItem[] = REAL_MENU_SPECS.map((spec) => {
-  let defaultIngredients: any[] = [];
-  let tracking = "not_tracked";
-
-  if (
-    spec.category_id === CAT.PIZZAS ||
-    spec.category_id === CAT.SANDWICHES ||
-    spec.category_id === CAT.BURGERS ||
-    spec.category_id === CAT.EXTRAS
-  ) {
-    tracking = "recipe_required";
-    defaultIngredients = [
-      { inventory_id: "00000000-0000-4000-8000-202608240028", name_ar: "Cooking oil", weight: 0.05, unit: "L" },
-      { inventory_id: "00000000-0000-4000-8000-202608240039", name_ar: "Onion", weight: 0.05, unit: "kg" },
-      { inventory_id: "00000000-0000-4000-8000-202608240029", name_ar: "Ketchup", weight: 0.03, unit: "L" },
-    ];
-  } else if (
-    spec.category_id === CAT.FRESH_JUICES ||
-    spec.category_id === CAT.SMOOTHIES ||
-    spec.category_id === CAT.HOT_DRINKS
-  ) {
-    tracking = "recipe_required";
-    defaultIngredients = [
-      { inventory_id: "00000000-0000-4000-8000-202608240030", name_ar: "Sugar", weight: 0.02, unit: "kg" },
-    ];
-  }
+  const defaultIngredients = getDefaultRealIngredientsForMenuItem(spec.id);
+  const tracking = defaultIngredients.length > 0 ? "recipe_required" : "not_tracked";
 
   return {
     id: spec.id,
@@ -219,23 +201,95 @@ export const REAL_MENU_DEFAULT_IMAGE_BY_ID = new Map(
   REAL_MENU_ITEMS.map((item) => [item.id, item.image_url || ""]),
 );
 
+export function applyDefaultRealRecipesToLocalMenu(options?: {
+  overwriteCustom?: boolean;
+}): { updatedCount: number } {
+  if (typeof localStorage === "undefined") return { updatedCount: 0 };
+  try {
+    const overwriteCustom = options?.overwriteCustom === true;
+    const rawItems = JSON.parse(localStorage.getItem(LOCAL_ITEMS_KEY) || "{}");
+    const rawRecipes = JSON.parse(localStorage.getItem(LOCAL_RECIPES_KEY) || "{}");
+    const rawTracking = JSON.parse(localStorage.getItem(LOCAL_TRACKING_KEY) || "{}");
+
+    let updatedCount = 0;
+    for (const defaultItem of REAL_MENU_ITEMS) {
+      const defaultIngredients: MenuItemIngredient[] = defaultItem.ingredients || [];
+      if (defaultIngredients.length === 0) continue;
+
+      const existingItem = rawItems[defaultItem.id];
+      const existingIngredients: MenuItemIngredient[] =
+        (Array.isArray(rawRecipes[defaultItem.id]) && rawRecipes[defaultItem.id].length > 0
+          ? rawRecipes[defaultItem.id]
+          : existingItem?.ingredients) || [];
+
+      const shouldApply =
+        overwriteCustom ||
+        existingIngredients.length === 0 ||
+        isLegacyPlaceholderRecipe(existingIngredients);
+
+      if (shouldApply) {
+        const cloned = defaultIngredients.map((d) => ({ ...d }));
+        if (existingItem) {
+          rawItems[defaultItem.id] = {
+            ...existingItem,
+            ingredients: cloned,
+            inventory_tracking: "recipe_required",
+          };
+        } else {
+          rawItems[defaultItem.id] = {
+            ...defaultItem,
+            ingredients: cloned,
+            inventory_tracking: "recipe_required",
+          };
+        }
+        rawRecipes[defaultItem.id] = cloned;
+        rawTracking[defaultItem.id] = "recipe_required";
+        updatedCount++;
+      }
+    }
+
+    localStorage.setItem(LOCAL_ITEMS_KEY, JSON.stringify(rawItems));
+    localStorage.setItem(LOCAL_RECIPES_KEY, JSON.stringify(rawRecipes));
+    localStorage.setItem(LOCAL_TRACKING_KEY, JSON.stringify(rawTracking));
+    localStorage.setItem(REAL_MENU_RECIPES_MIGRATION_KEY, "1");
+
+    if (updatedCount > 0 && typeof window !== "undefined") {
+      window.dispatchEvent(new Event("menu_updated"));
+    }
+    return { updatedCount };
+  } catch (err) {
+    console.warn("Real menu recipes sync notice:", err);
+    return { updatedCount: 0 };
+  }
+}
+
 export function migrateLocalMenuIfNeeded(): boolean {
   if (typeof localStorage === "undefined") return false;
   try {
     if (localStorage.getItem(REAL_MENU_MIGRATION_LOCAL_KEY) === "1") {
+      if (localStorage.getItem(REAL_MENU_RECIPES_MIGRATION_KEY) !== "1") {
+        applyDefaultRealRecipesToLocalMenu({ overwriteCustom: false });
+      }
       return false;
     }
 
     const categoriesMap = Object.fromEntries(REAL_MENU_CATEGORIES.map((c) => [c.id, c]));
     const itemsMap = Object.fromEntries(REAL_MENU_ITEMS.map((i) => [i.id, i]));
+    const recipesMap = Object.fromEntries(
+      REAL_MENU_ITEMS.map((i) => [i.id, i.ingredients || []]),
+    );
+    const trackingMap = Object.fromEntries(
+      REAL_MENU_ITEMS.map((i) => [i.id, i.inventory_tracking || "recipe_required"]),
+    );
 
     localStorage.setItem(LOCAL_CATEGORIES_KEY, JSON.stringify(categoriesMap));
     localStorage.setItem(LOCAL_ITEMS_KEY, JSON.stringify(itemsMap));
     localStorage.setItem(LOCAL_DELETED_CATS_KEY, JSON.stringify([]));
     localStorage.setItem(LOCAL_DELETED_ITEMS_KEY, JSON.stringify([]));
-    localStorage.setItem(LOCAL_RECIPES_KEY, JSON.stringify({}));
-    localStorage.setItem(LOCAL_TRACKING_KEY, JSON.stringify({}));
+    localStorage.setItem(LOCAL_RECIPES_KEY, JSON.stringify(recipesMap));
+    localStorage.setItem(LOCAL_TRACKING_KEY, JSON.stringify(trackingMap));
     localStorage.setItem(REAL_MENU_MIGRATION_LOCAL_KEY, "1");
+    localStorage.setItem(REAL_MENU_RECIPES_MIGRATION_KEY, "1");
 
     if (typeof window !== "undefined") {
       window.dispatchEvent(new Event("menu_updated"));

@@ -550,6 +550,10 @@ function CashierTreasuryPage() {
     onSuccess: (order) => {
       setRefundOrderDialog(null);
       queryClient.invalidateQueries({ queryKey: ["cashier-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "inventory_transactions"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_transactions"] });
       toast({
         title: "تم إجراء المرتجع وعكس القيد المالي",
         description: `تم إلغاء الطلب #${order.order_number} واسترداد المبلغ من الخزينة.`,
@@ -622,6 +626,10 @@ function CashierTreasuryPage() {
       setVoidOrderDialog(null);
       setErpState({ ...erpStore.getState() });
       queryClient.invalidateQueries({ queryKey: ["cashier-orders"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "inventory_transactions"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_inventory"] });
+      queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_transactions"] });
       toast({
         title: "تم حذف الفاتورة والإيصال (Void) ✓",
         description: `تم حذف الإيصال #${order.order_number} من الوردية المفتوحة وعكس أثره المالي مع حفظ العملية في سجل العمليات.`,

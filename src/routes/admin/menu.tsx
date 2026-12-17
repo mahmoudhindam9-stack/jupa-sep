@@ -218,6 +218,7 @@ function MenuPage() {
         new Set([...(qualityForm.allergens || []), ...(itemForm.allergens || [])]),
       ).filter(Boolean);
 
+      const resolvedIngredients = itemForm.ingredients || [];
       const payload: any = {
         name_ar: itemForm.name_ar || "",
         price: Number(itemForm.price),
@@ -225,10 +226,11 @@ function MenuPage() {
         image_url: itemForm.image_url || null,
         is_available: itemForm.is_available ?? true,
         requires_oven: !!itemForm.requires_oven,
-        ingredients: itemForm.ingredients || [],
+        ingredients: resolvedIngredients,
         inventory_tracking:
-          itemForm.inventory_tracking ||
-          ((itemForm.ingredients || []).length > 0 ? "recipe_required" : "not_tracked"),
+          resolvedIngredients.length > 0
+            ? "recipe_required"
+            : itemForm.inventory_tracking || "not_tracked",
         badge: itemForm.badge || null,
         additions: itemForm.additions || [],
         quick_options: itemForm.quick_options || [],
@@ -250,6 +252,7 @@ function MenuPage() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin", "menu_items"] });
+      queryClient.invalidateQueries({ queryKey: ["menu_items"] });
       setIsItemModalOpen(false);
       setShowSaveConfirm(false);
       setShowCancelConfirm(false);
@@ -592,6 +595,28 @@ function MenuPage() {
                 <Button
                   type="button"
                   variant="outline"
+                  onClick={async () => {
+                    const res = await menuService.applyDefaultRealRecipesToAllItems({
+                      overwriteCustom: false,
+                    });
+                    queryClient.invalidateQueries({ queryKey: ["admin", "menu_items"] });
+                    queryClient.invalidateQueries({ queryKey: ["menu_items"] });
+                    toast({
+                      title: "✅ تم ربط وتحديث مكونات المنيو",
+                      description:
+                        res.updatedCount > 0
+                          ? `تم تزويد ${res.updatedCount} صنفاً بمكوناته الافتراضية من المخزن دون المساس بالوصفات المعدلة.`
+                          : "جميع أصناف المنيو مربوطة بالفعل بمكونات المخزن.",
+                    });
+                  }}
+                  className="font-bold border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 flex items-center gap-2 h-10 px-4 rounded-xl cursor-pointer"
+                >
+                  <ChefHat size={16} />
+                  <span>مزامنة مكونات المنيو مع المخزن</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
                   onClick={() => setIsBulkAiOpen(true)}
                   className="font-bold border-primary/40 text-primary hover:bg-primary/10 flex items-center gap-2 h-10 px-4 rounded-xl cursor-pointer"
                 >
@@ -812,8 +837,8 @@ function MenuPage() {
                                       key={ing.inventory_id}
                                       className="text-[9px] bg-muted/80 text-muted-foreground px-1.5 py-0.5 rounded border border-border/20 font-medium"
                                     >
-                                      {invItem?.name_ar || "مادة"}: {ing.weight}{" "}
-                                      {invItem?.unit || ""}
+                                      {invItem?.name_ar || ing.name_ar || "مادة"}: {ing.weight}{" "}
+                                      {ing.unit || invItem?.unit || ""}
                                     </span>
                                   );
                                 })}
@@ -1219,6 +1244,7 @@ function MenuPage() {
                       <option value="ml">مليلتر (ml)</option>
                       <option value="l">لتر (l)</option>
                       <option value="pcs">قطعة (pcs)</option>
+                      <option value="potion">بورشن (potion)</option>
                       <option value="box">علبة (box)</option>
                       <option value="pack">عبوة (pack)</option>
                       <option value="bottle">زجاجة (bottle)</option>
@@ -1261,7 +1287,11 @@ function MenuPage() {
                         updated = [...currentIngredients, newIngredientItem];
                       }
 
-                      setItemForm((s) => ({ ...s, ingredients: updated }));
+                      setItemForm((s) => ({
+                        ...s,
+                        ingredients: updated,
+                        inventory_tracking: updated.length > 0 ? "recipe_required" : "not_tracked",
+                      }));
                       setSelectedInventoryId("");
                       setIngredientWeight("");
                       setIngredientUnit("");

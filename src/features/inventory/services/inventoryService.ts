@@ -11,6 +11,7 @@ import { menuService } from "@/features/menu/services/menuService";
 import { convertToInventoryUnit } from "@/shared/utils/inventoryUtils";
 import { erpStore } from "@/shared/services/erpStore";
 import { getRawMaterialSpec } from "@/shared/data/defaultRecipes";
+import { MATERIAL_KEY_TO_REAL_STOCKTAKE_ID } from "@/features/menu/data/realMenuRecipes";
 import {
   buildRealStocktakeInventoryItems,
   isLegacyDefaultInventoryItem,
@@ -716,14 +717,21 @@ export const inventoryService = {
         const qty = Number(item.quantity || 1);
         const menuItemId = item.menu_item_id || item.id;
         const menuItem = menuMap[menuItemId];
+        const ingredients =
+          menuItem?.ingredients && menuItem.ingredients.length > 0
+            ? menuItem.ingredients
+            : Array.isArray(item.ingredients) && item.ingredients.length > 0
+              ? item.ingredients
+              : menuItem?.inventory_tracking &&
+                  menuItem.inventory_tracking !== "not_tracked" &&
+                  menuItem.inventory_tracking !== "recipe_required"
+                ? [{ inventory_id: menuItem.inventory_tracking, weight: 1, unit: "pcs" }]
+                : [];
 
-        if (menuItem) {
-          const ingredients = menuItem.ingredients || [];
-          for (const ing of ingredients) {
-            const masterInvItem = allInvMap[ing.inventory_id];
-            if (!masterInvItem) continue;
-            addReq(masterInvItem, Number(ing.weight || 0) * qty, ing.unit);
-          }
+        for (const ing of ingredients) {
+          const masterInvItem = allInvMap[ing.inventory_id];
+          if (!masterInvItem) continue;
+          addReq(masterInvItem, Number(ing.weight || 0) * qty, ing.unit);
         }
 
         // Deduct only inventory-linked selected additions
@@ -735,8 +743,12 @@ export const inventoryService = {
 
           let masterInvItem = add.inventory_id ? allInvMap[add.inventory_id] : undefined;
           if (!masterInvItem && add.materialKey) {
-            const spec = getRawMaterialSpec(add.materialKey);
-            if (spec) masterInvItem = invByName.get(spec.name_ar.trim());
+            const realInvId = MATERIAL_KEY_TO_REAL_STOCKTAKE_ID[add.materialKey];
+            if (realInvId) masterInvItem = allInvMap[realInvId];
+            if (!masterInvItem) {
+              const spec = getRawMaterialSpec(add.materialKey);
+              if (spec) masterInvItem = invByName.get(spec.name_ar.trim());
+            }
           }
           if (masterInvItem) {
             addReq(masterInvItem, deductQty * qty, add.deduct_unit || masterInvItem.unit);
@@ -815,7 +827,11 @@ export const inventoryService = {
       }
 
       const localDeducted = orderId ? localWarehouseStore.isOrderDeducted(orderId) : false;
+      const localRestored = orderId ? localWarehouseStore.isOrderRestored(orderId) : false;
       if (dbDeducted === false && !localDeducted) {
+        return { success: true, skippedNotDeducted: true };
+      }
+      if (!localDeducted && dbDeducted !== true && localRestored) {
         return { success: true, skippedNotDeducted: true };
       }
 
@@ -852,13 +868,21 @@ export const inventoryService = {
         const qty = Number(item.quantity || 1);
         const menuItemId = item.menu_item_id || item.id;
         const menuItem = menuMap[menuItemId];
-        if (menuItem) {
-          const ingredients = menuItem.ingredients || [];
-          for (const ing of ingredients) {
-            const masterInvItem = allInvMap[ing.inventory_id];
-            if (!masterInvItem) continue;
-            addRestore(masterInvItem, Number(ing.weight || 0) * qty, ing.unit);
-          }
+        const ingredients =
+          menuItem?.ingredients && menuItem.ingredients.length > 0
+            ? menuItem.ingredients
+            : Array.isArray(item.ingredients) && item.ingredients.length > 0
+              ? item.ingredients
+              : menuItem?.inventory_tracking &&
+                  menuItem.inventory_tracking !== "not_tracked" &&
+                  menuItem.inventory_tracking !== "recipe_required"
+                ? [{ inventory_id: menuItem.inventory_tracking, weight: 1, unit: "pcs" }]
+                : [];
+
+        for (const ing of ingredients) {
+          const masterInvItem = allInvMap[ing.inventory_id];
+          if (!masterInvItem) continue;
+          addRestore(masterInvItem, Number(ing.weight || 0) * qty, ing.unit);
         }
 
         const selectedAdds = Array.isArray(item.selectedAdditions) ? item.selectedAdditions : [];
@@ -869,8 +893,12 @@ export const inventoryService = {
 
           let masterInvItem = add.inventory_id ? allInvMap[add.inventory_id] : undefined;
           if (!masterInvItem && add.materialKey) {
-            const spec = getRawMaterialSpec(add.materialKey);
-            if (spec) masterInvItem = invByName.get(spec.name_ar.trim());
+            const realInvId = MATERIAL_KEY_TO_REAL_STOCKTAKE_ID[add.materialKey];
+            if (realInvId) masterInvItem = allInvMap[realInvId];
+            if (!masterInvItem) {
+              const spec = getRawMaterialSpec(add.materialKey);
+              if (spec) masterInvItem = invByName.get(spec.name_ar.trim());
+            }
           }
           if (masterInvItem) {
             addRestore(masterInvItem, deductQty * qty, add.deduct_unit || masterInvItem.unit);
@@ -891,6 +919,7 @@ export const inventoryService = {
 
       if (orderId) {
         localWarehouseStore.unmarkOrderDeducted(orderId);
+        localWarehouseStore.markOrderRestored(orderId);
         if (isUuidOrder) {
           try {
             await (supabase as any)

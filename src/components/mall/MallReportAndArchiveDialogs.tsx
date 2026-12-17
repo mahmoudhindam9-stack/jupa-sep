@@ -729,13 +729,14 @@ export function MallReportAndArchiveDialogs({
                                 </span>
                               </td>
                               <td className="p-2 border border-gray-200 font-mono">
-                                {p.receipt_number || "-"}
+                                {p.voucher_reference || p.receipt_number || "-"}
                               </td>
                               <td className="p-2 border border-gray-200">
                                 {p.payment_date || "-"}
                               </td>
                               <td className="p-2 border border-gray-200 text-gray-500 font-mono text-[9px]">
                                 {p.payment_method === "cash" ? "نقدي" : "تحويل"}{" "}
+                                {p.voucher_id ? "[مربوط بسند قبض]" : ""}{" "}
                                 {p.notes ? `[${p.notes}]` : ""}
                               </td>
                             </tr>

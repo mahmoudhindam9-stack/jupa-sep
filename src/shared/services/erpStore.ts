@@ -109,6 +109,9 @@ export class ERPStore {
   listeners = [];
   constructor() {
     this.state = this.loadState();
+    this.state.parkOperationalTreasuries = this.ensureParkOperationalTreasuriesList(
+      this.state.parkOperationalTreasuries,
+    );
     this.state.restaurantOperationalTreasuries = this.ensureRestaurantOperationalTreasuriesList(
       this.state.restaurantOperationalTreasuries,
     );
@@ -917,12 +920,12 @@ export class ERPStore {
             parsed.parkCustomers && parsed.parkCustomers.length > 0
               ? parsed.parkCustomers
               : DEFAULT_PARK_CUSTOMERS,
-          parkOperationalTreasuries:
-            parsed.parkOperationalTreasuries && parsed.parkOperationalTreasuries.length > 0
-              ? isFreshFinancialStart && parsed.park_sales_hard_zero_reset_v4_2026_09_03
-                ? parsed.parkOperationalTreasuries
-                : parsed.parkOperationalTreasuries.map((t: any) => ({ ...t, balance: 0 }))
-              : DEFAULT_PARK_OPERATIONAL_TREASURIES,
+          parkOperationalTreasuries: this.ensureParkOperationalTreasuriesList(
+            isFreshFinancialStart && parsed.park_sales_hard_zero_reset_v4_2026_09_03
+              ? parsed.parkOperationalTreasuries
+              : (parsed.parkOperationalTreasuries || []).map((t: any) => ({ ...t, balance: 0 })),
+            parsed.treasuries,
+          ),
           restaurantOperationalTreasuries: this.ensureRestaurantOperationalTreasuriesList(
             parsed.restaurantOperationalTreasuries,
           ),
@@ -1018,11 +1021,9 @@ export class ERPStore {
     this.state.parkTicketTransactions = [];
     this.state.parkShifts = [];
     this.state.parkActiveShift = null;
-    if (Array.isArray(this.state.parkOperationalTreasuries)) {
-      this.state.parkOperationalTreasuries.forEach((t) => {
-        t.balance = 0;
-      });
-    }
+    this.state.parkOperationalTreasuries = this.ensureParkOperationalTreasuriesList(
+      this.state.parkOperationalTreasuries,
+    ).map((t) => ({ ...t, balance: 0 }));
 
     // 4. Restaurant & POS sales, orders, and shifts
     (this.state as any).sales_invoices = [];
@@ -1594,7 +1595,7 @@ export class ERPStore {
       mallTerminatedContractsArchive: [],
       parkTicketItems: DEFAULT_PARK_TICKET_ITEMS,
       parkCustomers: DEFAULT_PARK_CUSTOMERS,
-      parkOperationalTreasuries: DEFAULT_PARK_OPERATIONAL_TREASURIES,
+      parkOperationalTreasuries: DEFAULT_PARK_OPERATIONAL_TREASURIES.map((w) => ({ ...w })),
       parkTicketTransactions: [],
       parkShifts: [],
       parkActiveShift: null,
@@ -3301,6 +3302,20 @@ export class ERPStore {
       tr.is_open = false;
       this.state.treasuries.splice(trIndex, 1);
       this.recordEntityDeletion("treasuries", id);
+      if (Array.isArray(this.state.parkOperationalTreasuries)) {
+        this.state.parkOperationalTreasuries = this.state.parkOperationalTreasuries.map((w: any) =>
+          w.linked_real_treasury_id === id
+            ? { ...w, linked_real_treasury_id: "", updated_at: new Date().toISOString() }
+            : w,
+        );
+      }
+      if (Array.isArray(this.state.restaurantOperationalTreasuries)) {
+        this.state.restaurantOperationalTreasuries = this.state.restaurantOperationalTreasuries.map((w: any) =>
+          w.linked_real_treasury_id === id
+            ? { ...w, linked_real_treasury_id: "", updated_at: new Date().toISOString() }
+            : w,
+        );
+      }
       this.saveState();
       this.logAction("ADMIN", "حذف خزينة", `تم حذف الخزينة ${tr.name_ar}`, "DELETE");
       this.notify();
@@ -6366,6 +6381,8 @@ export class ERPStore {
       "شراء بضاعة": "31010100",
       "شراء بضاعة / خامات ومواد": "31010100",
       "إيراد إيجارات المول": "43010100",
+      "إيرادات تأجير محلات المول": "41020100",
+      "إيرادات محلات السنترال بوب": "43020100",
       "إيراد تذاكر وألعاب الحديقة": "43020100",
       "إيراد مبيعات المطعم": "43010000",
       "حجز إيفنت / حفلة": "43020400",
@@ -6388,6 +6405,9 @@ export class ERPStore {
     const resolved = map[category] || (type === "payment" ? "31010110" : "41020100");
     if (resolved === "43020400") {
       this.ensureEventsRevenueAccount();
+    }
+    if (resolved === "43010100" || resolved === "41020100" || resolved === "43020100") {
+      this.ensureMallRentRevenueAccount();
     }
     return resolved;
   }
@@ -6484,6 +6504,11 @@ export class ERPStore {
       event_start_datetime?: string;
       event_end_datetime?: string;
       issued_lang?: "ar" | "en";
+      mall_shop_id?: string;
+      mall_shop_number?: string;
+      mall_shop_account_code?: string;
+      mall_rent_year?: number;
+      mall_rent_month?: number;
     },
   ) {
     const treasury = this.state.treasuries.find((t) => t.id === treasuryId);
@@ -6635,6 +6660,13 @@ export class ERPStore {
         : {}),
       ...(options?.event_end_datetime ? { event_end_datetime: options.event_end_datetime } : {}),
       ...(options?.issued_lang ? { issued_lang: options.issued_lang } : {}),
+      ...(options?.mall_shop_id ? { mall_shop_id: options.mall_shop_id } : {}),
+      ...(options?.mall_shop_number ? { mall_shop_number: options.mall_shop_number } : {}),
+      ...(options?.mall_shop_account_code
+        ? { mall_shop_account_code: options.mall_shop_account_code }
+        : {}),
+      ...(options?.mall_rent_year ? { mall_rent_year: Number(options.mall_rent_year) } : {}),
+      ...(options?.mall_rent_month ? { mall_rent_month: Number(options.mall_rent_month) } : {}),
       audit_history: [
         {
           id: "aud-" + Date.now(),
@@ -6677,6 +6709,16 @@ export class ERPStore {
         this.ensureEventsRevenueAccount();
       }
       voucher.account_code = finalAccountCode;
+
+      const matchedMallShop = this.resolveMallShopForVoucher(voucher);
+      if (matchedMallShop) {
+        voucher.mall_shop_id = matchedMallShop.id;
+        voucher.mall_shop_number = matchedMallShop.shop_number;
+        voucher.mall_shop_account_code = matchedMallShop.account_number;
+        const vDate = new Date(voucher.created_at);
+        if (!voucher.mall_rent_year) voucher.mall_rent_year = vDate.getFullYear();
+        if (!voucher.mall_rent_month) voucher.mall_rent_month = vDate.getMonth() + 1;
+      }
 
       const treasuryAccCode =
         treasury.account_code ||
@@ -6828,6 +6870,7 @@ export class ERPStore {
     }
 
     this.state.vouchers.unshift(voucher);
+    this.syncVoucherWithMallPayments(voucher);
     this.recalculateAccountBalances();
     this.saveState();
 
@@ -6884,6 +6927,11 @@ export class ERPStore {
       }>;
       is_custody?: boolean;
       issued_lang?: "ar" | "en";
+      mall_shop_id?: string;
+      mall_shop_number?: string;
+      mall_shop_account_code?: string;
+      mall_rent_year?: number;
+      mall_rent_month?: number;
     },
   ) {
     const voucher = this.state.vouchers.find((v) => v.id === voucherId);
@@ -7079,6 +7127,19 @@ export class ERPStore {
     voucher.department = nextDepartment;
     voucher.category = nextCategory;
     voucher.amount = nextAmount;
+    if (updates.paid_amount !== undefined) {
+      voucher.paid_amount = Number(updates.paid_amount);
+    } else if (updates.amount !== undefined) {
+      voucher.paid_amount = nextAmount;
+    }
+    if (updates.invoice_total !== undefined) {
+      voucher.invoice_total = Number(updates.invoice_total);
+    } else if (updates.amount !== undefined && !Number(voucher.remaining_credit)) {
+      voucher.invoice_total = nextAmount;
+    }
+    if (updates.remaining_credit !== undefined) {
+      voucher.remaining_credit = Number(updates.remaining_credit);
+    }
     voucher.currency = nextCurrency;
     voucher.exchange_rate = nextRate;
     voucher.base_amount = nextCurrency === "USD" ? nextAmount : nextAmount / nextRate;
@@ -7109,6 +7170,30 @@ export class ERPStore {
     voucher.supplier_id = nextSupplierId || undefined;
     voucher.supplier_name = nextSupplierName || undefined;
     voucher.supplier_account_code = nextSupplierAccCode || undefined;
+    if (updates.mall_shop_id !== undefined) {
+      voucher.mall_shop_id = updates.mall_shop_id || undefined;
+    }
+    if (updates.mall_shop_number !== undefined) {
+      voucher.mall_shop_number = updates.mall_shop_number || undefined;
+    }
+    if (updates.mall_shop_account_code !== undefined) {
+      voucher.mall_shop_account_code = updates.mall_shop_account_code || undefined;
+    }
+    if (updates.mall_rent_year !== undefined) {
+      voucher.mall_rent_year = updates.mall_rent_year ? Number(updates.mall_rent_year) : undefined;
+    }
+    if (updates.mall_rent_month !== undefined) {
+      voucher.mall_rent_month = updates.mall_rent_month ? Number(updates.mall_rent_month) : undefined;
+    }
+    const resolvedUpdatedShop = this.resolveMallShopForVoucher(voucher);
+    if (resolvedUpdatedShop && updates.mall_shop_id !== "") {
+      voucher.mall_shop_id = resolvedUpdatedShop.id;
+      voucher.mall_shop_number = resolvedUpdatedShop.shop_number;
+      voucher.mall_shop_account_code = resolvedUpdatedShop.account_number;
+      const vDate = new Date(voucher.created_at || nowIso);
+      if (!voucher.mall_rent_year) voucher.mall_rent_year = vDate.getFullYear();
+      if (!voucher.mall_rent_month) voucher.mall_rent_month = vDate.getMonth() + 1;
+    }
     voucher.purchase_items = nextPurchaseItems.length > 0 ? nextPurchaseItems : undefined;
     voucher.updated_at = nowIso;
     voucher.updated_by = currentUser;
@@ -7221,6 +7306,7 @@ export class ERPStore {
       previous_values: previousValues,
     });
 
+    this.syncVoucherWithMallPayments(voucher);
     this.saveState();
     this.logAction(
       "ADMIN",
@@ -7321,6 +7407,7 @@ export class ERPStore {
       `تم إرجاع السند #${voucher.reference_number || voucher.id} (المبلغ: ${voucher.amount} ${voucher.currency}) وعكس القيد المحاسبي وحركة الخزينة. السبب: ${reason}`,
       "REVERT",
     );
+    this.syncVoucherWithMallPayments(voucher);
     this.saveState();
     this.notify();
     return { voucher, reversalEntry };
@@ -7406,6 +7493,7 @@ export class ERPStore {
       },
     });
 
+    this.syncVoucherWithMallPayments(vch);
     this.saveState();
     this.logAction(
       currentUser,
@@ -8749,6 +8837,7 @@ export class ERPStore {
       custom_fields: shop?.custom_fields ? { ...shop.custom_fields } : {},
     };
     this.state.mallShops = [...existingShops, newShop];
+    this.syncMallAccountsWithChartOfAccounts();
     this.saveState();
     this.logAction(
       "ADMIN",
@@ -8913,23 +9002,438 @@ export class ERPStore {
     if (!Array.isArray(this.state.accounts)) {
       this.state.accounts = [...DEFAULT_ACCOUNTS];
     }
-    const existing = this.state.accounts.find((a) => a.code === "43010100");
-    if (existing) return existing.code;
-    this.state.accounts.push({
+    const ensureNode = (def: {
+      id: string;
+      code: string;
+      name_ar: string;
+      name_en: string;
+      type: "asset" | "liability" | "equity" | "revenue" | "expense";
+      category: string;
+      parent_code?: string;
+      level: number;
+    }) => {
+      this.clearEntityDeletion("accounts", def.code);
+      const existing = this.state.accounts.find((a) => a.code === def.code);
+      if (existing) {
+        existing.status = "active";
+        existing.level = def.level;
+        if (
+          def.parent_code &&
+          (!existing.parent_code || existing.parent_code === "43010000")
+        ) {
+          existing.parent_code = def.parent_code;
+        }
+        return existing;
+      }
+      const created = {
+        id: def.id,
+        code: def.code,
+        name_ar: def.name_ar,
+        name_en: def.name_en,
+        type: def.type,
+        category: def.category,
+        parent_code: def.parent_code,
+        level: def.level,
+        balance: 0,
+        initial_balance: 0,
+        currency: "USD",
+        status: "active",
+        system_binding: "none",
+      };
+      this.state.accounts.push(created);
+      return created;
+    };
+
+    ensureNode({
+      id: "acc-rev-4",
+      code: "4",
+      name_ar: "الايرادات",
+      name_en: "Revenues",
+      type: "revenue",
+      category: "revenues",
+      level: 1,
+    });
+    ensureNode({
+      id: "acc-rev-410",
+      code: "410",
+      name_ar: "ايرادات المول",
+      name_en: "Mall Revenues",
+      type: "revenue",
+      category: "revenues",
+      parent_code: "4",
+      level: 2,
+    });
+    ensureNode({
+      id: "acc-rev-41020",
+      code: "41020",
+      name_ar: "ايرادات النشاط",
+      name_en: "Activity Revenues",
+      type: "revenue",
+      category: "revenues",
+      parent_code: "410",
+      level: 3,
+    });
+    ensureNode({
+      id: "acc-rev-41020100",
+      code: "41020100",
+      name_ar: "ايرادات تاجير محلات المول",
+      name_en: "Mall Shops Rental Revenue",
+      type: "revenue",
+      category: "revenues",
+      parent_code: "41020",
+      level: 4,
+    });
+    ensureNode({
+      id: "acc-rev-430",
+      code: "430",
+      name_ar: "ايرادات سنترال بوب",
+      name_en: "Central Bob Revenues",
+      type: "revenue",
+      category: "revenues",
+      parent_code: "4",
+      level: 2,
+    });
+    ensureNode({
+      id: "acc-rev-43010",
+      code: "43010",
+      name_ar: "إيرادات تأجير محلات المول",
+      name_en: "Mall Shop Rental Revenues",
+      type: "revenue",
+      category: "revenues",
+      parent_code: "430",
+      level: 3,
+    });
+    ensureNode({
       id: "acc-mall-rev-43010100",
       code: "43010100",
       name_ar: "إيراد إيجارات المول",
       name_en: "Mall Rental Revenue",
       type: "revenue",
       category: "revenues",
-      parent_code: "43010000",
+      parent_code: "43010",
       level: 4,
-      balance: 0,
-      initial_balance: 0,
-      currency: "USD",
-      status: "active",
+    });
+    ensureNode({
+      id: "acc-rev-43020",
+      code: "43020",
+      name_ar: "ايرادات نشاط",
+      name_en: "Activity Revenues",
+      type: "revenue",
+      category: "revenues",
+      parent_code: "430",
+      level: 3,
+    });
+    ensureNode({
+      id: "acc-rev-43020100",
+      code: "43020100",
+      name_ar: "ايرادات محلات السنترال بوب",
+      name_en: "Central Bob Shops Revenue",
+      type: "revenue",
+      category: "revenues",
+      parent_code: "43020",
+      level: 4,
     });
     return "43010100";
+  }
+
+  syncMallAccountsWithChartOfAccounts(): { restoredCount: number; updatedCount: number } {
+    if (!Array.isArray(this.state.accounts)) {
+      this.state.accounts = [...DEFAULT_ACCOUNTS];
+    }
+    let restoredCount = 0;
+    let updatedCount = 0;
+
+    this.ensureMallRentRevenueAccount();
+
+    const ensureHierarchyAccount = (def: {
+      code: string;
+      name_ar: string;
+      name_en: string;
+      type: "asset" | "liability" | "equity" | "revenue" | "expense";
+      level: number;
+      parent_code?: string;
+    }) => {
+      this.clearEntityDeletion("accounts", def.code);
+      const existing = this.state.accounts.find((a) => a.code === def.code);
+      if (!existing) {
+        this.state.accounts.push({
+          id: `acc-${def.code}`,
+          code: def.code,
+          name_ar: def.name_ar,
+          name_en: def.name_en,
+          type: def.type,
+          category: def.type === "liability" ? "current_liabilities" : "current_assets",
+          parent_code: def.parent_code,
+          level: def.level,
+          balance: 0,
+          initial_balance: 0,
+          currency: "USD",
+          status: "active",
+          system_binding: "none",
+        });
+        restoredCount++;
+      } else {
+        let changed = false;
+        if (existing.status !== "active") {
+          existing.status = "active";
+          changed = true;
+        }
+        if (existing.level !== def.level) {
+          existing.level = def.level;
+          changed = true;
+        }
+        if (def.parent_code && !existing.parent_code) {
+          existing.parent_code = def.parent_code;
+          changed = true;
+        }
+        if (changed) updatedCount++;
+      }
+    };
+
+    ensureHierarchyAccount({
+      code: "1",
+      name_ar: "الأصول",
+      name_en: "Assets",
+      type: "asset",
+      level: 1,
+    });
+    ensureHierarchyAccount({
+      code: "140",
+      name_ar: "عملاء",
+      name_en: "Customers",
+      type: "asset",
+      level: 2,
+      parent_code: "1",
+    });
+    ensureHierarchyAccount({
+      code: "14010",
+      name_ar: "عملاء المول",
+      name_en: "Mall Customers",
+      type: "asset",
+      level: 3,
+      parent_code: "140",
+    });
+    ensureHierarchyAccount({
+      code: "14030",
+      name_ar: "عملاء محلات سنترال بوب والمول",
+      name_en: "Central Bob & Mall Shop Tenants",
+      type: "asset",
+      level: 3,
+      parent_code: "140",
+    });
+    ensureHierarchyAccount({
+      code: "2",
+      name_ar: "المطاليب وحقوق الملكية والالتزامات",
+      name_en: "Liabilities & Equity",
+      type: "liability",
+      level: 1,
+    });
+    ensureHierarchyAccount({
+      code: "250",
+      name_ar: "ارصدة دائنة اخري",
+      name_en: "Other Credit Balances",
+      type: "liability",
+      level: 2,
+      parent_code: "2",
+    });
+    ensureHierarchyAccount({
+      code: "25030",
+      name_ar: "دائنون متنوعة",
+      name_en: "Sundry Creditors",
+      type: "liability",
+      level: 3,
+      parent_code: "250",
+    });
+
+    const shops: MallShop[] = Array.isArray(this.state.mallShops) ? this.state.mallShops : [];
+    const shopsByAccount = new Map<string, MallShop[]>();
+    for (const shop of shops) {
+      const code = String(shop?.account_number || "").trim();
+      if (!code || code === "-") continue;
+      const list = shopsByAccount.get(code) || [];
+      list.push(shop);
+      shopsByAccount.set(code, list);
+    }
+
+    for (const [accCode, matchedShops] of shopsByAccount.entries()) {
+      this.clearEntityDeletion("accounts", accCode);
+      const oracleAcc = ORACLE_MIGRATION_ACCOUNTS.find((a) => a.code === accCode);
+      const inferredParent =
+        oracleAcc?.parent_code ||
+        (accCode.startsWith("14030")
+          ? "14030"
+          : accCode.startsWith("14010")
+            ? "14010"
+            : accCode.startsWith("25030")
+              ? "25030"
+              : accCode.length >= 5
+                ? accCode.slice(0, 5)
+                : "14010");
+      const inferredType =
+        oracleAcc?.type || (accCode.startsWith("2") ? "liability" : "asset");
+
+      if (!this.state.accounts.some((a) => a.code === inferredParent)) {
+        const l2Code = inferredParent.slice(0, 3);
+        ensureHierarchyAccount({
+          code: inferredParent,
+          name_ar: inferredParent === "14030" ? "عملاء محلات سنترال بوب والمول" : `حسابات فرعية ${inferredParent}`,
+          name_en: `Sub-accounts ${inferredParent}`,
+          type: inferredType,
+          level: 3,
+          parent_code: this.state.accounts.some((a) => a.code === l2Code) ? l2Code : "140",
+        });
+      }
+
+      const primary = matchedShops[0];
+      const shopNums = matchedShops
+        .map((s) => String(s.shop_number || "").trim())
+        .filter(Boolean)
+        .join(" & ");
+      const tenantPart =
+        primary?.tenant_name && primary.tenant_name !== "-"
+          ? primary.tenant_name
+          : primary?.name_ar || "مستأجر";
+      const composedName =
+        oracleAcc?.name_ar ||
+        `${primary?.name_ar || tenantPart}${shopNums ? ` - ${shopNums}` : ""}`;
+
+      const existing = this.state.accounts.find((a) => a.code === accCode);
+      if (!existing) {
+        this.state.accounts.push({
+          id: `acc-mall-${accCode}`,
+          code: accCode,
+          name_ar: composedName,
+          name_en: oracleAcc?.name_en || composedName,
+          type: inferredType,
+          category: inferredType === "liability" ? "current_liabilities" : "current_assets",
+          parent_code: inferredParent,
+          level: 4,
+          balance: 0,
+          initial_balance: 0,
+          currency: "USD",
+          status: "active",
+          system_binding: "none",
+        });
+        restoredCount++;
+      } else {
+        let changed = false;
+        if (existing.status !== "active") {
+          existing.status = "active";
+          changed = true;
+        }
+        if (Number(existing.level) !== 4) {
+          existing.level = 4;
+          changed = true;
+        }
+        if (!existing.parent_code || !this.state.accounts.some((a) => a.code === existing.parent_code)) {
+          existing.parent_code = inferredParent;
+          changed = true;
+        }
+        if (changed) updatedCount++;
+      }
+    }
+
+    return { restoredCount, updatedCount };
+  }
+
+  private resolveMallShopForVoucher(voucher: Partial<Voucher> | null | undefined): MallShop | undefined {
+    if (!voucher) return undefined;
+    const shops: MallShop[] = Array.isArray(this.state.mallShops) ? this.state.mallShops : [];
+    if (shops.length === 0) return undefined;
+
+    if (voucher.mall_shop_id) {
+      const byId = shops.find((s) => s.id === voucher.mall_shop_id);
+      if (byId) return byId;
+    }
+
+    const accCode = String(voucher.account_code || "").trim();
+    if (!accCode) return undefined;
+
+    const matchingByAcc = shops.filter(
+      (s) => String(s.account_number || "").trim() === accCode,
+    );
+    if (matchingByAcc.length === 0) return undefined;
+    if (matchingByAcc.length === 1) return matchingByAcc[0];
+
+    const haystack = `${voucher.beneficiary || ""} ${voucher.description || ""}`.toLowerCase();
+    const narrowed = matchingByAcc.find((s) => {
+      const num = String(s.shop_number || "").trim().toLowerCase();
+      return num && haystack.includes(num);
+    });
+    return narrowed || matchingByAcc[0];
+  }
+
+  private syncVoucherWithMallPayments(voucher: Voucher | undefined) {
+    if (!voucher?.id) return;
+    const currentPayments: MallRentalPayment[] = Array.isArray(this.state.mallPayments)
+      ? [...this.state.mallPayments]
+      : [];
+
+    const filteredPayments = currentPayments.filter((p) => p.voucher_id !== voucher.id);
+
+    if (voucher.deleted || voucher.reverted || voucher.type !== "receipt") {
+      if (filteredPayments.length !== currentPayments.length) {
+        this.state.mallPayments = filteredPayments;
+      }
+      return;
+    }
+
+    const shop = this.resolveMallShopForVoucher(voucher);
+    if (!shop) {
+      if (filteredPayments.length !== currentPayments.length) {
+        this.state.mallPayments = filteredPayments;
+      }
+      return;
+    }
+
+    const rawPaid =
+      voucher.paid_amount !== undefined
+        ? Number(voucher.paid_amount)
+        : Number(voucher.amount || 0);
+    if (rawPaid <= 0) {
+      this.state.mallPayments = filteredPayments;
+      return;
+    }
+
+    const vDate = voucher.created_at ? new Date(voucher.created_at) : new Date();
+    const year = Number(voucher.mall_rent_year) || vDate.getFullYear();
+    const month = Number(voucher.mall_rent_month) || vDate.getMonth() + 1;
+    const curr = String(voucher.currency || "USD").toUpperCase();
+    const rate =
+      voucher.exchange_rate && Number(voucher.exchange_rate) > 0
+        ? Number(voucher.exchange_rate)
+        : this.getExchangeRate(curr);
+    const paidUsd = curr === "USD" ? Number(rawPaid.toFixed(2)) : Number((rawPaid / rate).toFixed(2));
+    const due = Number(shop.monthly_rent || 0);
+
+    const existingMonthPaid = filteredPayments
+      .filter((p) => p.shop_id === shop.id && p.year === year && p.month === month)
+      .reduce((sum, p) => sum + Number(p.amount_paid || 0), 0);
+    const combinedPaid = Number((existingMonthPaid + paidUsd).toFixed(2));
+    const nextStatus: "paid" | "partial" | "unpaid" =
+      due > 0 ? (combinedPaid >= due ? "paid" : combinedPaid > 0 ? "partial" : "unpaid") : "paid";
+
+    const refLabel = voucher.reference_number || voucher.id.substring(4, 9);
+    const newPayment: MallRentalPayment = {
+      id: `pay-vch-${voucher.id}`,
+      shop_id: shop.id,
+      year,
+      month,
+      amount_due: due,
+      amount_paid: paidUsd,
+      status: nextStatus,
+      payment_date: (voucher.created_at || new Date().toISOString()).split("T")[0],
+      payment_method: voucher.payment_method || "cash",
+      receipt_number: refLabel,
+      voucher_id: voucher.id,
+      voucher_reference: voucher.reference_number,
+      currency: curr,
+      amount_usd: paidUsd,
+      notes: `تحصيل إيجار عبر سند قبض #${refLabel}${voucher.description ? ` - ${voucher.description}` : ""}`,
+    };
+
+    filteredPayments.push(newPayment);
+    this.state.mallPayments = filteredPayments;
   }
 
   ensureEventsRevenueAccount(): string {
@@ -9419,6 +9923,7 @@ export class ERPStore {
           }
         : s,
     );
+    this.syncMallAccountsWithChartOfAccounts();
     this.saveState();
     this.logAction("ADMIN", "تعديل بيانات المحل", `تم تحديث بيانات المحل رقم ${id}`, "UPDATE");
     this.notify();
@@ -9575,7 +10080,11 @@ export class ERPStore {
   }
   recordMallPayment(payment, treasuryId) {
     const existingIndex = (this.state.mallPayments || []).findIndex(
-      (p) => p.shop_id === payment.shop_id && p.year === payment.year && p.month === payment.month,
+      (p) =>
+        !p.voucher_id &&
+        p.shop_id === payment.shop_id &&
+        p.year === payment.year &&
+        p.month === payment.month,
     );
     if (existingIndex >= 0)
       this.state.mallPayments[existingIndex] = {
@@ -9632,7 +10141,7 @@ export class ERPStore {
               : `تحصيل إيجار بخزينة ${treasury.name_ar} من ${shopStr}`,
           },
           {
-            account_code: "401000",
+            account_code: this.ensureMallRentRevenueAccount(),
             debit: isRefund ? absAmount : 0,
             credit: isRefund ? 0 : absAmount,
             currency: curr,
@@ -10068,6 +10577,7 @@ export class ERPStore {
     });
 
     this.state.mallShops = finalizedShops;
+    this.syncMallAccountsWithChartOfAccounts();
     if (
       !Array.isArray(this.state.mallCustomFieldDefinitions) ||
       this.state.mallCustomFieldDefinitions.length === 0
@@ -10617,32 +11127,157 @@ export class ERPStore {
     return { success: true, blocked: false };
   }
 
-  getParkOperationalTreasuries(): ParkOperationalTreasury[] {
-    const list = this.state.parkOperationalTreasuries || DEFAULT_PARK_OPERATIONAL_TREASURIES;
-    const cashOnly = list.filter((t) => t.payment_method === "cash");
-    if (cashOnly.length !== 2) {
-      this.state.parkOperationalTreasuries = DEFAULT_PARK_OPERATIONAL_TREASURIES;
-      this.saveState();
-      return DEFAULT_PARK_OPERATIONAL_TREASURIES;
-    }
-    return cashOnly;
+  ensureParkOperationalTreasuriesList(
+    list?: any[],
+    treasuriesOverride?: any[],
+  ): ParkOperationalTreasury[] {
+    const src = Array.isArray(list) ? list : [];
+    const activeTreasuries = (treasuriesOverride ?? this.state?.treasuries ?? []).filter(
+      (t: any) => t && !t.deleted,
+    );
+    const activeIds = new Set(activeTreasuries.map((t: any) => t.id));
+    const hasTreasuryCatalog = activeTreasuries.length > 0;
+
+    return DEFAULT_PARK_OPERATIONAL_TREASURIES.map((def) => {
+      const existing = src.find(
+        (x: any) =>
+          x &&
+          (x.id === def.id ||
+            (def.currency === "USD" && x.id === "op-park-usd") ||
+            (def.currency === "SSP" && x.id === "op-park-ssp") ||
+            (x.payment_method === "cash" &&
+              String(x.currency || "").toUpperCase() === def.currency)),
+      );
+      if (!existing) return { ...def };
+      const rawLinkedId = String(existing.linked_real_treasury_id || "").trim();
+      const isLinkedActive =
+        Boolean(rawLinkedId) && (hasTreasuryCatalog ? activeIds.has(rawLinkedId) : rawLinkedId !== "tr-1");
+      return {
+        ...def,
+        name_ar: def.name_ar,
+        linked_real_treasury_id: isLinkedActive ? rawLinkedId : "",
+        balance: Number(existing.balance || 0),
+        updated_at: existing.updated_at,
+      };
+    });
   }
 
-  updateParkOperationalTreasuryLink(id: string, realTreasuryId: string) {
-    this.state.parkOperationalTreasuries = (
-      this.state.parkOperationalTreasuries || DEFAULT_PARK_OPERATIONAL_TREASURIES
-    ).map((t) =>
-      t.id === id
-        ? { ...t, linked_real_treasury_id: realTreasuryId, updated_at: new Date().toISOString() }
+  getParkOperationalTreasuries(): ParkOperationalTreasury[] {
+    const normalized = this.ensureParkOperationalTreasuriesList(
+      this.state.parkOperationalTreasuries,
+    );
+    const cur = this.state.parkOperationalTreasuries;
+    const isSame =
+      Array.isArray(cur) &&
+      cur.length === normalized.length &&
+      normalized.every(
+        (n, idx) =>
+          cur[idx] &&
+          cur[idx].id === n.id &&
+          cur[idx].currency === n.currency &&
+          cur[idx].name_ar === n.name_ar &&
+          String(cur[idx].linked_real_treasury_id || "") === n.linked_real_treasury_id,
+      );
+    if (!isSame) {
+      this.state.parkOperationalTreasuries = normalized;
+    }
+    return this.state.parkOperationalTreasuries!;
+  }
+
+  findBestActiveTreasuryForCurrency(currency: "USD" | "SSP"): Treasury | undefined {
+    const activeTreasuries = this.getTreasuries();
+    const isCompatible = (t: Treasury) =>
+      t.currency === currency ||
+      t.currency === "MULTI" ||
+      (Array.isArray(t.containers) && t.containers.some((c) => c.currency === currency));
+
+    const exact = activeTreasuries.filter((t) => t.currency === currency);
+    return (
+      exact.find((t) => (t.name_ar || "").includes("الحديقة") || String(t.id).includes("park")) ||
+      exact.find((t) => t.type === "cash") ||
+      exact[0] ||
+      activeTreasuries.find((t) => isCompatible(t))
+    );
+  }
+
+  syncParkOperationalTreasuriesWithActiveSafes(options?: {
+    autoMatch?: boolean;
+    save?: boolean;
+  }): ParkOperationalTreasury[] {
+    const autoMatch = options?.autoMatch ?? true;
+    const shouldSave = options?.save ?? true;
+    const normalized = this.ensureParkOperationalTreasuriesList(
+      this.state.parkOperationalTreasuries,
+    );
+    const nowIso = new Date().toISOString();
+
+    const updated = normalized.map((w) => {
+      if (w.linked_real_treasury_id) return w;
+      if (!autoMatch) return w;
+      const match = this.findBestActiveTreasuryForCurrency(w.currency);
+      return match
+        ? { ...w, linked_real_treasury_id: match.id, updated_at: nowIso }
+        : w;
+    });
+
+    this.state.parkOperationalTreasuries = updated;
+    if (shouldSave) {
+      this.saveState();
+      this.logAction(
+        "ADMIN",
+        "مزامنة محافظ كاشير الحديقة",
+        `تمت مزامنة محافظ كاشير الحديقة (${updated.map((w) => `${w.currency}:${w.linked_real_treasury_id || "غير مربوط"}`).join(" | ")})`,
+        "UPDATE",
+      );
+      this.notify();
+    }
+    return updated;
+  }
+
+  areParkOperationalWalletsLinked(): {
+    linked: boolean;
+    missingCurrencies: Array<"USD" | "SSP">;
+    missingWallets: ParkOperationalTreasury[];
+  } {
+    const wallets = this.getParkOperationalTreasuries();
+    const validRealTreasuryIds = new Set(this.getTreasuries().map((t) => t.id));
+    const missingWallets = wallets.filter(
+      (w) => !w.linked_real_treasury_id || !validRealTreasuryIds.has(w.linked_real_treasury_id),
+    );
+    return {
+      linked: missingWallets.length === 0,
+      missingCurrencies: missingWallets.map((w) => w.currency),
+      missingWallets,
+    };
+  }
+
+  updateParkOperationalTreasuryLink(idOrCurrency: string, realTreasuryId: string) {
+    const rawKey = String(idOrCurrency || "").trim();
+    const normalizedId =
+      rawKey === "op-park-usd" || rawKey.toUpperCase() === "USD"
+        ? "opt-cash-usd"
+        : rawKey === "op-park-ssp" || rawKey.toUpperCase() === "SSP"
+          ? "opt-cash-ssp"
+          : rawKey;
+    const activeIds = new Set(this.getTreasuries().map((t) => t.id));
+    const cleanTargetId = String(realTreasuryId || "").trim();
+    const validTargetId = cleanTargetId && activeIds.has(cleanTargetId) ? cleanTargetId : "";
+    const nowIso = new Date().toISOString();
+
+    const list = this.getParkOperationalTreasuries();
+    this.state.parkOperationalTreasuries = list.map((t) =>
+      t.id === normalizedId || t.currency === rawKey.toUpperCase()
+        ? { ...t, linked_real_treasury_id: validTargetId, updated_at: nowIso }
         : t,
     );
     this.saveState();
     this.logAction(
       "ADMIN",
-      "ربط خزينة تشغيلية",
-      `تم ربط الخزينة ${id} بالخزينة الحقيقية ${realTreasuryId}`,
+      "ربط محفظة كاشير الحديقة",
+      `تم ربط محفظة الحديقة (${normalizedId}) بالخزينة الحقيقية ${validTargetId || "غير محدد"}`,
       "UPDATE",
     );
+    this.notify();
   }
 
   generateUniqueParkShiftNumber(): string {
@@ -11626,9 +12261,9 @@ export class ERPStore {
 
       const opTr = opTreasuries.find((o) => o.id === tx.operational_treasury_id);
       const realTr =
-        (this.state.treasuries || []).find(
+        this.getTreasuries().find(
           (t) => t.id === (opTr?.linked_real_treasury_id || tx.linked_real_treasury_id),
-        ) || this.state.treasuries[0];
+        ) || this.getTreasuries()[0];
       if (realTr?.account_code && tx.payment_method !== "credit") {
         debitAccountCode = realTr.account_code;
       }
@@ -11695,8 +12330,8 @@ export class ERPStore {
 
       if (amt > 0) {
         const realTr =
-          (this.state.treasuries || []).find((t) => t.id === opTr.linked_real_treasury_id) ||
-          this.state.treasuries[0];
+          this.getTreasuries().find((t) => t.id === opTr.linked_real_treasury_id) ||
+          this.getTreasuries()[0];
         const realTrName = realTr ? realTr.name_ar : "الخزينة الرئيسية";
         const rate = opTr.currency === "SSP" ? sspRate : 1;
         const effectiveAmt =
