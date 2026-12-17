@@ -173,17 +173,45 @@ const REAL_MENU_SPECS: RealMenuSeedSpec[] = [
   { id: "00000000-0000-4000-9100-202612160071", name_ar: "Red Bull Energy Drink", price: 2.5, category_id: CAT.SODA_ENERGY, image_url: "/assets/menu/red-bull.jpg", requires_oven: false },
 ];
 
-export const REAL_MENU_ITEMS: MenuItem[] = REAL_MENU_SPECS.map((spec) => ({
-  id: spec.id,
-  name_ar: spec.name_ar,
-  price: spec.price,
-  category_id: spec.category_id,
-  image_url: spec.image_url,
-  is_available: true,
-  requires_oven: spec.requires_oven,
-  ingredients: [],
-  inventory_tracking: "not_tracked",
-}));
+export const REAL_MENU_ITEMS: MenuItem[] = REAL_MENU_SPECS.map((spec) => {
+  let defaultIngredients: any[] = [];
+  let tracking = "not_tracked";
+
+  if (
+    spec.category_id === CAT.PIZZAS ||
+    spec.category_id === CAT.SANDWICHES ||
+    spec.category_id === CAT.BURGERS ||
+    spec.category_id === CAT.EXTRAS
+  ) {
+    tracking = "recipe_required";
+    defaultIngredients = [
+      { inventory_id: "00000000-0000-4000-8000-202608240028", name_ar: "Cooking oil", weight: 0.05, unit: "L" },
+      { inventory_id: "00000000-0000-4000-8000-202608240039", name_ar: "Onion", weight: 0.05, unit: "kg" },
+      { inventory_id: "00000000-0000-4000-8000-202608240029", name_ar: "Ketchup", weight: 0.03, unit: "L" },
+    ];
+  } else if (
+    spec.category_id === CAT.FRESH_JUICES ||
+    spec.category_id === CAT.SMOOTHIES ||
+    spec.category_id === CAT.HOT_DRINKS
+  ) {
+    tracking = "recipe_required";
+    defaultIngredients = [
+      { inventory_id: "00000000-0000-4000-8000-202608240030", name_ar: "Sugar", weight: 0.02, unit: "kg" },
+    ];
+  }
+
+  return {
+    id: spec.id,
+    name_ar: spec.name_ar,
+    price: spec.price,
+    category_id: spec.category_id,
+    image_url: spec.image_url,
+    is_available: true,
+    requires_oven: spec.requires_oven,
+    ingredients: defaultIngredients,
+    inventory_tracking: tracking as any,
+  };
+});
 
 export const REAL_MENU_CATEGORY_ID_SET = new Set(REAL_MENU_CATEGORIES.map((c) => c.id));
 export const REAL_MENU_ITEM_ID_SET = new Set(REAL_MENU_ITEMS.map((i) => i.id));
@@ -323,8 +351,8 @@ export async function ensureRealMenuSyncedToSupabase(options?: {
         image_url: item.image_url,
         is_available: true,
         requires_oven: Boolean(item.requires_oven),
-        ingredients: [],
-        inventory_tracking: "not_tracked",
+        ingredients: item.ingredients || [],
+        inventory_tracking: item.inventory_tracking || "recipe_required",
         created_at: nowIso,
       }));
 

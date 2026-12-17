@@ -10618,7 +10618,14 @@ export class ERPStore {
   }
 
   getParkOperationalTreasuries(): ParkOperationalTreasury[] {
-    return this.state.parkOperationalTreasuries || DEFAULT_PARK_OPERATIONAL_TREASURIES;
+    const list = this.state.parkOperationalTreasuries || DEFAULT_PARK_OPERATIONAL_TREASURIES;
+    const cashOnly = list.filter((t) => t.payment_method === "cash");
+    if (cashOnly.length !== 2) {
+      this.state.parkOperationalTreasuries = DEFAULT_PARK_OPERATIONAL_TREASURIES;
+      this.saveState();
+      return DEFAULT_PARK_OPERATIONAL_TREASURIES;
+    }
+    return cashOnly;
   }
 
   updateParkOperationalTreasuryLink(id: string, realTreasuryId: string) {
