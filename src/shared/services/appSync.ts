@@ -2128,12 +2128,12 @@ export function createAppSync(queryClient: QueryClient) {
   const createLiveChannel = () => {
     const channelGeneration = ++liveChannelGeneration;
     liveChannel = supabase
-    .channel(LIVE_SYNC_CHANNEL_NAME, {
+      .channel(LIVE_SYNC_CHANNEL_NAME, {
       config: {
         broadcast: { self: false },
       },
     })
-    .on("broadcast", { event: "erp_sync" }, ({ payload }) => {
+      .on("broadcast", { event: "erp_sync" }, ({ payload }) => {
       if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
       // Do NOT re-push received broadcast payloads back to Supabase (prevents multi-tab DB write/egress storms)
       applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
@@ -2222,7 +2222,7 @@ export function createAppSync(queryClient: QueryClient) {
     .on("postgres_changes", { event: "*", schema: "public", table: "inventory_transactions" }, () =>
       refresh(),
     )
-    .subscribe((status, error) => {
+      .subscribe((status, error) => {
       if (realtimeDisposed || channelGeneration !== liveChannelGeneration) return;
 
       isRealtimeSubscribed = status === "SUBSCRIBED";
