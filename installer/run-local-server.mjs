@@ -678,7 +678,7 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
       "$TargetVersion = " + quotePowerShell(targetVersion),
       "$IsPortable = " + (isPortableBuild ? "$true" : "$false"),
       "$ParentPid = " + parentPid,
-      "$ServerPid = " + Number(process.env.RESTOCASH_PARENT_PID || 0) + " - 1",
+      "$ServerPid = " + process.pid,
       "$HealthUrl = 'http://127.0.0.1:4173/api/health'",
       "function Write-UpdateLog([string]$Message) { Add-Content -LiteralPath $UpdateLog -Value ((Get-Date -Format o) + ' ' + $Message) -Encoding UTF8 }",
       "try {",
