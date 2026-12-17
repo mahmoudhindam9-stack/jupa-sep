@@ -1772,6 +1772,10 @@ export function ParkOperationalTreasuriesModal({
       setOpTreasuries([...erpStore.getParkOperationalTreasuries()]);
     };
     if (isOpen) {
+      erpStore.syncParkOperationalTreasuriesWithActiveSafes({
+        autoMatch: true,
+        save: false,
+      });
       syncLocal();
     }
     const unsub = erpStore.subscribe(syncLocal);
@@ -1790,6 +1794,7 @@ export function ParkOperationalTreasuriesModal({
   const handleSyncActiveSafes = () => {
     const updated = erpStore.syncParkOperationalTreasuriesWithActiveSafes({
       autoMatch: true,
+      forceRematch: true,
       save: true,
     });
     setOpTreasuries([...updated]);

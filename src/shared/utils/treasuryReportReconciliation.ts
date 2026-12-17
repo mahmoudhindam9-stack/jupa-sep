@@ -1,0 +1,187 @@
+import type { JournalEntry, Treasury, TreasuryTransaction, Voucher } from "@/shared/services/erpStore";
+
+export const isTreasuryTxIncoming = (type?: string): boolean =>
+  type === "deposit" || type === "sales" || type === "transfer_in";
+
+export interface CombineTreasuryTransactionsOptions {
+  baseTransactions: TreasuryTransaction[];
+  journalEntries: JournalEntry[];
+  treasuries: Treasury[];
+  vouchers?: Voucher[];
+  fallbackBranchId?: string;
+}
+
+/**
+ * Combines direct treasuryTransactions with direct GL journal entries touching a treasury's account_code,
+ * deduplicating vouchers and treasury postings whose journal reference differs from related_entity_id.
+ */
+export function combineTreasuryTransactionsWithJournals(
+  options: CombineTreasuryTransactionsOptions,
+): TreasuryTransaction[] {
+  const {
+    baseTransactions,
+    journalEntries,
+    treasuries,
+    vouchers = [],
+    fallbackBranchId = "branch-1",
+  } = options;
+
+  const existingRefs = new Set<string>();
+  const addRef = (val?: unknown) => {
+    const s = String(val || "").trim();
+    if (s) existingRefs.add(s);
+  };
+
+  baseTransactions.forEach((tx) => {
+    addRef(tx.id);
+    addRef(tx.related_entity_id);
+    addRef((tx as any).journal_reference);
+    addRef((tx as any).journal_entry_id);
+  });
+
+  // Link vouchers (whose treasuryTransaction has related_entity_id = voucher.id,
+  // while journalEntry has reference = voucher.journal_reference and id = voucher.journal_entry_id)
+  vouchers.forEach((v) => {
+    const keys = [v.id, v.reference_number, v.journal_reference, v.journal_entry_id];
+    const hasLink = keys.some((k) => {
+      const s = String(k || "").trim();
+      return Boolean(s && existingRefs.has(s));
+    });
+    if (hasLink) {
+      keys.forEach(addRef);
+    }
+  });
+
+  const treasuryByAccountCode = new Map<string, Treasury>();
+  treasuries.forEach((tr) => {
+    const code = String(tr.account_code || (tr.id === "tr-1" ? "13010130" : "")).trim();
+    if (code) treasuryByAccountCode.set(code, tr);
+  });
+
+  const syntheticFromJournals: TreasuryTransaction[] = [];
+  journalEntries.forEach((entry) => {
+    const refStr = String(entry.reference || "").trim();
+    const idStr = String(entry.id || "").trim();
+    if ((refStr && existingRefs.has(refStr)) || (idStr && existingRefs.has(idStr))) {
+      return;
+    }
+
+    const ref = refStr || idStr;
+    (entry.lines || []).forEach((line, lIdx) => {
+      const accCode = String(line.account_code || "").trim();
+      const matchedTr = treasuryByAccountCode.get(accCode);
+      if (!matchedTr) return;
+
+      const dr = Number(line.debit || 0);
+      const cr = Number(line.credit || 0);
+      if (dr <= 0 && cr <= 0) return;
+
+      const synId = `gl-${idStr || ref}-${lIdx}`;
+      if (existingRefs.has(synId)) return;
+
+      syntheticFromJournals.push({
+        id: synId,
+        branch_id: matchedTr.branch_id || fallbackBranchId,
+        treasury_id: matchedTr.id,
+        type: dr > 0 ? "deposit" : "withdrawal",
+        amount: dr > 0 ? dr : cr,
+        currency: line.currency || entry.currency || matchedTr.currency || "EGP",
+        payment_method: "cash",
+        note: line.description || entry.description || "قيد يومية مباشر على حساب الخزينة",
+        related_entity_id: ref || idStr,
+        created_at: entry.date ? `${entry.date}T12:00:00` : new Date().toISOString(),
+        date: entry.date ? `${entry.date}T12:00:00` : undefined,
+      } as any);
+    });
+  });
+
+  return [...baseTransactions, ...syntheticFromJournals];
+}
+
+export interface AnchoredTreasuryPeriodSummary {
+  treasury: Treasury;
+  id: string;
+  name_ar: string;
+  account_code: string;
+  type: Treasury["type"];
+  typeLabel: string;
+  currency: string;
+  responsible_employee: string;
+  is_open: boolean;
+  openingBalance: number;
+  totalInflow: number;
+  totalOutflow: number;
+  netMovement: number;
+  closingBalance: number;
+  currentLiveBalance: number;
+  postPeriodNet: number;
+  txCount: number;
+}
+
+/**
+ * Anchors treasury period reporting to the live balance displayed on Treasury Cards (`tr.balance`).
+ * Historical drift or prior-day discrepancies before the active period are bypassed by computing:
+ *   closingBalance = liveBalance - postPeriodNet
+ *   openingBalance = closingBalance - periodNet
+ */
+export function computeAnchoredTreasuryPeriodSummary(params: {
+  treasury: Treasury;
+  allTransactions: TreasuryTransaction[];
+  startLimitMs: number | null;
+  endLimitMs: number | null;
+}): AnchoredTreasuryPeriodSummary {
+  const { treasury: tr, allTransactions, startLimitMs, endLimitMs } = params;
+
+  let periodIn = 0;
+  let periodOut = 0;
+  let postPeriodNet = 0;
+  let periodTxCount = 0;
+
+  for (const tx of allTransactions) {
+    if (tx.treasury_id !== tr.id) continue;
+    const rawDateStr = tx.date || tx.created_at || "";
+    const parsedMs = rawDateStr ? new Date(rawDateStr).getTime() : 0;
+    const txMs = Number.isFinite(parsedMs) ? parsedMs : 0;
+    const amt = Number(tx.amount || 0);
+    const isInc = isTreasuryTxIncoming(tx.type);
+    const signed = isInc ? amt : -amt;
+
+    if (endLimitMs !== null && txMs > 0 && txMs > endLimitMs) {
+      postPeriodNet += signed;
+      continue;
+    }
+    if (startLimitMs !== null && txMs > 0 && txMs < startLimitMs) {
+      continue;
+    }
+
+    periodTxCount += 1;
+    if (isInc) periodIn += amt;
+    else periodOut += amt;
+  }
+
+  const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+  const liveBal = round2(Number(tr.balance ?? 0));
+  const periodNet = round2(periodIn - periodOut);
+  const closingBalance = round2(liveBal - postPeriodNet);
+  const openingBalance = round2(closingBalance - periodNet);
+
+  return {
+    treasury: tr,
+    id: tr.id,
+    name_ar: tr.name_ar,
+    account_code: tr.account_code || (tr.id === "tr-1" ? "13010130" : "13010100"),
+    type: tr.type,
+    typeLabel: tr.type === "bank" ? "حساب بنكي" : "خزينة نقدية",
+    currency: tr.currency || "EGP",
+    responsible_employee: tr.responsible_employee || "غير محدد",
+    is_open: Boolean(tr.is_open),
+    openingBalance,
+    totalInflow: round2(periodIn),
+    totalOutflow: round2(periodOut),
+    netMovement: periodNet,
+    closingBalance,
+    currentLiveBalance: liveBal,
+    postPeriodNet: round2(postPeriodNet),
+    txCount: periodTxCount,
+  };
+}

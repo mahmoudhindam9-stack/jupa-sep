@@ -281,6 +281,28 @@ function resolveLocalizedEntityTitle(
 }
 
 /**
+ * Extracts only the manual statement written by the user in the voucher description ("البيان") field,
+ * stripping auto-generated prefixes such as "قبضنا نحن ... — " or "دفعنا نحن ... — " from legacy records.
+ */
+export function extractManualVoucherStatement(rawDescription?: string): string {
+  const trimmed = String(rawDescription || "").trim();
+  if (!trimmed) return "";
+
+  const isAutoAccountingNarrative =
+    /^(دفعنا نحن|قبضنا نحن)\s/.test(trimmed) ||
+    (/(من خزينة|إلى خزينة)/.test(trimmed) && /حساب\s*#\d+/.test(trimmed));
+
+  if (!isAutoAccountingNarrative) {
+    return trimmed;
+  }
+
+  // Legacy auto-generated descriptions follow "<narrativePrefix> — <userNote>"
+  const dashIdx = trimmed.indexOf(" — ");
+  if (dashIdx === -1) return "";
+  return trimmed.slice(dashIdx + 3).trim();
+}
+
+/**
  * Extracts only the customer-friendly note from a voucher description,
  * stripping internal auto-generated accounting narratives that mention treasury or GL account codes.
  */

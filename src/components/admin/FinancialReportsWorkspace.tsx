@@ -9,6 +9,10 @@ import {
   type FinancialDateRange,
 } from "@/shared/utils/financialReportDates";
 import { printAccountingDocument } from "@/shared/utils/printAccountingDocument";
+import {
+  combineTreasuryTransactionsWithJournals,
+  computeAnchoredTreasuryPeriodSummary,
+} from "@/shared/utils/treasuryReportReconciliation";
 import { AccountSearchSelect } from "@/components/AccountSearchSelect";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -68,20 +72,47 @@ export function TreasuryMovementsReportView({
     [erpState.treasuries],
   );
 
+  const allCombinedTransactions = useMemo(
+    () =>
+      combineTreasuryTransactionsWithJournals({
+        baseTransactions: erpState.treasuryTransactions || [],
+        journalEntries: erpState.journalEntries || [],
+        treasuries,
+        vouchers: erpState.vouchers || [],
+        fallbackBranchId: erpState.currentBranchId || "branch-1",
+      }),
+    [erpState.treasuryTransactions, erpState.journalEntries, erpState.vouchers, erpState.currentBranchId, treasuries],
+  );
+
+  const periodBounds = useMemo(() => {
+    const startMs = dateRange.from
+      ? new Date(`${dateRange.from}T00:00:00`).getTime()
+      : null;
+    const endMs = dateRange.to
+      ? new Date(`${dateRange.to}T23:59:59`).getTime()
+      : null;
+    return {
+      startLimitMs: startMs !== null && !isNaN(startMs) ? startMs : null,
+      endLimitMs: endMs !== null && !isNaN(endMs) ? endMs : null,
+    };
+  }, [dateRange.from, dateRange.to]);
+
+  const anchoredSummaries = useMemo(() => {
+    const targetTreasuries =
+      selectedTreasuryId === "all"
+        ? treasuries
+        : treasuries.filter((t) => t.id === selectedTreasuryId);
+    return targetTreasuries.map((tr) =>
+      computeAnchoredTreasuryPeriodSummary({
+        treasury: tr,
+        allTransactions: allCombinedTransactions,
+        startLimitMs: periodBounds.startLimitMs,
+        endLimitMs: periodBounds.endLimitMs,
+      }),
+    );
+  }, [treasuries, selectedTreasuryId, allCombinedTransactions, periodBounds]);
+
   const combinedTransactions = useMemo(() => {
-    const baseTxs = erpState.treasuryTransactions || [];
-    const existingRefs = new Set<string>();
-    baseTxs.forEach((tx) => {
-      if (tx.id) existingRefs.add(String(tx.id));
-      if (tx.related_entity_id) existingRefs.add(String(tx.related_entity_id));
-    });
-
-    const treasuryByAccountCode = new Map<string, (typeof treasuries)[number]>();
-    treasuries.forEach((tr) => {
-      const code = String(tr.account_code || "").trim();
-      if (code) treasuryByAccountCode.set(code, tr);
-    });
-
     const rows: Array<{
       id: string;
       date: string;
@@ -95,15 +126,16 @@ export function TreasuryMovementsReportView({
       note: string;
     }> = [];
 
-    baseTxs.forEach((tx) => {
-      const dateStr = normalizeDateString(tx.created_at);
+    allCombinedTransactions.forEach((tx) => {
+      const dateStr = normalizeDateString(tx.date || tx.created_at);
       if (!isDateInRange(dateStr, dateRange.from, dateRange.to)) return;
       const tr = treasuries.find((t) => t.id === tx.treasury_id);
       const isOut =
         tx.type === "withdrawal" ||
         tx.type === "transfer_out" ||
         tx.type === "expense" ||
-        tx.type === "purchase";
+        tx.type === "purchase" ||
+        tx.type === "reconciliation";
       rows.push({
         id: tx.id,
         date: dateStr,
@@ -111,51 +143,27 @@ export function TreasuryMovementsReportView({
         treasury_name: tr?.name_ar || tx.treasury_id,
         direction: isOut ? "out" : "in",
         typeLabel:
-          tx.type === "transfer_in"
-            ? "تحويل وارد"
-            : tx.type === "transfer_out"
-              ? "تحويل صادر"
-              : tx.type === "sales"
-                ? "مبيعات"
-                : tx.type === "expense"
-                  ? "مصروف"
-                  : tx.type === "purchase"
-                    ? "مشتريات"
-                    : isOut
-                      ? "سحب / صرف"
-                      : "إيداع / قبض",
+          tx.id.startsWith("gl-")
+            ? isOut
+              ? "قيد دائن (صادر)"
+              : "قيد مدين (وارد)"
+            : tx.type === "transfer_in"
+              ? "تحويل وارد"
+              : tx.type === "transfer_out"
+                ? "تحويل صادر"
+                : tx.type === "sales"
+                  ? "مبيعات"
+                  : tx.type === "expense"
+                    ? "مصروف"
+                    : tx.type === "purchase"
+                      ? "مشتريات"
+                      : isOut
+                        ? "سحب / صرف"
+                        : "إيداع / قبض",
         amount: Number(tx.amount) || 0,
         currency: tx.currency || tr?.currency || "EGP",
         reference: tx.related_entity_id || tx.id.slice(0, 10),
         note: tx.note || "-",
-      });
-    });
-
-    (erpState.journalEntries || []).forEach((entry) => {
-      const dateStr = normalizeDateString(entry.date);
-      if (!isDateInRange(dateStr, dateRange.from, dateRange.to)) return;
-      const ref = String(entry.reference || entry.id || "");
-      if (ref && existingRefs.has(ref)) return;
-
-      (entry.lines || []).forEach((line, lIdx) => {
-        const matchedTr = treasuryByAccountCode.get(String(line.account_code || "").trim());
-        if (!matchedTr) return;
-        const dr = Number(line.debit || 0);
-        const cr = Number(line.credit || 0);
-        if (dr <= 0 && cr <= 0) return;
-
-        rows.push({
-          id: `gl-${entry.id}-${lIdx}`,
-          date: dateStr,
-          treasury_id: matchedTr.id,
-          treasury_name: matchedTr.name_ar,
-          direction: dr > 0 ? "in" : "out",
-          typeLabel: dr > 0 ? "قيد مدين (وارد)" : "قيد دائن (صادر)",
-          amount: dr > 0 ? dr : cr,
-          currency: line.currency || entry.currency || matchedTr.currency || "USD",
-          reference: ref,
-          note: line.description || entry.description || "قيد يومية",
-        });
       });
     });
 
@@ -174,7 +182,7 @@ export function TreasuryMovementsReportView({
         return true;
       })
       .sort((a, b) => a.date.localeCompare(b.date));
-  }, [erpState, treasuries, dateRange, selectedTreasuryId, currencyFilter, searchQuery]);
+  }, [allCombinedTransactions, treasuries, dateRange, selectedTreasuryId, currencyFilter, searchQuery]);
 
   const totalsByCurrency = useMemo(() => {
     const map: Record<string, { inSum: number; outSum: number; net: number }> = {};
@@ -192,6 +200,10 @@ export function TreasuryMovementsReportView({
   }, [combinedTransactions]);
 
   const handlePrint = () => {
+    const closingTotals = anchoredSummaries.map((s) => ({
+      label: `رصيد آخر المدة (${s.name_ar})`,
+      value: `${fmtNum(s.closingBalance)} ${s.currency}`,
+    }));
     printAccountingDocument({
       title: "تقرير حركة الخزائن والبنوك",
       subtitle: `الفترة من ${dateRange.from} إلى ${dateRange.to} (${dateRange.labelAr})`,
@@ -220,10 +232,13 @@ export function TreasuryMovementsReportView({
         currency: tx.currency,
         note: tx.note,
       })),
-      totals: Object.entries(totalsByCurrency).map(([curr, vals]) => ({
-        label: `صافي الحركة (${curr})`,
-        value: `${fmtNum(vals.net)} ${curr}`,
-      })),
+      totals: [
+        ...Object.entries(totalsByCurrency).map(([curr, vals]) => ({
+          label: `صافي الحركة (${curr})`,
+          value: `${fmtNum(vals.net)} ${curr}`,
+        })),
+        ...closingTotals,
+      ],
       landscape: true,
     });
   };
@@ -245,12 +260,16 @@ export function TreasuryMovementsReportView({
       },
       {
         name: "أرصدة الخزائن",
-        rows: treasuries.map((t) => ({
-          "اسم الخزينة": t.name_ar,
-          النوع: t.type === "bank" ? "بنك" : "خزينة نقدية",
-          "كود الحساب": t.account_code || "-",
-          العملة: t.currency,
-          "الرصيد الحالي": Number(t.balance || 0),
+        rows: anchoredSummaries.map((s) => ({
+          "اسم الخزينة": s.name_ar,
+          النوع: s.type === "bank" ? "بنك" : "خزينة نقدية",
+          "كود الحساب": s.account_code || "-",
+          العملة: s.currency,
+          "رصيد أول المدة": s.openingBalance,
+          "الوارد (+)": s.totalInflow,
+          "الصادر (-)": s.totalOutflow,
+          "رصيد آخر المدة": s.closingBalance,
+          "الرصيد الحالي": s.currentLiveBalance,
         })),
       },
     ]);

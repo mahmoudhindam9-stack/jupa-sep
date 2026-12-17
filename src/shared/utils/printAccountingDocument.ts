@@ -1,5 +1,6 @@
 import { translator, type AppLanguage } from "@/shared/services/translationService";
 import { isSafeImageSrc } from "@/shared/utils/imageUpload";
+import { extractManualVoucherStatement } from "@/shared/utils/phoneCountryCode";
 import {
   applyDefaultLetterheadToHtml,
   applyMonochromePrintStyleToHtml,
@@ -202,7 +203,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
           <tr>
             <td style="font-weight:bold">${escapeHtml(options.category)}</td>
             <td>${escapeHtml(options.accountName)}</td>
-            <td class="no-translate" dir="auto" style="white-space:pre-wrap;word-break:break-word">${escapeHtml(options.description || "—")}</td>
+            <td class="no-translate" dir="auto" style="white-space:pre-wrap;word-break:break-word">${escapeHtml(extractManualVoucherStatement(options.description) || "—")}</td>
             <td style="text-align:left;font-family:monospace;font-weight:900;color:${accentColor}">
               ${amountFormatted} ${escapeHtml(options.currency)}
             </td>
@@ -218,14 +219,14 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
   <style>
     @page {
       size: A4 portrait;
-      margin: 0;
+      margin: 12mm;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0 !important;
       padding: 0 !important;
-      width: 210mm;
-      min-height: 148mm;
+      width: 100%;
+      min-height: 270mm;
       background: #ffffff;
       color: #000000;
       font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
@@ -237,21 +238,18 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       position: relative;
       top: 0;
       left: 0;
-      width: 210mm;
-      height: 148mm;
-      max-height: 148mm;
-      padding: 4mm 5mm;
+      width: 100%;
+      min-height: 270mm;
+      padding: 0;
       margin: 0;
-      overflow: hidden;
       page-break-inside: avoid;
-      page-break-after: avoid;
     }
     .voucher-sheet {
       width: 100%;
-      min-height: 140mm;
-      border: 1.8px solid #000000;
-      border-radius: 6px;
-      padding: 7px 11px;
+      min-height: 272mm;
+      border: 2px solid #000000;
+      border-radius: 8px;
+      padding: 16px 20px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;

@@ -814,6 +814,7 @@ const SUBPAGE_REGISTRY: Record<
     customers: { labelAr: "دليل العملاء", labelEn: "Customers", parentTab: "definitions" },
     treasury: { labelAr: "الخزائن والبنوك", labelEn: "Treasuries & Banks", parentTab: "definitions" },
     vouchers: { labelAr: "إصدار سند مالي", labelEn: "Create Financial Voucher", parentTab: "operations" },
+    cash_counter: { labelAr: "عداد النقود والفئات", labelEn: "Cash Denomination Counter", parentTab: "operations" },
     journal: { labelAr: "إنشاء قيد يومية", labelEn: "Create Journal Entry", parentTab: "operations" },
     transfers: { labelAr: "التحويل بين الخزائن", labelEn: "Treasury Transfers", parentTab: "operations" },
     voucher_register: { labelAr: "سجل السندات (القبض والصرف)", labelEn: "Voucher Register", parentTab: "reports" },

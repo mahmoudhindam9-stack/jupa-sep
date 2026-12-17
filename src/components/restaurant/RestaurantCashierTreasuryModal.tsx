@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -36,6 +36,15 @@ export function RestaurantCashierTreasuryModal({
   const [waiveReason, setWaiveReason] = useState(
     "ضيافة / إعفاء فاتورة (Waive) أثناء الوردية المفتوحة",
   );
+  useEffect(() => {
+    if (isOpen) {
+      erpStore.syncRestaurantOperationalTreasuriesWithActiveSafes({
+        autoMatch: true,
+        save: false,
+      });
+    }
+  }, [isOpen]);
+
   const erpState = erpStore.getState();
   const activeShift: RestaurantShift | null =
     erpStore.getActiveRestaurantShift() ||
@@ -44,6 +53,14 @@ export function RestaurantCashierTreasuryModal({
   const opWallets = erpStore.getRestaurantOperationalTreasuries();
   const realTreasuries = (erpState.treasuries || []).filter((t) => !t.deleted);
   const canCloseShift = canCurrentUserCloseShift();
+  const openingUsd = Number(
+    activeShift?.opening_balance_usd ??
+      (activeShift?.currency === "SSP" ? 0 : activeShift?.opening_balance || 0),
+  );
+  const openingSsp = Number(
+    activeShift?.opening_balance_ssp ??
+      (activeShift?.currency === "SSP" ? activeShift?.opening_balance || 0 : 0),
+  );
 
   const handleVoidActiveShiftOrder = async (order: any) => {
     if (!activeShift || activeShift.status !== "open") {
@@ -242,7 +259,7 @@ export function RestaurantCashierTreasuryModal({
           <div>${new Date().toLocaleString("ar-EG")}</div>
         </div>
         <div class="grid">
-          <div class="box"><strong>الرصيد الافتتاحي:</strong> $${Number(activeShift?.opening_balance || 0).toLocaleString()} USD</div>
+          <div class="box"><strong>الرصيد الافتتاحي:</strong> $${openingUsd.toLocaleString()} USD${openingSsp > 0 ? `<br/>+ ${openingSsp.toLocaleString()} SSP` : ""}</div>
           <div class="box"><strong>محفظة الدولار (USD):</strong> $${totals.usd.toLocaleString()} USD<br/><small>ترحيل إلى: ${totals.usdLinkedSafe}</small></div>
           <div class="box"><strong>محفظة السوداني (SSP):</strong> ${totals.ssp.toLocaleString()} SSP<br/><small>ترحيل إلى: ${totals.sspLinkedSafe}</small></div>
         </div>
@@ -349,9 +366,13 @@ export function RestaurantCashierTreasuryModal({
                 <span className="text-[11px] font-bold">الرصيد الافتتاحي</span>
                 <Wallet size={13} className="text-slate-500" />
               </div>
-              <div className="text-base font-black text-foreground font-mono">
-                ${Number(activeShift?.opening_balance || 0).toLocaleString()}{" "}
-                <span className="text-[10px] font-normal">USD</span>
+              <div className="text-sm font-black text-foreground font-mono leading-tight">
+                ${openingUsd.toLocaleString()} <span className="text-[10px] font-normal">USD</span>
+                {openingSsp > 0 && (
+                  <div className="text-xs font-black text-blue-600 dark:text-blue-400">
+                    + {openingSsp.toLocaleString()} <span className="text-[10px] font-normal">SSP</span>
+                  </div>
+                )}
               </div>
             </div>
 

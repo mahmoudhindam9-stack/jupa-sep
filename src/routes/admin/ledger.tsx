@@ -38,6 +38,7 @@ const getLineBaseValue = (
 };
 import { AccountSearchSelect } from "@/components/AccountSearchSelect";
 import { VouchersLedgerSection } from "@/components/admin/VouchersLedgerSection";
+import { FinancialCashCounterView } from "@/components/admin/FinancialCashCounterView";
 import { EmployeeCustodiesPanel } from "@/components/admin/EmployeeCustodiesPanel";
 import { CurrentReservationsPanel } from "@/components/admin/CurrentReservationsPanel";
 import { AccountsPage } from "@/components/admin/AccountsPageView";
@@ -118,6 +119,8 @@ import {
   Truck,
   Users,
   GitCompareArrows,
+  Calculator,
+  ArrowRight,
   PieChart,
   BookMarked,
   CalendarRange,
@@ -347,7 +350,7 @@ function LedgerPage() {
     null | "accounts" | "suppliers" | "customers" | "treasury"
   >(null);
   const [activeOperationTool, setActiveOperationTool] = useState<
-    null | "vouchers" | "transfers"
+    null | "vouchers" | "transfers" | "cash_counter"
   >(null);
   const [activeReportTool, setActiveReportTool] = useState<null | FinancialReportId>(null);
   const [pendingReportId, setPendingReportId] = useState<null | FinancialReportId>(null);
@@ -494,6 +497,8 @@ function LedgerPage() {
       tabParam === "mall_finance"
     ) {
       setActiveOperationTool("vouchers");
+    } else if (tabParam === "cash_counter") {
+      setActiveOperationTool("cash_counter");
     } else if (tabParam === "transfers") {
       setActiveOperationTool("transfers");
     } else if (tabParam === "journal") {
@@ -3479,7 +3484,7 @@ function LedgerPage() {
                 className={
                   viewMode === "list"
                     ? "space-y-2.5 print:hidden"
-                    : "grid grid-cols-1 md:grid-cols-2 gap-4 print:hidden"
+                    : "grid grid-cols-1 md:grid-cols-3 gap-4 print:hidden"
                 }
               >
                 {hasAnyRequestedPermission(activePerms, ["page_finance_vouchers"]) && (
@@ -3532,6 +3537,29 @@ function LedgerPage() {
                     <ArrowUpLeft className="h-5 w-5 text-muted-foreground opacity-60 transition-transform group-hover:opacity-100 group-hover:text-primary group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 shrink-0" />
                   </div>
                 )}
+
+                <div
+                  onClick={() => {
+                    setActiveOperationTool("cash_counter");
+                    navigateToLedgerSubpage("cash_counter");
+                  }}
+                  className="group flex items-center justify-between gap-4 rounded-2xl border border-border/80 bg-card p-6 shadow-xs transition-all duration-200 hover:border-primary/50 hover:shadow-md cursor-pointer"
+                >
+                  <div className="flex items-center gap-4 min-w-0">
+                    <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20">
+                      <Calculator className="h-7 w-7" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-base sm:text-lg font-black text-foreground group-hover:text-primary transition-colors">
+                        عداد النقود والفئات والرزم
+                      </h3>
+                      <p className="text-xs text-muted-foreground mt-0.5">
+                        عدّ فئات 1000..1 وتجميع كل 100 في رزمة وحساب العجز والزيادة
+                      </p>
+                    </div>
+                  </div>
+                  <ArrowUpLeft className="h-5 w-5 text-muted-foreground opacity-60 transition-transform group-hover:opacity-100 group-hover:text-primary group-hover:-translate-x-0.5 group-hover:-translate-y-0.5 shrink-0" />
+                </div>
               </div>
 
               <CurrentReservationsPanel />
@@ -3591,6 +3619,27 @@ function LedgerPage() {
                 navigateToLedgerSubpage("journal_register");
               }}
             />
+          )}
+
+          {activeOperationTool === "cash_counter" && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-2 print:hidden">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setActiveOperationTool(null);
+                    navigateToLedgerSubpage("operations");
+                  }}
+                  className="h-9 px-3 rounded-xl text-xs font-bold gap-1.5"
+                >
+                  <ArrowRight className="w-4 h-4" />
+                  <span>العودة إلى العمليات المالية</span>
+                </Button>
+              </div>
+              <FinancialCashCounterView />
+            </div>
           )}
 
           {/* Preserved treasury-transfer workflow accessible via direct link (?tab=transfers) without adding an extra top-level Operation icon */}

@@ -18,6 +18,7 @@ import {
   printSmartStocktakingSheet,
 } from "@/shared/utils/printAccountingDocument";
 import { exportSheetsToXlsx } from "@/shared/utils/financialReportDates";
+import { extractManualVoucherStatement } from "@/shared/utils/phoneCountryCode";
 import { AdvancedFinancialReportsSuite } from "@/components/admin/AdvancedFinancialReportsSuite";
 import { QualityControlReportsView } from "@/components/restaurant/QualityControlReportsView";
 import * as XLSX from "xlsx";
@@ -1567,7 +1568,7 @@ export function ReportsPage() {
                           <td className="p-3.5 text-muted-foreground">
                             {v.payment_method === "cash" ? "خزينة الكاش" : "الحساب البنكي"}
                           </td>
-                          <td className="p-3.5 text-muted-foreground">{v.description}</td>
+                          <td className="p-3.5 text-muted-foreground">{extractManualVoucherStatement(v.description) || "—"}</td>
                           <td className="p-3.5 text-center">
                             <span className="bg-green-100 text-green-800 text-[10px] font-bold px-2 py-0.5 rounded-full">
                               مكتمل ومعتمد

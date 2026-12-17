@@ -32,6 +32,7 @@ export interface TreasuryAccount {
   responsible_employee?: string;
   status?: "active" | "inactive" | "closed";
   deleted?: boolean;
+  denominations_by_currency?: Record<string, Record<string, number>>;
 }
 
 export type SupplierCategory = "restaurant" | "park" | "maintenance" | "other";
@@ -153,6 +154,7 @@ export interface TreasuryTransaction {
   related_entity_id?: string;
   payment_method?: string;
   note: string;
+  cash_denominations?: Record<string, number>;
   created_at: string;
 }
 
@@ -244,6 +246,7 @@ export interface Voucher {
   mall_shop_account_code?: string;
   mall_rent_year?: number;
   mall_rent_month?: number;
+  cash_denominations?: Record<string, number>;
 }
 
 export interface Account {
@@ -906,6 +909,22 @@ export interface ParkShift {
   exchange_rate?: number;
   ssp_exchange_rate?: number;
   opening_balance?: number;
+  opening_balance_usd?: number;
+  opening_balance_ssp?: number;
+  opening_deductions?: Array<{
+    currency: "USD" | "SSP";
+    amount: number;
+    real_treasury_id: string;
+    real_treasury_name?: string;
+    real_treasury_account_code?: string;
+    real_treasury_currency?: string;
+    op_wallet_id: string;
+    treasury_tx_id?: string;
+    journal_ref?: string;
+    journal_currency?: "USD" | "SSP";
+    journal_amount?: number;
+    rate?: number;
+  }>;
   opening_notes?: string;
   operational_treasury_balances_at_close?: Record<string, number>;
   destination_transfers?: Array<{
@@ -946,6 +965,22 @@ export interface RestaurantShift {
   exchange_rate?: number;
   ssp_exchange_rate?: number;
   opening_balance?: number;
+  opening_balance_usd?: number;
+  opening_balance_ssp?: number;
+  opening_deductions?: Array<{
+    currency: "USD" | "SSP";
+    amount: number;
+    real_treasury_id: string;
+    real_treasury_name?: string;
+    real_treasury_account_code?: string;
+    real_treasury_currency?: string;
+    op_wallet_id: string;
+    treasury_tx_id?: string;
+    journal_ref?: string;
+    journal_currency?: "USD" | "SSP";
+    journal_amount?: number;
+    rate?: number;
+  }>;
   opening_notes?: string;
   closing_notes?: string;
   total_sales?: number;

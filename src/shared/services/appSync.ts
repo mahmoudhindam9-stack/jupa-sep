@@ -1111,18 +1111,28 @@ export function applyIncomingErpPayload(
       restaurantShifts: mergedRestaurantShifts,
       restaurantActiveShift: resolvedRestaurantActiveShift,
       restaurantRefundRecords: mergedRestaurantRefundRecords,
-      restaurantOperationalTreasuries:
-        isAuthoritativeResetOverride && Array.isArray(incoming.restaurantOperationalTreasuries)
-          ? incoming.restaurantOperationalTreasuries
-          : mergeById(
-              current.restaurantOperationalTreasuries || [],
-              Array.isArray(incoming.restaurantOperationalTreasuries)
-                ? incoming.restaurantOperationalTreasuries
-                : [],
-              new Set(),
-              undefined,
-              { preferLocalOnTie },
-            ),
+      restaurantOperationalTreasuries: (() => {
+        const rawMerged =
+          isAuthoritativeResetOverride && Array.isArray(incoming.restaurantOperationalTreasuries)
+            ? incoming.restaurantOperationalTreasuries
+            : mergeById(
+                current.restaurantOperationalTreasuries || [],
+                Array.isArray(incoming.restaurantOperationalTreasuries)
+                  ? incoming.restaurantOperationalTreasuries
+                  : [],
+                new Set(),
+                undefined,
+                { preferLocalOnTie },
+              );
+        const activeIds = new Set(
+          (mergedTreasuries || []).filter((t: any) => t && !t.deleted).map((t: any) => t.id),
+        );
+        return (rawMerged || []).map((w: any) =>
+          w && w.linked_real_treasury_id && activeIds.size > 0 && !activeIds.has(w.linked_real_treasury_id)
+            ? { ...w, linked_real_treasury_id: "" }
+            : w,
+        );
+      })(),
       parkShifts: mergedParkShifts,
       parkActiveShift: resolvedParkActiveShift,
       parkTicketTransactions: mergedParkTickets,

@@ -539,8 +539,8 @@ export function RestaurantShiftClosingReportModal({
 
           <div style="border: 1px solid #fed7aa; background-color: #fff7ed; border-radius: 8px; padding: 10px; text-align: center;">
             <div style="font-size: 11px; color: #9a3412; font-weight: bold;">الرصيد الافتتاحي</div>
-            <div style="font-size: 18px; font-weight: 900; font-family: monospace; color: #c2410c; margin-top: 2px;">${Number(currentShift.opening_balance || 0).toLocaleString()} ${shiftCurrLabel}</div>
-            <div style="font-size: 10px; color: #fb923c;">عهدة الدرج</div>
+            <div style="font-size: 16px; font-weight: 900; font-family: monospace; color: #c2410c; margin-top: 2px;">${Number(currentShift.opening_balance_usd ?? (currentShift.currency === "SSP" ? 0 : currentShift.opening_balance || 0)).toLocaleString()} USD${Number(currentShift.opening_balance_ssp ?? (currentShift.currency === "SSP" ? currentShift.opening_balance || 0 : 0)) > 0 ? `<br/>+ ${Number(currentShift.opening_balance_ssp ?? (currentShift.currency === "SSP" ? currentShift.opening_balance || 0 : 0)).toLocaleString()} SSP` : ""}</div>
+            <div style="font-size: 10px; color: #fb923c;">عهدة الدرج (مخصومة من الخزينة)</div>
           </div>
         </div>
 
@@ -759,11 +759,23 @@ export function RestaurantShiftClosingReportModal({
             </span>
           </div>
 
-          <div className="px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900 flex items-center justify-between">
+          <div className="px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900 flex items-center justify-between gap-2">
             <span className="text-xs text-amber-700 dark:text-amber-300 font-bold">الافتتاحي</span>
-            <span className="text-sm font-black font-mono text-amber-900 dark:text-amber-100">
-              {Number(currentShift?.opening_balance || 0).toLocaleString()}{" "}
-              {currentShift?.currency || "USD"}
+            <span className="text-xs sm:text-sm font-black font-mono text-amber-900 dark:text-amber-100 text-left">
+              {Number(
+                currentShift?.opening_balance_usd ??
+                  (currentShift?.currency === "SSP" ? 0 : currentShift?.opening_balance || 0),
+              ).toLocaleString()}{" "}
+              USD
+              {Number(
+                currentShift?.opening_balance_ssp ??
+                  (currentShift?.currency === "SSP" ? currentShift?.opening_balance || 0 : 0),
+              ) > 0
+                ? ` + ${Number(
+                    currentShift?.opening_balance_ssp ??
+                      (currentShift?.currency === "SSP" ? currentShift?.opening_balance || 0 : 0),
+                  ).toLocaleString()} SSP`
+                : ""}
             </span>
           </div>
         </div>

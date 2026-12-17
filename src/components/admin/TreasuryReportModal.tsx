@@ -29,6 +29,11 @@ import {
   type TreasuryMovementReportData,
 } from "@/shared/utils/printAccountingDocument";
 import { erpStore, type TreasuryTransaction } from "@/shared/services/erpStore";
+import {
+  combineTreasuryTransactionsWithJournals,
+  computeAnchoredTreasuryPeriodSummary,
+  isTreasuryTxIncoming,
+} from "@/shared/utils/treasuryReportReconciliation";
 
 export type TreasuryReportTabType = "document" | "combined" | "journal" | "table" | "excel";
 
@@ -79,60 +84,28 @@ export function TreasuryReportModal({
   }, [propTreasuries, storeState.treasuries, currentBranch.id]);
 
   // Combine direct treasuryTransactions + manual GL journal entries that hit a treasury account_code
+  // while deduplicating vouchers whose journal_reference differs from tx.related_entity_id
   const transactions = useMemo(() => {
     const baseTxs =
       Array.isArray(propTransactions) && propTransactions.length > 0
         ? propTransactions
         : storeState.treasuryTransactions || [];
 
-    const existingRefs = new Set<string>();
-    baseTxs.forEach((tx) => {
-      if (tx.id) existingRefs.add(String(tx.id));
-      if (tx.related_entity_id) existingRefs.add(String(tx.related_entity_id));
-      if ((tx as any).journal_reference) existingRefs.add(String((tx as any).journal_reference));
+    return combineTreasuryTransactionsWithJournals({
+      baseTransactions: baseTxs,
+      journalEntries: storeState.journalEntries || [],
+      treasuries,
+      vouchers: storeState.vouchers || [],
+      fallbackBranchId: currentBranch.id,
     });
-
-    const treasuryByAccountCode = new Map<string, any>();
-    treasuries.forEach((tr) => {
-      const code = String(tr.account_code || (tr.id === "tr-1" ? "13010130" : "")).trim();
-      if (code) treasuryByAccountCode.set(code, tr);
-    });
-
-    const syntheticFromJournals: TreasuryTransaction[] = [];
-    (storeState.journalEntries || []).forEach((entry) => {
-      const ref = String(entry.reference || entry.id || "");
-      if (ref && existingRefs.has(ref)) return;
-
-      (entry.lines || []).forEach((line, lIdx) => {
-        const accCode = String(line.account_code || "").trim();
-        const matchedTr = treasuryByAccountCode.get(accCode);
-        if (!matchedTr) return;
-
-        const dr = Number(line.debit || 0);
-        const cr = Number(line.credit || 0);
-        if (dr <= 0 && cr <= 0) return;
-
-        const synId = `gl-${entry.id || ref}-${lIdx}`;
-        if (existingRefs.has(synId)) return;
-
-        syntheticFromJournals.push({
-          id: synId,
-          branch_id: matchedTr.branch_id || currentBranch.id,
-          treasury_id: matchedTr.id,
-          type: dr > 0 ? "deposit" : "withdrawal",
-          amount: dr > 0 ? dr : cr,
-          currency: line.currency || entry.currency || matchedTr.currency || "EGP",
-          payment_method: "cash",
-          note: line.description || entry.description || "قيد يومية مباشر على حساب الخزينة",
-          related_entity_id: ref || entry.id,
-          created_at: entry.date ? `${entry.date}T12:00:00` : new Date().toISOString(),
-          date: entry.date ? `${entry.date}T12:00:00` : undefined,
-        } as any);
-      });
-    });
-
-    return [...baseTxs, ...syntheticFromJournals];
-  }, [propTransactions, storeState.treasuryTransactions, storeState.journalEntries, treasuries, currentBranch.id]);
+  }, [
+    propTransactions,
+    storeState.treasuryTransactions,
+    storeState.journalEntries,
+    storeState.vouchers,
+    treasuries,
+    currentBranch.id,
+  ]);
 
   const resolvedInitType = initialReportType || initialType || "document";
   const [selectedTreasuryId, setSelectedTreasuryId] = useState<string>(initialTreasuryId || "all");
@@ -432,58 +405,17 @@ export function TreasuryReportModal({
     treasuries,
   ]);
 
-  // Per-Treasury Period Summary (used for both Combined Report and accurate Period Opening/Closing Balance)
+  // Per-Treasury Period Summary anchored to the authoritative live card balance (`tr.balance`)
+  // so that closing balance reflects actual treasury cards and historical pre-period discrepancies are ignored.
   const perTreasuryPeriodSummaries = useMemo(() => {
-    return activeTreasuries.map((tr) => {
-      const initialOp = Number(tr.opening_balance ?? 0);
-      let priorNet = 0;
-      let periodIn = 0;
-      let periodOut = 0;
-      let periodTxCount = 0;
-
-      const trTxs = transactions.filter((tx) => tx.treasury_id === tr.id);
-      trTxs.forEach((tx) => {
-        const rawDateStr = tx.date || tx.created_at || "";
-        const txMs = rawDateStr ? new Date(rawDateStr).getTime() : 0;
-        const meta = getTypeMeta(tx.type);
-        const amt = Number(tx.amount || 0);
-
-        if (startLimitMs !== null && txMs > 0 && txMs < startLimitMs) {
-          priorNet += meta.isIncoming ? amt : -amt;
-          return;
-        }
-        if (endLimitMs !== null && txMs > 0 && txMs > endLimitMs) {
-          return;
-        }
-
-        periodTxCount += 1;
-        if (meta.isIncoming) periodIn += amt;
-        else periodOut += amt;
-      });
-
-      const periodOpening = initialOp + priorNet;
-      const periodNet = periodIn - periodOut;
-      const periodClosing = periodOpening + periodNet;
-
-      return {
+    return activeTreasuries.map((tr) =>
+      computeAnchoredTreasuryPeriodSummary({
         treasury: tr,
-        id: tr.id,
-        name_ar: tr.name_ar,
-        account_code: tr.account_code || (tr.id === "tr-1" ? "13010130" : "13010100"),
-        type: tr.type,
-        typeLabel: tr.type === "bank" ? "حساب بنكي" : "خزينة نقدية",
-        currency: tr.currency || "EGP",
-        responsible_employee: tr.responsible_employee || "غير محدد",
-        is_open: Boolean(tr.is_open),
-        openingBalance: periodOpening,
-        totalInflow: periodIn,
-        totalOutflow: periodOut,
-        netMovement: periodNet,
-        closingBalance: periodClosing,
-        currentLiveBalance: Number(tr.balance ?? periodClosing),
-        txCount: periodTxCount,
-      };
-    });
+        allTransactions: transactions,
+        startLimitMs,
+        endLimitMs,
+      }),
+    );
   }, [activeTreasuries, transactions, startLimitMs, endLimitMs]);
 
   // Compute Financial Aggregates across current filtered view
@@ -611,7 +543,7 @@ export function TreasuryReportModal({
     setSelectedRowIds([]);
   };
 
-  // Compute Currency Breakdown for the selected scope & period
+  // Compute Period-End Currency Breakdown anchored directly to each treasury's card balance / containers
   const currencyBreakdown = useMemo(() => {
     let cashEGP = 0;
     let cashUSD = 0;
@@ -620,35 +552,51 @@ export function TreasuryReportModal({
     let walletSSP = 0;
 
     perTreasuryPeriodSummaries.forEach((s) => {
-      const opBal = s.openingBalance;
-      if (s.currency === "MULTI" || s.currency === "EGP") {
-        cashEGP += opBal;
-      } else if (s.currency === "USD") {
-        cashUSD += opBal;
-      } else if (s.currency === "SSP") {
-        cashSSP += opBal;
-      }
-    });
-
-    filteredTransactions.forEach((tx) => {
-      const meta = getTypeMeta(tx.type);
-      const amt = meta.isIncoming ? Number(tx.amount || 0) : -Number(tx.amount || 0);
-      const pm = tx.payment_method || "cash";
-      const curr = tx.currency || "EGP";
-
-      if (pm === "card") {
-        cardUSD += amt;
-      } else if (pm === "wallet") {
-        walletSSP += amt;
+      const tr = s.treasury;
+      if (tr?.containers && tr.containers.length > 0) {
+        const postByCurr: Record<string, { cash: number; card: number; wallet: number }> = {};
+        if (endLimitMs !== null) {
+          transactions.forEach((tx) => {
+            if (tx.treasury_id !== tr.id) return;
+            const rawDateStr = tx.date || tx.created_at || "";
+            const txMs = rawDateStr ? new Date(rawDateStr).getTime() : 0;
+            if (!(txMs > 0 && txMs > endLimitMs)) return;
+            const c = tx.currency || tr.currency || "EGP";
+            if (!postByCurr[c]) postByCurr[c] = { cash: 0, card: 0, wallet: 0 };
+            const signed = isTreasuryTxIncoming(tx.type) ? Number(tx.amount || 0) : -Number(tx.amount || 0);
+            const pm = tx.payment_method || "cash";
+            if (pm === "card") postByCurr[c].card += signed;
+            else if (pm === "wallet") postByCurr[c].wallet += signed;
+            else postByCurr[c].cash += signed;
+          });
+        }
+        tr.containers.forEach((cnt) => {
+          const c = cnt.currency || tr.currency || "EGP";
+          const bal = Number(cnt.balance || 0);
+          const post = postByCurr[c];
+          if (c === "USD") {
+            cashUSD += bal - (post?.cash || 0);
+            cardUSD -= post?.card || 0;
+          } else if (c === "SSP") {
+            cashSSP += bal - (post?.cash || 0);
+            walletSSP -= post?.wallet || 0;
+          } else {
+            cashEGP += bal - (post?.cash || 0);
+          }
+        });
       } else {
-        if (curr === "USD") cashUSD += amt;
-        else if (curr === "SSP") cashSSP += amt;
-        else cashEGP += amt;
+        if (s.currency === "USD") {
+          cashUSD += s.closingBalance;
+        } else if (s.currency === "SSP") {
+          cashSSP += s.closingBalance;
+        } else {
+          cashEGP += s.closingBalance;
+        }
       }
     });
 
     return { cashEGP, cashUSD, cashSSP, cardUSD, walletSSP };
-  }, [filteredTransactions, perTreasuryPeriodSummaries]);
+  }, [perTreasuryPeriodSummaries, transactions, endLimitMs]);
 
   // Journal Entry Generator for Double-Entry View
   const journalEntries = useMemo(() => {

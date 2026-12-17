@@ -510,6 +510,7 @@ export function ParkShiftClosingReportModal({
     <div class="meta-item"><span>توقيت وتاريخ بدء الوردية</span><strong>${new Date(shift.start_at).toLocaleString("ar-EG")}</strong></div>
     <div class="meta-item"><span>توقيت وتاريخ إغلاق الوردية</span><strong>${shift.end_at ? new Date(shift.end_at).toLocaleString("ar-EG") : "قيد الإغلاق"}</strong></div>
     <div class="meta-item"><span>معامل العملة (غير الدولار)</span><strong style="font-family: monospace; color: #b45309;">1 USD = ${sspRate.toLocaleString()} SSP</strong></div>
+    <div class="meta-item"><span>الرصيد الافتتاحي (عهدة الدرج)</span><strong style="font-family: monospace; color: #c2410c;">$${Number(shift.opening_balance_usd ?? (shift.currency === "SSP" ? 0 : shift.opening_balance || 0)).toLocaleString()} USD${Number(shift.opening_balance_ssp ?? (shift.currency === "SSP" ? shift.opening_balance || 0 : 0)) > 0 ? ` + ${Number(shift.opening_balance_ssp ?? (shift.currency === "SSP" ? shift.opening_balance || 0 : 0)).toLocaleString()} SSP` : ""}</strong></div>
   </div>
 
   <div class="kpi-cards">
@@ -824,10 +825,43 @@ export function ParkShiftClosingReportModal({
                   <div className="flex items-center justify-between sm:block">
                     <span className="text-[10px] text-muted-foreground block font-bold">المعامل:</span>
                     <span className="font-mono text-xs font-bold text-amber-700 dark:text-amber-400">
-                      1$ = {(erpStore.getExchangeRate("SSP") || 3000).toLocaleString()} SSP
+                      1$ = {(erpStore.getActiveParkShiftSspRate(currentShift) || 3000).toLocaleString()} SSP
                     </span>
                   </div>
                 </div>
+
+                {(Number(currentShift?.opening_balance_usd || 0) > 0 ||
+                  Number(currentShift?.opening_balance_ssp || 0) > 0 ||
+                  Number(currentShift?.opening_balance || 0) > 0) && (
+                  <div className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between text-xs">
+                    <span className="font-bold text-amber-800 dark:text-amber-300">
+                      الرصيد الافتتاحي للوردية (مخصوم من الخزينة المرتبطة):
+                    </span>
+                    <span className="font-mono font-black text-amber-900 dark:text-amber-200">
+                      $
+                      {Number(
+                        currentShift?.opening_balance_usd ??
+                          (currentShift?.currency === "SSP"
+                            ? 0
+                            : currentShift?.opening_balance || 0),
+                      ).toLocaleString()}{" "}
+                      USD
+                      {Number(
+                        currentShift?.opening_balance_ssp ??
+                          (currentShift?.currency === "SSP"
+                            ? currentShift?.opening_balance || 0
+                            : 0),
+                      ) > 0
+                        ? ` + ${Number(
+                            currentShift?.opening_balance_ssp ??
+                              (currentShift?.currency === "SSP"
+                                ? currentShift?.opening_balance || 0
+                                : 0),
+                          ).toLocaleString()} SSP`
+                        : ""}
+                    </span>
+                  </div>
+                )}
 
                 {currentShift?.status === "open" && (
                   <div className="space-y-2.5">

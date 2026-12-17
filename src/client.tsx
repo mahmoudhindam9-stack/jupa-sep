@@ -6,12 +6,17 @@ import { createRoot, hydrateRoot } from "react-dom/client";
 import { RouterProvider } from "@tanstack/react-router";
 import { StartClient } from "@tanstack/react-start/client";
 import { getRouter } from "./router";
+import { initAutoUpdateChecker } from "./shared/services/autoUpdateChecker";
 
 if (typeof window !== "undefined" && !(window as any).$_TSR) {
   const router = getRouter();
   createRoot(document).render(<RouterProvider router={router} />);
 } else {
   hydrateRoot(document, <StartClient />);
+}
+
+if (typeof window !== "undefined") {
+  initAutoUpdateChecker();
 }
 
 if (typeof window !== "undefined") {

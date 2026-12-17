@@ -54,6 +54,7 @@ import {
   Landmark,
   CheckCircle2,
   AlertCircle,
+  RefreshCw,
 } from "lucide-react";
 import {
   Dialog,
@@ -128,6 +129,10 @@ function CashierTreasuryPage() {
 
   useEffect(() => {
     setIsMounted(true);
+    erpStore.syncRestaurantOperationalTreasuriesWithActiveSafes({
+      autoMatch: true,
+      save: false,
+    });
     void shiftAuditService.syncOpenShiftsFromSupabase(erpStore);
     const unsubscribeErp = erpStore.subscribe(() => {
       setErpState({ ...erpStore.getState() });
@@ -1168,13 +1173,38 @@ function CashierTreasuryPage() {
                 محافظ كاشير المطعم التشغيلية (تُرحّل تلقائياً للخزائن المربوطة عند إغلاق الوردية)
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => setIsOpWalletsModalOpen(true)}
-              className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
-            >
-              تعديل ربط الخزائن
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  const updated = erpStore.syncRestaurantOperationalTreasuriesWithActiveSafes({
+                    autoMatch: true,
+                    forceRematch: true,
+                    save: true,
+                  });
+                  const missing = updated.filter((w) => !w.linked_real_treasury_id);
+                  if (missing.length === 0) {
+                    toast({
+                      title: "تمت المزامنة بنجاح ✓",
+                      description: "تم ربط محفظة الدولار والسوداني بخزائنها الحالية تلقائياً.",
+                    });
+                  } else {
+                    setIsOpWalletsModalOpen(true);
+                  }
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+              >
+                <RefreshCw size={12} />
+                <span>مزامنة الخزائن الحالية</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsOpWalletsModalOpen(true)}
+                className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+              >
+                تعديل ربط الخزائن
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {(erpState.restaurantOperationalTreasuries ||

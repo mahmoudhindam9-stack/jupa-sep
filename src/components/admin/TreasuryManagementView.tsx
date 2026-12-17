@@ -23,8 +23,19 @@ import {
   Sparkles,
   Link2,
   X,
+  Banknote,
+  Layers,
 } from "lucide-react";
 import { TreasuryReportModal, type TreasuryReportTabType } from "./TreasuryReportModal";
+import { DenominationBreakdownGrid } from "./DenominationBreakdownGrid";
+import {
+  DenominationCounts,
+  createEmptyDenominationCounts,
+  getDenominationBreakdown,
+  hasAnyDenominations,
+  normalizeDenominationCounts,
+  sumDenominations,
+} from "@/shared/utils/cashDenominations";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -70,6 +81,13 @@ export function TreasuryManagementView() {
     currency: string;
     note: string;
     contraAccountCode: string;
+    showDenominations: boolean;
+    denominations: DenominationCounts;
+  } | null>(null);
+  const [denominationModalTreasury, setDenominationModalTreasury] = useState<{
+    treasury: Treasury;
+    currency: string;
+    counts: DenominationCounts;
   } | null>(null);
 
   // New Treasury form state with automatic account creation option
@@ -312,14 +330,55 @@ export function TreasuryManagementView() {
       currency: defaultCurr,
       note: "",
       contraAccountCode: "",
+      showDenominations: false,
+      denominations: createEmptyDenominationCounts(),
     });
+  };
+
+  const openTreasuryDenominationsModal = (tr: Treasury, currencyOverride?: string) => {
+    const defaultCurr =
+      currencyOverride ||
+      (tr.currency && tr.currency !== "MULTI"
+        ? tr.currency
+        : getTreasuryDisplayCurrency(tr) || "SSP");
+    const existingCounts = erpStore.getTreasuryDenominations(tr.id, defaultCurr);
+    setDenominationModalTreasury({
+      treasury: tr,
+      currency: defaultCurr,
+      counts: existingCounts,
+    });
+  };
+
+  const handleSaveTreasuryDenominations = (syncBalance: boolean) => {
+    if (!denominationModalTreasury) return;
+    try {
+      erpStore.setTreasuryDenominations(
+        denominationModalTreasury.treasury.id,
+        denominationModalTreasury.currency,
+        denominationModalTreasury.counts,
+        { syncBalance },
+      );
+      setErpState(erpStore.getState());
+      const total = sumDenominations(denominationModalTreasury.counts);
+      toast({
+        title: syncBalance ? "تم حفظ الفئات ومطابقة رصيد الخزينة" : "تم حفظ فئات النقدية للخزينة",
+        description: `${denominationModalTreasury.treasury.name_ar} (${denominationModalTreasury.currency}): إجمالي ${total.toLocaleString()} ${denominationModalTreasury.currency}`,
+      });
+      setDenominationModalTreasury(null);
+    } catch (err: any) {
+      toast({
+        title: "تعذر حفظ الفئات",
+        description: err?.message || "حدث خطأ أثناء تحديث فئات الخزينة.",
+        variant: "destructive",
+      });
+    }
   };
 
   const handleDirectTreasuryAdjustSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!directTreasuryAdjustDialog) return;
 
-    const { treasury, type, amount, currency, note, contraAccountCode } =
+    const { treasury, type, amount, currency, note, contraAccountCode, denominations } =
       directTreasuryAdjustDialog;
     const numAmount = Number(amount);
     if (!Number.isFinite(numAmount) || numAmount <= 0) {
@@ -343,6 +402,7 @@ export function TreasuryManagementView() {
 
     const cleanContra = contraAccountCode.trim() || undefined;
     const actor = erpStore.getState().currentUser || "المسؤول";
+    const cashDenoms = hasAnyDenominations(denominations) ? denominations : undefined;
 
     try {
       if (type === "deposit") {
@@ -353,6 +413,7 @@ export function TreasuryManagementView() {
           cleanNote,
           actor,
           cleanContra,
+          cashDenoms,
         );
         toast({
           title: "تمت إضافة الرصيد بنجاح",
@@ -366,6 +427,7 @@ export function TreasuryManagementView() {
           cleanNote,
           actor,
           cleanContra,
+          cashDenoms,
         );
         toast({
           title: "تم سحب الرصيد بنجاح",
@@ -495,6 +557,71 @@ export function TreasuryManagementView() {
                         </span>
                       </div>
                     </div>
+
+                    {/* Available Denominations Summary */}
+                    {(() => {
+                      const denomByCurr = erpStore.getTreasuryDenominationsByCurrency(tr.id);
+                      const recordedCurrencies = Object.entries(denomByCurr).filter(([, c]) =>
+                        hasAnyDenominations(c),
+                      );
+                      return (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="rounded-xl border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-2.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-black text-indigo-800 dark:text-indigo-300 flex items-center gap-1">
+                              <Banknote size={13} />
+                              <span>فئات النقدية المتاحة:</span>
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openTreasuryDenominationsModal(tr);
+                              }}
+                              className="h-6 px-2 text-[10px] font-black rounded-lg border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-950/60 whitespace-nowrap shrink-0"
+                            >
+                              تحديد / عرض الفئات
+                            </Button>
+                          </div>
+
+                          {recordedCurrencies.length === 0 ? (
+                            <p className="text-[10px] font-semibold text-muted-foreground">
+                              لم يتم تحديد جرد الفئات بعد — اضغط "تحديد / عرض الفئات" أو سجل سنداً بفئاته.
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {recordedCurrencies.map(([currKey, counts]) => {
+                                const summary = getDenominationBreakdown(counts);
+                                return (
+                                  <div key={currKey} className="space-y-1">
+                                    <div className="flex items-center justify-between text-[10px] font-bold text-foreground">
+                                      <span className="font-mono">{currKey}</span>
+                                      <span className="font-mono tabular-nums text-indigo-700 dark:text-indigo-300">
+                                        {summary.totalAmount.toLocaleString()} {currKey} ({summary.totalBundles} رزمة + {summary.totalLoose} ورقة)
+                                      </span>
+                                    </div>
+                                    <div className="flex flex-wrap gap-1">
+                                      {summary.nonZeroRows.map((row) => (
+                                        <span
+                                          key={row.key}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-background border border-border text-[10px] font-mono tabular-nums font-bold text-foreground"
+                                        >
+                                          {row.denomination}×{row.count}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {/* Direct Deposit / Withdraw Balance Buttons */}
                     <div
@@ -845,7 +972,7 @@ export function TreasuryManagementView() {
           onClick={() => setDirectTreasuryAdjustDialog(null)}
         >
           <div
-            className="bg-card border border-border text-card-foreground rounded-2xl w-full max-w-md p-6 flex flex-col shadow-2xl animate-in fade-in zoom-in-95 duration-200 gap-4"
+            className="bg-card border border-border text-card-foreground rounded-2xl w-full max-w-xl max-h-[92vh] overflow-y-auto p-6 flex flex-col shadow-2xl animate-in fade-in zoom-in-95 duration-200 gap-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
@@ -980,6 +1107,52 @@ export function TreasuryManagementView() {
                 </p>
               </div>
 
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDirectTreasuryAdjustDialog((s) =>
+                      s ? { ...s, showDenominations: !s.showDenominations } : s,
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 text-xs font-black text-indigo-700 dark:text-indigo-300 hover:underline cursor-pointer"
+                >
+                  <Banknote size={14} />
+                  <span>
+                    {directTreasuryAdjustDialog.showDenominations
+                      ? "إخفاء تحديد فئات النقدية"
+                      : "تحديد فئات النقدية للحركة (1000 / 500 / 100 ...)"}
+                  </span>
+                </button>
+
+                {directTreasuryAdjustDialog.showDenominations && (
+                  <DenominationBreakdownGrid
+                    counts={directTreasuryAdjustDialog.denominations}
+                    onChange={(nextCounts) =>
+                      setDirectTreasuryAdjustDialog((s) =>
+                        s ? { ...s, denominations: nextCounts } : s,
+                      )
+                    }
+                    currency={directTreasuryAdjustDialog.currency}
+                    mode={directTreasuryAdjustDialog.type === "deposit" ? "receipt" : "payment"}
+                    availableCounts={
+                      directTreasuryAdjustDialog.type === "withdrawal"
+                        ? erpStore.getTreasuryDenominations(
+                            directTreasuryAdjustDialog.treasury.id,
+                            directTreasuryAdjustDialog.currency,
+                          )
+                        : undefined
+                    }
+                    targetAmount={Number(directTreasuryAdjustDialog.amount || 0)}
+                    onApplyTotalToAmount={(tot) =>
+                      setDirectTreasuryAdjustDialog((s) =>
+                        s ? { ...s, amount: String(tot) } : s,
+                      )
+                    }
+                  />
+                )}
+              </div>
+
               <div className="flex justify-end gap-2 pt-2 border-t border-border">
                 <Button
                   type="button"
@@ -1006,6 +1179,146 @@ export function TreasuryManagementView() {
           </div>
         </div>
       )}
+
+      {/* TREASURY DENOMINATIONS INVENTORY MODAL */}
+      {denominationModalTreasury && (() => {
+        const modalTr = denominationModalTreasury.treasury;
+        const modalCurr = denominationModalTreasury.currency;
+        const bd = getTreasuryFullBreakdown(modalTr);
+        const bookBalance =
+          modalTr.currency === "MULTI"
+            ? modalCurr === "USD"
+              ? bd.cashUSD
+              : modalCurr === "SSP"
+                ? bd.cashSSP
+                : bd.cashEGP
+            : Number(modalTr.balance || 0);
+        const countedSummary = getDenominationBreakdown(denominationModalTreasury.counts);
+        const diff = Number((countedSummary.totalAmount - bookBalance).toFixed(2));
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 text-right"
+            onClick={() => setDenominationModalTreasury(null)}
+          >
+            <div
+              className="bg-card border border-border text-card-foreground rounded-2xl w-full max-w-3xl max-h-[92vh] overflow-y-auto p-5 sm:p-6 flex flex-col shadow-2xl gap-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
+                <div>
+                  <h3 className="text-lg font-black text-foreground flex items-center gap-2">
+                    <Banknote className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+                    <span>تحديد وجرد فئات النقدية: {modalTr.name_ar}</span>
+                  </h3>
+                  <p className="text-xs text-muted-foreground mt-0.5 font-semibold">
+                    إدخال الفئات المتوفرة فعلياً داخل الخزينة (1000 / 500 / 100 / 50 / 20 / 10 / 5 / 1)
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <select
+                    value={modalCurr}
+                    onChange={(e) => openTreasuryDenominationsModal(modalTr, e.target.value)}
+                    aria-label="العملة"
+                    className="h-8 px-2.5 rounded-lg border border-input bg-background text-xs font-mono font-black"
+                  >
+                    <option value="SSP">SSP</option>
+                    <option value="USD">USD</option>
+                    <option value="EGP">EGP</option>
+                  </select>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 rounded-full"
+                    onClick={() => setDenominationModalTreasury(null)}
+                  >
+                    <X size={18} />
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="rounded-xl border border-border bg-muted/30 p-3">
+                  <span className="text-muted-foreground font-bold block">الرصيد الدفتري الحالي</span>
+                  <strong className="font-mono tabular-nums text-base font-black text-foreground mt-1 block">
+                    {bookBalance.toLocaleString()} {modalCurr}
+                  </strong>
+                </div>
+                <div className="rounded-xl border border-border bg-muted/30 p-3">
+                  <span className="text-muted-foreground font-bold block">إجمالي الفئات المحددة</span>
+                  <strong className="font-mono tabular-nums text-base font-black text-indigo-700 dark:text-indigo-300 mt-1 block">
+                    {countedSummary.totalAmount.toLocaleString()} {modalCurr}
+                  </strong>
+                </div>
+                <div
+                  className={`rounded-xl border p-3 ${
+                    Math.abs(diff) < 0.01
+                      ? "border-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 dark:border-emerald-800"
+                      : diff < 0
+                        ? "border-rose-300 bg-rose-50/70 dark:bg-rose-950/30 dark:border-rose-800"
+                        : "border-amber-300 bg-amber-50/70 dark:bg-amber-950/30 dark:border-amber-800"
+                  }`}
+                >
+                  <span className="font-bold block text-foreground">
+                    {Math.abs(diff) < 0.01
+                      ? "حالة المطابقة: مطابق تماماً"
+                      : diff < 0
+                        ? "الفرق: عجز عن الدفتري"
+                        : "الفرق: زيادة عن الدفتري"}
+                  </span>
+                  <strong className="font-mono tabular-nums text-base font-black mt-1 block">
+                    {diff === 0 ? "0" : diff > 0 ? `+${diff.toLocaleString()}` : diff.toLocaleString()}{" "}
+                    {modalCurr}
+                  </strong>
+                </div>
+              </div>
+
+              <DenominationBreakdownGrid
+                counts={denominationModalTreasury.counts}
+                onChange={(nextCounts) =>
+                  setDenominationModalTreasury((prev) =>
+                    prev ? { ...prev, counts: normalizeDenominationCounts(nextCounts) } : prev,
+                  )
+                }
+                currency={modalCurr}
+                mode="inventory"
+                targetAmount={bookBalance}
+                title={`فئات الخزينة (${modalCurr})`}
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setDenominationModalTreasury(null)}
+                  className="rounded-xl text-xs font-bold"
+                >
+                  إغلاق
+                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => handleSaveTreasuryDenominations(false)}
+                    className="rounded-xl text-xs font-black border-indigo-300 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 whitespace-nowrap shrink-0"
+                  >
+                    حفظ الفئات فقط
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => handleSaveTreasuryDenominations(true)}
+                    className="rounded-xl text-xs font-black bg-indigo-600 hover:bg-indigo-700 text-white whitespace-nowrap shrink-0"
+                  >
+                    حفظ ومطابقة رصيد الخزينة
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

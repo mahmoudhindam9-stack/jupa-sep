@@ -10,6 +10,16 @@ import {
   isDateInFreeGracePeriod,
 } from "./mallContractService";
 import type { PosCashSettlementResult } from "../utils/posCashSettlement";
+import {
+  addDenominationCounts,
+  createEmptyDenominationCounts,
+  formatDenominationsSummaryAr,
+  hasAnyDenominations,
+  normalizeDenominationCounts,
+  subtractDenominationCounts,
+  sumDenominations,
+  type DenominationCounts,
+} from "../utils/cashDenominations";
 export * from "./erpTypes";
 export * from "./erpDefaults";
 import {
@@ -233,6 +243,7 @@ export class ERPStore {
     }
     this.deduplicateSalesTreasuryTransactions(false);
     this.recalculateAccountBalances();
+    this.syncAllCashierOperationalWalletsWithActiveSafes({ autoMatch: true, save: false });
     this.initIndexedDB();
 
     if (typeof window !== "undefined") {
@@ -3039,6 +3050,7 @@ export class ERPStore {
     let resolvedLinked = Boolean(linked_to_restaurant);
     let requestedAccountCode = account_code ? String(account_code).trim() : "";
     let shouldAutoCreate = autoCreateAccount !== false;
+    let resolvedDenomsByCurrency: Record<string, DenominationCounts> = {};
     let customId = "";
     let customBranchId = "";
 
@@ -3051,6 +3063,13 @@ export class ERPStore {
       resolvedContainers = Array.isArray(nameOrObj.containers) ? nameOrObj.containers : [];
       resolvedLinked = Boolean(nameOrObj.linked_to_restaurant);
       requestedAccountCode = nameOrObj.account_code ? String(nameOrObj.account_code).trim() : "";
+      if (nameOrObj.denominations_by_currency && typeof nameOrObj.denominations_by_currency === "object") {
+        for (const [currKey, rawMap] of Object.entries(nameOrObj.denominations_by_currency)) {
+          if (hasAnyDenominations(rawMap as any)) {
+            resolvedDenomsByCurrency[String(currKey).toUpperCase()] = normalizeDenominationCounts(rawMap as any);
+          }
+        }
+      }
       if (typeof nameOrObj.auto_create_account === "boolean") {
         shouldAutoCreate = nameOrObj.auto_create_account;
       }
@@ -3109,6 +3128,9 @@ export class ERPStore {
       deleted: false,
       containers: resolvedContainers,
       linked_to_restaurant: resolvedLinked,
+      ...(Object.keys(resolvedDenomsByCurrency).length > 0
+        ? { denominations_by_currency: resolvedDenomsByCurrency }
+        : {}),
       created_at: nowIso,
       updated_at: nowIso,
     };
@@ -3118,6 +3140,7 @@ export class ERPStore {
     }
     this.state.treasuries.push(treasury);
     this.recalculateAccountBalances();
+    this.syncAllCashierOperationalWalletsWithActiveSafes({ autoMatch: true, save: false });
     this.saveState();
     this.logAction(
       "ADMIN",
@@ -3144,6 +3167,104 @@ export class ERPStore {
       this.notify();
     }
   }
+  getTreasuryDenominationsByCurrency(treasuryId: string): Record<string, DenominationCounts> {
+    const tr = (this.state.treasuries || []).find((t) => t.id === treasuryId);
+    const result: Record<string, DenominationCounts> = {};
+    if (!tr || !tr.denominations_by_currency || typeof tr.denominations_by_currency !== "object") {
+      return result;
+    }
+    for (const [curr, counts] of Object.entries(tr.denominations_by_currency)) {
+      result[String(curr).toUpperCase()] = normalizeDenominationCounts(counts);
+    }
+    return result;
+  }
+
+  getTreasuryDenominations(treasuryId: string, currency?: string): DenominationCounts {
+    const tr = (this.state.treasuries || []).find((t) => t.id === treasuryId);
+    const targetCurr = String(
+      currency || (tr?.currency && tr.currency !== "MULTI" ? tr.currency : "SSP"),
+    ).toUpperCase();
+    const map = tr?.denominations_by_currency?.[targetCurr];
+    return normalizeDenominationCounts(map);
+  }
+
+  applyTreasuryDenominationDelta(
+    treasuryId: string,
+    currency: string,
+    deltaCounts?: Record<string, any> | null,
+    mode: "add" | "subtract" = "add",
+  ) {
+    if (!hasAnyDenominations(deltaCounts)) return;
+    const tr = (this.state.treasuries || []).find((t) => t.id === treasuryId);
+    if (!tr) return;
+    const currUpper = String(
+      currency || (tr.currency && tr.currency !== "MULTI" ? tr.currency : "SSP"),
+    ).toUpperCase();
+    if (!tr.denominations_by_currency || typeof tr.denominations_by_currency !== "object") {
+      tr.denominations_by_currency = {};
+    }
+    const existing = normalizeDenominationCounts(tr.denominations_by_currency[currUpper]);
+    tr.denominations_by_currency[currUpper] =
+      mode === "add"
+        ? addDenominationCounts(existing, deltaCounts)
+        : subtractDenominationCounts(existing, deltaCounts);
+    (tr as any).updated_at = new Date().toISOString();
+  }
+
+  setTreasuryDenominations(
+    treasuryId: string,
+    currency: string,
+    counts: Record<string, any>,
+    options?: { syncBalance?: boolean; note?: string },
+  ) {
+    const tr = (this.state.treasuries || []).find((t) => t.id === treasuryId);
+    if (!tr) throw new Error("الخزينة غير موجودة");
+    const currUpper = String(
+      currency || (tr.currency && tr.currency !== "MULTI" ? tr.currency : "SSP"),
+    ).toUpperCase();
+    if (!tr.denominations_by_currency || typeof tr.denominations_by_currency !== "object") {
+      tr.denominations_by_currency = {};
+    }
+    const normalized = normalizeDenominationCounts(counts);
+    tr.denominations_by_currency[currUpper] = normalized;
+    (tr as any).updated_at = new Date().toISOString();
+
+    const denomTotal = sumDenominations(normalized);
+    if (options?.syncBalance) {
+      if (tr.currency === "MULTI" && Array.isArray(tr.containers)) {
+        const container = tr.containers.find(
+          (c) => String(c.currency || "").toUpperCase() === currUpper,
+        );
+        if (container) {
+          container.balance = denomTotal;
+        }
+        const totalContainerBal = tr.containers.reduce(
+          (sum, c) => sum + Number(c.balance || 0),
+          0,
+        );
+        tr.balance = totalContainerBal;
+        tr.available_balance = totalContainerBal;
+      } else if (Math.abs(denomTotal - Number(tr.balance || 0)) > 0.001) {
+        this.reconcileTreasury(
+          tr.id,
+          denomTotal,
+          options.note || `تسوية وتحديث رصيد الخزينة وفق جرد الفئات (${formatDenominationsSummaryAr(normalized) || "0"})`,
+        );
+        return normalized;
+      }
+    }
+
+    this.saveState();
+    this.logAction(
+      "ADMIN",
+      "تحديد فئات النقدية بالخزينة",
+      `تم تحديث فئات النقدية (${currUpper}) لخزينة ${tr.name_ar} بإجمالي ${denomTotal.toLocaleString()} ${currUpper}${hasAnyDenominations(normalized) ? ` [${formatDenominationsSummaryAr(normalized)}]` : ""}`,
+      "UPDATE",
+    );
+    this.notify();
+    return normalized;
+  }
+
   depositToTreasury(
     treasuryId: string,
     amount: number,
@@ -3151,6 +3272,7 @@ export class ERPStore {
     note: string = "إيداع نقدي مباشر",
     createdBy?: string,
     contraAccountCode?: string,
+    cashDenominations?: Record<string, any>,
   ) {
     this.addTreasuryTransaction(
       treasuryId,
@@ -3163,6 +3285,7 @@ export class ERPStore {
       undefined,
       false,
       contraAccountCode,
+      cashDenominations,
     );
     if (createdBy && this.state.treasuryTransactions[0]) {
       (this.state.treasuryTransactions[0] as any).created_by = createdBy;
@@ -3176,6 +3299,7 @@ export class ERPStore {
     note: string = "سحب نقدي مباشر",
     createdBy?: string,
     contraAccountCode?: string,
+    cashDenominations?: Record<string, any>,
   ) {
     this.addTreasuryTransaction(
       treasuryId,
@@ -3188,6 +3312,7 @@ export class ERPStore {
       undefined,
       false,
       contraAccountCode,
+      cashDenominations,
     );
     if (createdBy && this.state.treasuryTransactions[0]) {
       (this.state.treasuryTransactions[0] as any).created_by = createdBy;
@@ -3201,6 +3326,7 @@ export class ERPStore {
     currency: string = "EGP",
     note?: string,
     createdBy?: string,
+    cashDenominations?: Record<string, any>,
   ) {
     const src = this.state.treasuries.find((t) => t.id === sourceTreasuryId);
     const dst = this.state.treasuries.find((t) => t.id === targetTreasuryId);
@@ -3221,6 +3347,8 @@ export class ERPStore {
       "cash",
       undefined,
       true,
+      undefined,
+      cashDenominations,
     );
     if (createdBy && this.state.treasuryTransactions[0]) {
       (this.state.treasuryTransactions[0] as any).created_by = createdBy;
@@ -3236,6 +3364,8 @@ export class ERPStore {
       "cash",
       undefined,
       true,
+      undefined,
+      cashDenominations,
     );
     if (createdBy && this.state.treasuryTransactions[0]) {
       (this.state.treasuryTransactions[0] as any).created_by = createdBy;
@@ -3409,6 +3539,7 @@ export class ERPStore {
     containerId,
     skipJournal = false,
     contraAccountCode?: string,
+    cashDenominations?: Record<string, any>,
   ) {
     const tr = this.state.treasuries.find((t) => t.id === treasuryId);
     if (!tr) return;
@@ -3433,7 +3564,8 @@ export class ERPStore {
       }
     }
     const beforeBal = tr.balance;
-    if (type === "deposit" || type === "sales" || type === "transfer_in") {
+    const isInflow = type === "deposit" || type === "sales" || type === "transfer_in";
+    if (isInflow) {
       tr.balance += amount;
       tr.available_balance = tr.balance;
       if (containerId && tr.containers) {
@@ -3448,6 +3580,18 @@ export class ERPStore {
         if (cnt) cnt.balance -= amount;
       }
     }
+    const txCurr = currency || (tr.currency === "MULTI" ? "USD" : tr.currency) || "USD";
+    const normalizedDenoms = hasAnyDenominations(cashDenominations)
+      ? normalizeDenominationCounts(cashDenominations)
+      : undefined;
+    if (normalizedDenoms) {
+      this.applyTreasuryDenominationDelta(
+        treasuryId,
+        txCurr,
+        normalizedDenoms,
+        isInflow ? "add" : "subtract",
+      );
+    }
     const txNowIso = /* @__PURE__ */ new Date().toISOString();
     (tr as any).updated_at = txNowIso;
     const cleanContraCode = contraAccountCode ? String(contraAccountCode).trim() : "";
@@ -3457,10 +3601,11 @@ export class ERPStore {
       treasury_id: treasuryId,
       type,
       amount,
-      currency: currency || (tr.currency === "MULTI" ? "USD" : tr.currency) || "USD",
+      currency: txCurr,
       payment_method: paymentMethod || "cash",
       note,
       related_entity_id: relatedId,
+      ...(normalizedDenoms ? { cash_denominations: normalizedDenoms } : {}),
       ...(cleanContraCode ? { contra_account_code: cleanContraCode } : {}),
       created_at: txNowIso,
     };
@@ -3469,7 +3614,7 @@ export class ERPStore {
     this.logAction(
       this.state.currentUser,
       "حركة مالية على الخزينة",
-      `تم إجراء حركة ${type} بقيمة ${amount} ${tx.currency} على خزينة ${tr.name_ar}${cleanContraCode ? ` (حساب مقابل: ${cleanContraCode})` : ""}`,
+      `تم إجراء حركة ${type} بقيمة ${amount} ${tx.currency} على خزينة ${tr.name_ar}${cleanContraCode ? ` (حساب مقابل: ${cleanContraCode})` : ""}${normalizedDenoms ? ` [فئات: ${formatDenominationsSummaryAr(normalizedDenoms)}]` : ""}`,
       "TRANSACTION",
       `balance: ${beforeBal}`,
       `balance: ${tr.balance}`,
@@ -5191,6 +5336,7 @@ export class ERPStore {
       "101001": { name_ar: "خزائن ونقدية الفرع الثاني", type: "asset" },
       "102000": { name_ar: "البنوك والحسابات المصرفية", type: "asset" },
       "103000": { name_ar: "المخزون", type: "asset" },
+      "110199": { name_ar: "عهدة وتحويلات محافظ الكاشير التشغيلية", type: "asset" },
       "201000": { name_ar: "حسابات الموردين", type: "liability" },
       "201100": { name_ar: "تأمينات مستأجري المحلات", type: "liability" },
       "201200": { name_ar: "دفعات مقدمة من المستأجرين", type: "liability" },
@@ -6509,6 +6655,7 @@ export class ERPStore {
       mall_shop_account_code?: string;
       mall_rent_year?: number;
       mall_rent_month?: number;
+      cash_denominations?: Record<string, number>;
     },
   ) {
     const treasury = this.state.treasuries.find((t) => t.id === treasuryId);
@@ -6667,6 +6814,9 @@ export class ERPStore {
         : {}),
       ...(options?.mall_rent_year ? { mall_rent_year: Number(options.mall_rent_year) } : {}),
       ...(options?.mall_rent_month ? { mall_rent_month: Number(options.mall_rent_month) } : {}),
+      ...(hasAnyDenominations(options?.cash_denominations)
+        ? { cash_denominations: normalizeDenominationCounts(options?.cash_denominations) }
+        : {}),
       audit_history: [
         {
           id: "aud-" + Date.now(),
@@ -6697,6 +6847,8 @@ export class ERPStore {
           treasury.type || "cash",
           undefined,
           true,
+          undefined,
+          voucher.cash_denominations,
         );
       }
 
@@ -6932,6 +7084,7 @@ export class ERPStore {
       mall_shop_account_code?: string;
       mall_rent_year?: number;
       mall_rent_month?: number;
+      cash_denominations?: Record<string, number> | null;
     },
   ) {
     const voucher = this.state.vouchers.find((v) => v.id === voucherId);
@@ -6961,6 +7114,9 @@ export class ERPStore {
       supplier_id: voucher.supplier_id,
       supplier_name: voucher.supplier_name,
       supplier_account_code: voucher.supplier_account_code,
+      cash_denominations: voucher.cash_denominations
+        ? { ...voucher.cash_denominations }
+        : undefined,
       purchase_items: voucher.purchase_items
         ? JSON.parse(JSON.stringify(voucher.purchase_items))
         : undefined,
@@ -6976,7 +7132,7 @@ export class ERPStore {
       );
     }
 
-    // 2. Reverse old treasury balance effect
+    // 2. Reverse old treasury balance and denomination effect
     const oldTreasury = this.state.treasuries.find((t) => t.id === voucher.treasury_id);
     if (oldTreasury) {
       if (voucher.type === "receipt") {
@@ -6985,6 +7141,14 @@ export class ERPStore {
         oldTreasury.balance += Number(voucher.amount || 0);
       }
       oldTreasury.available_balance = oldTreasury.balance;
+      if (hasAnyDenominations(voucher.cash_denominations)) {
+        this.applyTreasuryDenominationDelta(
+          oldTreasury.id,
+          voucher.currency || oldTreasury.currency,
+          voucher.cash_denominations,
+          voucher.type === "receipt" ? "subtract" : "add",
+        );
+      }
     }
 
     // 3. Resolve new values
@@ -7033,14 +7197,29 @@ export class ERPStore {
           : Number(voucher.amount);
 
     if (nextAmount <= 0) {
-      // Restore old treasury balance before throwing
+      // Restore old treasury balance and denominations before throwing
       if (oldTreasury) {
         if (voucher.type === "receipt") oldTreasury.balance += Number(voucher.amount || 0);
         else oldTreasury.balance -= Number(voucher.amount || 0);
         oldTreasury.available_balance = oldTreasury.balance;
+        if (hasAnyDenominations(voucher.cash_denominations)) {
+          this.applyTreasuryDenominationDelta(
+            oldTreasury.id,
+            voucher.currency || oldTreasury.currency,
+            voucher.cash_denominations,
+            voucher.type === "receipt" ? "add" : "subtract",
+          );
+        }
       }
       throw new Error("قيمة السند بعد التعديل يجب أن تكون أكبر من الصفر.");
     }
+
+    const nextCashDenoms =
+      updates.cash_denominations !== undefined
+        ? hasAnyDenominations(updates.cash_denominations)
+          ? normalizeDenominationCounts(updates.cash_denominations)
+          : undefined
+        : voucher.cash_denominations;
 
     const nextCostCenter = updates.cost_center ?? voucher.cost_center ?? "الإدارة (Administration)";
     const nextDepartment =
@@ -7082,7 +7261,7 @@ export class ERPStore {
     const nowIso = new Date().toISOString();
     const currentUser = this.state.currentUser || "admin";
 
-    // 4. Apply new treasury balance & update linked TreasuryTransaction
+    // 4. Apply new treasury balance, denominations & update linked TreasuryTransaction
     if (nextTreasury) {
       if (nextType === "receipt") {
         nextTreasury.balance += nextAmount;
@@ -7090,6 +7269,14 @@ export class ERPStore {
         nextTreasury.balance -= nextAmount;
       }
       nextTreasury.available_balance = nextTreasury.balance;
+      if (hasAnyDenominations(nextCashDenoms)) {
+        this.applyTreasuryDenominationDelta(
+          nextTreasury.id,
+          nextCurrency,
+          nextCashDenoms,
+          nextType === "receipt" ? "add" : "subtract",
+        );
+      }
       (nextTreasury as any).updated_at = nowIso;
       if (oldTreasury && oldTreasury.id !== nextTreasury.id) {
         (oldTreasury as any).updated_at = nowIso;
@@ -7106,6 +7293,7 @@ export class ERPStore {
         linkedTx.currency = nextCurrency;
         linkedTx.payment_method = nextTreasury.type || "cash";
         linkedTx.note = txNote;
+        linkedTx.cash_denominations = nextCashDenoms;
       } else {
         this.state.treasuryTransactions.unshift({
           id: "tx-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
@@ -7117,6 +7305,7 @@ export class ERPStore {
           payment_method: nextTreasury.type || "cash",
           note: txNote,
           related_entity_id: voucher.id,
+          ...(nextCashDenoms ? { cash_denominations: nextCashDenoms } : {}),
           created_at: nowIso,
         });
       }
@@ -7195,6 +7384,7 @@ export class ERPStore {
       if (!voucher.mall_rent_month) voucher.mall_rent_month = vDate.getMonth() + 1;
     }
     voucher.purchase_items = nextPurchaseItems.length > 0 ? nextPurchaseItems : undefined;
+    voucher.cash_denominations = nextCashDenoms;
     voucher.updated_at = nowIso;
     voucher.updated_by = currentUser;
 
@@ -7333,7 +7523,7 @@ export class ERPStore {
     voucher.reverted_reason = reason;
     voucher.status = "rejected";
 
-    // Reverse treasury movement with skipJournal = true (so we don't post a duplicate reversal journal)
+    // Reverse treasury movement & cash denominations with skipJournal = true
     if (voucher.treasury_id) {
       const reverseTxType = voucher.type === "receipt" ? "withdrawal" : "deposit";
       this.addTreasuryTransaction(
@@ -7346,6 +7536,8 @@ export class ERPStore {
         voucher.payment_method || "cash",
         undefined,
         true,
+        undefined,
+        voucher.cash_denominations,
       );
     }
 
@@ -11184,7 +11376,10 @@ export class ERPStore {
     return this.state.parkOperationalTreasuries!;
   }
 
-  findBestActiveTreasuryForCurrency(currency: "USD" | "SSP"): Treasury | undefined {
+  findBestActiveTreasuryForCurrency(
+    currency: "USD" | "SSP",
+    department?: "park" | "restaurant",
+  ): Treasury | undefined {
     const activeTreasuries = this.getTreasuries();
     const isCompatible = (t: Treasury) =>
       t.currency === currency ||
@@ -11192,32 +11387,64 @@ export class ERPStore {
       (Array.isArray(t.containers) && t.containers.some((c) => c.currency === currency));
 
     const exact = activeTreasuries.filter((t) => t.currency === currency);
+    const exactCash = exact.filter((t) => t.type === "cash");
+    const exactMatchByDept = (list: Treasury[]) => {
+      if (department === "restaurant") {
+        return list.find(
+          (t) =>
+            Boolean((t as any).linked_to_restaurant) ||
+            (t.name_ar || "").includes("المطعم") ||
+            (t.name_ar || "").includes("مطعم") ||
+            String(t.id).includes("rest"),
+        );
+      }
+      if (department === "park") {
+        return list.find(
+          (t) =>
+            (t.name_ar || "").includes("الحديقة") ||
+            (t.name_ar || "").includes("تذاكر") ||
+            String(t.id).includes("park"),
+        );
+      }
+      return list.find((t) => (t.name_ar || "").includes("الحديقة") || String(t.id).includes("park"));
+    };
+
     return (
-      exact.find((t) => (t.name_ar || "").includes("الحديقة") || String(t.id).includes("park")) ||
-      exact.find((t) => t.type === "cash") ||
+      exactMatchByDept(exactCash) ||
+      exactCash[0] ||
+      exactMatchByDept(exact) ||
       exact[0] ||
+      activeTreasuries.find((t) => t.type === "cash" && isCompatible(t)) ||
       activeTreasuries.find((t) => isCompatible(t))
     );
   }
 
   syncParkOperationalTreasuriesWithActiveSafes(options?: {
     autoMatch?: boolean;
+    forceRematch?: boolean;
     save?: boolean;
   }): ParkOperationalTreasury[] {
     const autoMatch = options?.autoMatch ?? true;
+    const forceRematch = options?.forceRematch ?? false;
     const shouldSave = options?.save ?? true;
+    const activeTreasuries = this.getTreasuries();
     const normalized = this.ensureParkOperationalTreasuriesList(
       this.state.parkOperationalTreasuries,
     );
     const nowIso = new Date().toISOString();
 
     const updated = normalized.map((w) => {
-      if (w.linked_real_treasury_id) return w;
-      if (!autoMatch) return w;
-      const match = this.findBestActiveTreasuryForCurrency(w.currency);
-      return match
-        ? { ...w, linked_real_treasury_id: match.id, updated_at: nowIso }
-        : w;
+      if (w.linked_real_treasury_id && !forceRematch) return w;
+      if (!autoMatch && !forceRematch) return w;
+      const match = this.findBestActiveTreasuryForCurrency(w.currency, "park");
+      if (!match) return w;
+      if (w.linked_real_treasury_id && forceRematch) {
+        const curSafe = activeTreasuries.find((t) => t.id === w.linked_real_treasury_id);
+        if (curSafe && curSafe.currency === w.currency && curSafe.type === "cash") {
+          return w;
+        }
+      }
+      return { ...w, linked_real_treasury_id: match.id, updated_at: nowIso };
     });
 
     this.state.parkOperationalTreasuries = updated;
@@ -11376,6 +11603,274 @@ export class ERPStore {
     return Number(this.getExchangeRate("SSP") || 1);
   }
 
+  private applyShiftOpeningFloatDeductions(params: {
+    department: "park" | "restaurant";
+    shift: ParkShift | RestaurantShift;
+    openingUsd: number;
+    openingSsp: number;
+    sspRate: number;
+  }) {
+    const { department, shift, openingUsd, openingSsp, sspRate } = params;
+    const nowIso = new Date().toISOString();
+    const shiftDate = (shift.start_at || nowIso).split("T")[0];
+    const deptLabel = department === "park" ? "الحديقة" : "المطعم";
+    const wallets =
+      department === "park"
+        ? this.getParkOperationalTreasuries()
+        : this.getRestaurantOperationalTreasuries();
+    const activeTreasuries = this.getTreasuries();
+    const legs: Array<{ currency: "USD" | "SSP"; amount: number }> = [
+      { currency: "USD", amount: Math.max(0, Number(Number(openingUsd || 0).toFixed(2))) },
+      { currency: "SSP", amount: Math.max(0, Math.round(Number(openingSsp || 0))) },
+    ];
+    const deductions: NonNullable<ParkShift["opening_deductions"]> = [];
+    const createdRefs: string[] = [];
+
+    for (const leg of legs) {
+      if (leg.amount <= 0) continue;
+      const opWallet = wallets.find((w: any) => w.currency === leg.currency);
+      let realTr =
+        (opWallet?.linked_real_treasury_id
+          ? activeTreasuries.find((t) => t.id === opWallet.linked_real_treasury_id)
+          : undefined) ||
+        this.findBestActiveTreasuryForCurrency(leg.currency, department);
+
+      if (opWallet && realTr && !opWallet.linked_real_treasury_id) {
+        opWallet.linked_real_treasury_id = realTr.id;
+        (opWallet as any).updated_at = nowIso;
+        if ((shift as any).wallet_links && typeof (shift as any).wallet_links === "object") {
+          (shift as any).wallet_links[leg.currency] = realTr.id;
+        }
+      }
+
+      if (opWallet) {
+        opWallet.balance =
+          leg.currency === "SSP"
+            ? Math.round(Number(opWallet.balance || 0) + leg.amount)
+            : Number((Number(opWallet.balance || 0) + leg.amount).toFixed(2));
+        (opWallet as any).updated_at = nowIso;
+      }
+
+      if (realTr) {
+        const realCurr = String(realTr.currency || "USD").toUpperCase();
+        const txCurr = realCurr === "MULTI" ? leg.currency : realCurr;
+        const txAmount =
+          realCurr === leg.currency || realCurr === "MULTI"
+            ? leg.amount
+            : realCurr === "SSP"
+              ? Math.round(leg.amount * sspRate)
+              : Number((leg.amount / sspRate).toFixed(2));
+
+        const matchedCnt = Array.isArray(realTr.containers)
+          ? realTr.containers.find(
+              (c: any) => c.currency === leg.currency && String(c.id).includes("cash"),
+            ) || realTr.containers.find((c: any) => c.currency === leg.currency)
+          : undefined;
+
+        const openRef = `OPEN-${department === "park" ? "PK" : "RST"}-${leg.currency}-${shift.auto_shift_number || shift.id}`;
+        const note = `صرف رصيد افتتاح وردية ${deptLabel} (${shift.shift_number}) إلى ${opWallet?.name_ar || leg.currency} - الكاشير: ${shift.cashier_name}`;
+
+        this.addTreasuryTransaction(
+          realTr.id,
+          "transfer_out",
+          txAmount,
+          txCurr,
+          note,
+          openRef,
+          "cash",
+          matchedCnt?.id,
+          true,
+          "110199",
+        );
+        const createdTx = this.state.treasuryTransactions?.[0];
+
+        const jeCurr: "USD" | "SSP" =
+          realCurr === "MULTI"
+            ? "USD"
+            : realCurr === "SSP"
+              ? "SSP"
+              : "USD";
+        const jeAmt =
+          jeCurr === leg.currency
+            ? leg.amount
+            : jeCurr === "USD"
+              ? Number((leg.amount / sspRate).toFixed(2))
+              : Math.round(leg.amount * sspRate);
+        const jeRate = jeCurr === "SSP" ? sspRate : 1;
+        const safeAccountCode =
+          realTr.account_code || (leg.currency === "USD" ? "13010100" : "13010110");
+
+        let postedRef = openRef;
+        try {
+          const je = this.addJournalEntry(
+            note,
+            [
+              {
+                account_code: "110199",
+                debit: jeAmt,
+                credit: 0,
+                currency: jeCurr,
+                rate: jeRate,
+                description: `عهدة رصيد افتتاح وردية ${deptLabel} (${leg.currency}) - ${shift.shift_number}`,
+              },
+              {
+                account_code: safeAccountCode,
+                debit: 0,
+                credit: jeAmt,
+                currency: jeCurr,
+                rate: jeRate,
+                description: `خصم رصيد افتتاح وردية ${deptLabel} من ${realTr.name_ar}`,
+              },
+            ],
+            openRef,
+            jeCurr,
+            shiftDate,
+          );
+          postedRef = je?.reference || openRef;
+        } catch {
+          // Non-fatal if closed period guard intervenes
+        }
+
+        createdRefs.push(postedRef);
+        deductions.push({
+          currency: leg.currency,
+          amount: leg.amount,
+          real_treasury_id: realTr.id,
+          real_treasury_name: realTr.name_ar,
+          real_treasury_account_code: safeAccountCode,
+          real_treasury_currency: realCurr,
+          op_wallet_id: opWallet?.id || "",
+          treasury_tx_id: createdTx?.id,
+          journal_ref: postedRef,
+          journal_currency: jeCurr,
+          journal_amount: jeAmt,
+          rate: jeRate,
+        });
+      }
+    }
+
+    shift.opening_deductions = deductions;
+    if (createdRefs.length > 0) {
+      shift.generated_journal_refs = Array.from(
+        new Set([...(shift.generated_journal_refs || []), ...createdRefs]),
+      );
+    }
+    if (department === "park") {
+      this.state.parkOperationalTreasuries = [...wallets] as ParkOperationalTreasury[];
+    } else {
+      this.state.restaurantOperationalTreasuries = [...wallets] as RestaurantOperationalTreasury[];
+    }
+  }
+
+  private reverseShiftOpeningFloatDeductions(
+    shift: ParkShift | RestaurantShift,
+    department: "park" | "restaurant",
+    reasonLabel = "إلغاء/حذف وردية مفتوحة",
+  ) {
+    const deductions = Array.isArray(shift.opening_deductions) ? shift.opening_deductions : [];
+    if (deductions.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    const todayDate = nowIso.split("T")[0];
+    const wallets =
+      department === "park"
+        ? this.getParkOperationalTreasuries()
+        : this.getRestaurantOperationalTreasuries();
+    const activeTreasuries = this.getTreasuries();
+
+    for (const ded of deductions) {
+      const amt = Number(ded.amount || 0);
+      if (amt <= 0) continue;
+
+      const opWallet =
+        wallets.find((w: any) => w.id === ded.op_wallet_id) ||
+        wallets.find((w: any) => w.currency === ded.currency);
+      if (opWallet) {
+        const nextBal = Number(opWallet.balance || 0) - amt;
+        opWallet.balance =
+          ded.currency === "SSP"
+            ? Math.max(0, Math.round(nextBal))
+            : Math.max(0, Number(nextBal.toFixed(2)));
+        (opWallet as any).updated_at = nowIso;
+      }
+
+      const realTr = activeTreasuries.find((t) => t.id === ded.real_treasury_id);
+      if (realTr) {
+        const realCurr = String(realTr.currency || ded.real_treasury_currency || ded.currency).toUpperCase();
+        const sspRate = Math.max(1, Number(ded.rate || this.getExchangeRate("SSP") || 1));
+        const txCurr = realCurr === "MULTI" ? ded.currency : realCurr;
+        const txAmount =
+          realCurr === ded.currency || realCurr === "MULTI"
+            ? amt
+            : realCurr === "SSP"
+              ? Math.round(amt * sspRate)
+              : Number((amt / sspRate).toFixed(2));
+        const matchedCnt = Array.isArray(realTr.containers)
+          ? realTr.containers.find(
+              (c: any) => c.currency === ded.currency && String(c.id).includes("cash"),
+            ) || realTr.containers.find((c: any) => c.currency === ded.currency)
+          : undefined;
+
+        const revRef = `REV-OPEN-${department === "park" ? "PK" : "RST"}-${ded.currency}-${shift.auto_shift_number || shift.id}`;
+        const note = `استرجاع رصيد افتتاح (${reasonLabel}) لوردية (${shift.shift_number})`;
+
+        this.addTreasuryTransaction(
+          realTr.id,
+          "transfer_in",
+          txAmount,
+          txCurr,
+          note,
+          revRef,
+          "cash",
+          matchedCnt?.id,
+          true,
+          "110199",
+        );
+
+        const jeCurr: "USD" | "SSP" = ded.journal_currency || (realCurr === "SSP" ? "SSP" : "USD");
+        const jeAmt = Number(ded.journal_amount || amt);
+        const jeRate = Number(ded.rate || (jeCurr === "SSP" ? sspRate : 1));
+        const safeAccountCode = ded.real_treasury_account_code || realTr.account_code || "13010100";
+
+        try {
+          this.addJournalEntry(
+            note,
+            [
+              {
+                account_code: safeAccountCode,
+                debit: jeAmt,
+                credit: 0,
+                currency: jeCurr,
+                rate: jeRate,
+                description: `إعادة رصيد افتتاح الوردية إلى ${realTr.name_ar}`,
+              },
+              {
+                account_code: "110199",
+                debit: 0,
+                credit: jeAmt,
+                currency: jeCurr,
+                rate: jeRate,
+                description: `إقفال عهدة رصيد افتتاح وردية (${shift.shift_number})`,
+              },
+            ],
+            revRef,
+            jeCurr,
+            todayDate,
+          );
+        } catch {
+          // Non-fatal
+        }
+      }
+    }
+
+    shift.opening_deductions = [];
+    if (department === "park") {
+      this.state.parkOperationalTreasuries = [...wallets] as ParkOperationalTreasury[];
+    } else {
+      this.state.restaurantOperationalTreasuries = [...wallets] as RestaurantOperationalTreasury[];
+    }
+  }
+
   startNewParkShift(payload: {
     shift_number?: string;
     auto_shift_number?: string;
@@ -11387,7 +11882,11 @@ export class ERPStore {
     exchange_rate?: number;
     ssp_exchange_rate?: number;
     require_exchange_rate?: boolean;
+    require_wallet_links?: boolean;
+    wallet_links?: { USD?: string; SSP?: string };
     opening_balance?: number;
+    opening_balance_usd?: number;
+    opening_balance_ssp?: number;
     opening_notes?: string;
     notes?: string;
   }): ParkShift {
@@ -11415,6 +11914,17 @@ export class ERPStore {
       );
     }
 
+    if (payload.wallet_links) {
+      if (payload.wallet_links.USD !== undefined) {
+        this.updateParkOperationalTreasuryLink("opt-cash-usd", payload.wallet_links.USD);
+      }
+      if (payload.wallet_links.SSP !== undefined) {
+        this.updateParkOperationalTreasuryLink("opt-cash-ssp", payload.wallet_links.SSP);
+      }
+    } else {
+      this.syncParkOperationalTreasuriesWithActiveSafes({ autoMatch: true, save: false });
+    }
+
     const rawProvidedRate =
       payload.ssp_exchange_rate !== undefined && payload.ssp_exchange_rate !== null && String(payload.ssp_exchange_rate).trim() !== ""
         ? payload.ssp_exchange_rate
@@ -11439,19 +11949,33 @@ export class ERPStore {
     const chosenRate =
       rawProvidedRate !== undefined && Number(rawProvidedRate) > 0
         ? Number(rawProvidedRate)
-        : chosenCurrency === "SSP"
-          ? fallbackMainSspRate
-          : fallbackMainSspRate;
+        : fallbackMainSspRate;
     const resolvedSspRate =
       payload.ssp_exchange_rate !== undefined &&
       payload.ssp_exchange_rate !== null &&
       String(payload.ssp_exchange_rate).trim() !== "" &&
       Number(payload.ssp_exchange_rate) > 0
         ? Number(payload.ssp_exchange_rate)
-        : rawProvidedRate !== undefined && Number(rawProvidedRate) > 0
+        : rawProvidedRate !== undefined && Number(rawProvidedRate) > 0 && Number(rawProvidedRate) > 1
           ? Number(rawProvidedRate)
           : fallbackMainSspRate;
-    const openingBalance = Number(payload.opening_balance || 0);
+
+    const hasExplicitDualOpening =
+      payload.opening_balance_usd !== undefined || payload.opening_balance_ssp !== undefined;
+    const legacyOpening = Math.max(0, Number(payload.opening_balance || 0));
+    const openingUsd = hasExplicitDualOpening
+      ? Math.max(0, Number(Number(payload.opening_balance_usd || 0).toFixed(2)))
+      : chosenCurrency === "SSP"
+        ? 0
+        : Number(legacyOpening.toFixed(2));
+    const openingSsp = hasExplicitDualOpening
+      ? Math.max(0, Math.round(Number(payload.opening_balance_ssp || 0)))
+      : chosenCurrency === "SSP"
+        ? Math.round(legacyOpening)
+        : 0;
+    const openingBalance = hasExplicitDualOpening
+      ? Number((openingUsd + (resolvedSspRate > 0 ? openingSsp / resolvedSspRate : 0)).toFixed(2))
+      : legacyOpening;
     const openingNotes = payload.opening_notes ?? payload.notes;
 
     const newShift: ParkShift = {
@@ -11468,12 +11992,26 @@ export class ERPStore {
       exchange_rate: chosenRate,
       ssp_exchange_rate: resolvedSspRate,
       opening_balance: openingBalance,
+      opening_balance_usd: openingUsd,
+      opening_balance_ssp: openingSsp,
       opening_notes: openingNotes,
       notes: payload.notes ?? openingNotes,
+      generated_journal_refs: [],
     };
 
     this.state.parkActiveShift = newShift;
     this.state.parkShifts = [newShift, ...(this.state.parkShifts || [])];
+
+    if (openingUsd > 0 || openingSsp > 0) {
+      this.applyShiftOpeningFloatDeductions({
+        department: "park",
+        shift: newShift,
+        openingUsd,
+        openingSsp,
+        sspRate: resolvedSspRate,
+      });
+    }
+
     this.saveState();
 
     shiftAuditService.logShiftAction({
@@ -11487,11 +12025,13 @@ export class ERPStore {
       cashier_name: newShift.cashier_name,
       cashier_id: newShift.cashier_id,
       performed_by: this.state.currentUser || newShift.cashier_name,
-      details: `تم افتتاح وردية تذاكر جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name} — معامل الصرف: $1 = ${resolvedSspRate} SSP`,
+      details: `تم افتتاح وردية تذاكر جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name} — معامل الصرف: $1 = ${resolvedSspRate} SSP${openingUsd > 0 || openingSsp > 0 ? ` — رصيد افتتاحي: ${openingUsd} USD | ${openingSsp.toLocaleString()} SSP` : ""}`,
       metadata: {
         notes: newShift.notes,
         opening_notes: newShift.opening_notes,
         opening_balance: newShift.opening_balance,
+        opening_balance_usd: newShift.opening_balance_usd,
+        opening_balance_ssp: newShift.opening_balance_ssp,
         currency: newShift.currency,
         exchange_rate: newShift.exchange_rate,
         ssp_exchange_rate: newShift.ssp_exchange_rate,
@@ -11536,14 +12076,38 @@ export class ERPStore {
       normalizedUpdates.ssp_exchange_rate = numericRate;
     }
 
+    const openingChanged =
+      shift.status === "open" &&
+      (normalizedUpdates.opening_balance_usd !== undefined ||
+        normalizedUpdates.opening_balance_ssp !== undefined);
+    const effectiveRate = Number(
+      normalizedUpdates.ssp_exchange_rate || this.getActiveParkShiftSspRate(shift) || 1,
+    );
+
     const oldName = shift.shift_number;
     Object.assign(shift, normalizedUpdates, { updated_at: new Date().toISOString() });
 
+    if (openingChanged) {
+      const nextUsd = Math.max(0, Number(Number(shift.opening_balance_usd || 0).toFixed(2)));
+      const nextSsp = Math.max(0, Math.round(Number(shift.opening_balance_ssp || 0)));
+      shift.opening_balance = Number(
+        (nextUsd + (effectiveRate > 0 ? nextSsp / effectiveRate : 0)).toFixed(2),
+      );
+      this.reverseShiftOpeningFloatDeductions(shift, "park", "تعديل الرصيد الافتتاحي");
+      if (nextUsd > 0 || nextSsp > 0) {
+        this.applyShiftOpeningFloatDeductions({
+          department: "park",
+          shift,
+          openingUsd: nextUsd,
+          openingSsp: nextSsp,
+          sspRate: effectiveRate,
+        });
+      }
+    }
+
     // If active shift matches, update active shift as well
     if (this.state.parkActiveShift && this.state.parkActiveShift.id === shiftId) {
-      Object.assign(this.state.parkActiveShift, normalizedUpdates, {
-        updated_at: new Date().toISOString(),
-      });
+      Object.assign(this.state.parkActiveShift, shift);
     }
 
     // If shift number changed, sync open transactions
@@ -11616,6 +12180,10 @@ export class ERPStore {
     const shift = shifts.find(
       (s) => s.id === shiftId || s.shift_number === shiftId || s.auto_shift_number === shiftId,
     );
+
+    if (shift && shift.status === "open" && shift.opening_deductions?.length) {
+      this.reverseShiftOpeningFloatDeductions(shift, "park", "حذف وردية مفتوحة");
+    }
 
     this.recordEntityDeletion("parkShifts", shift?.id || shiftId);
 
@@ -12244,13 +12812,89 @@ export class ERPStore {
 
     const netByAccountAndCurrency = new Map<
       string,
-      { account_code: string; currency: "USD" | "SSP"; rate: number; netAmount: number; isCash: boolean }
+      {
+        account_code: string;
+        real_treasury_id?: string;
+        currency: "USD" | "SSP";
+        rate: number;
+        netAmount: number;
+        isCash: boolean;
+      }
     >();
+
+    const pushBucket = (
+      account_code: string,
+      real_treasury_id: string | undefined,
+      currency: "USD" | "SSP",
+      rate: number,
+      netAmount: number,
+      isCash: boolean,
+    ) => {
+      if (Math.abs(netAmount) < 0.001) return;
+      const key = `${account_code}:${real_treasury_id || ""}:${currency}:${rate}:${isCash ? "cash" : "noncash"}`;
+      const prev = netByAccountAndCurrency.get(key);
+      if (prev) {
+        prev.netAmount += netAmount;
+      } else {
+        netByAccountAndCurrency.set(key, {
+          account_code,
+          real_treasury_id,
+          currency,
+          rate,
+          netAmount,
+          isCash,
+        });
+      }
+    };
+
+    const usdCashOp = opTreasuries.find(
+      (o) => o.payment_method === "cash" && o.currency === "USD",
+    );
+    const sspCashOp = opTreasuries.find(
+      (o) => o.payment_method === "cash" && o.currency === "SSP",
+    );
 
     shiftTransactions.forEach((tx) => {
       tx.journal_entry_ref = consolidatedRef;
       if (tx.status === "refunded") {
         tx.refund_journal_ref = consolidatedRef;
+        return;
+      }
+
+      if (tx.payment_method === "cash" && tx.cash_settlement) {
+        const usdRealTr =
+          this.getTreasuries().find(
+            (t) => t.id === (usdCashOp?.linked_real_treasury_id || tx.linked_real_treasury_id),
+          ) || this.getTreasuries()[0];
+        const sspRealTr =
+          this.getTreasuries().find(
+            (t) => t.id === (sspCashOp?.linked_real_treasury_id || tx.linked_real_treasury_id),
+          ) || this.getTreasuries()[0];
+        const settledSspRate = Math.max(
+          1,
+          Number(
+            tx.cash_settlement.sspRate ||
+              tx.exchange_rate ||
+              activeShift.ssp_exchange_rate ||
+              this.getExchangeRate("SSP") ||
+              1,
+          ),
+        );
+        const netUsd = Number(tx.cash_settlement.netUsd || 0);
+        const netSsp = Number(tx.cash_settlement.netSsp || 0);
+        if (Math.abs(netUsd) > 0.001) {
+          pushBucket(usdRealTr?.account_code || "101000", usdRealTr?.id, "USD", 1, netUsd, true);
+        }
+        if (Math.abs(netSsp) > 0.001) {
+          pushBucket(
+            sspRealTr?.account_code || "101000",
+            sspRealTr?.id,
+            "SSP",
+            settledSspRate,
+            netSsp,
+            true,
+          );
+        }
         return;
       }
 
@@ -12277,40 +12921,48 @@ export class ERPStore {
             : this.getExchangeRate(curr);
       const amt = Number(tx.total_paid_in_currency || 0);
       if (amt > 0) {
-        const key = `${debitAccountCode}:${curr}:${rate}:${tx.payment_method === "cash" ? "cash" : "noncash"}`;
-        const prev = netByAccountAndCurrency.get(key);
-        if (prev) {
-          prev.netAmount += amt;
-        } else {
-          netByAccountAndCurrency.set(key, {
-            account_code: debitAccountCode,
-            currency: curr,
-            rate,
-            netAmount: amt,
-            isCash: tx.payment_method === "cash",
-          });
-        }
+        pushBucket(
+          debitAccountCode,
+          tx.payment_method !== "credit" ? realTr?.id : undefined,
+          curr,
+          rate,
+          amt,
+          tx.payment_method === "cash",
+        );
       }
     });
 
-    // Compute how much cash should actually enter real treasuries.
+    // Compute how much cash sales should enter real treasuries alongside returning any deducted opening float.
     // CRITICAL: Applied reservation amount ALREADY entered the treasury when the reservation was created — NEVER deposit it again!
     const sspRate = Math.max(1, Number(activeShift.ssp_exchange_rate || this.getExchangeRate("SSP") || 1));
-    let totalCashOpUsd = 0;
+    const openingDeductions: NonNullable<ParkShift["opening_deductions"]> = Array.isArray(
+      activeShift.opening_deductions,
+    )
+      ? activeShift.opening_deductions
+      : [];
+    const openingFloatByCurr: Record<string, number> = {};
+    openingDeductions.forEach((d) => {
+      openingFloatByCurr[d.currency] = (openingFloatByCurr[d.currency] || 0) + Number(d.amount || 0);
+    });
+
+    let totalCashSalesOpUsd = 0;
     let totalNonCashOpUsd = 0;
     opTreasuries.forEach((opTr) => {
       const amt = Number(opTr.balance || 0);
       if (amt <= 0) return;
-      const usdVal = opTr.currency === "USD" ? amt : amt / sspRate;
       if (opTr.payment_method === "cash") {
-        totalCashOpUsd += usdVal;
+        const floatForCurr = Math.min(amt, Number(openingFloatByCurr[opTr.currency] || 0));
+        const salesPortion = Math.max(0, amt - floatForCurr);
+        const usdVal = opTr.currency === "USD" ? salesPortion : salesPortion / sspRate;
+        totalCashSalesOpUsd += usdVal;
       } else {
+        const usdVal = opTr.currency === "USD" ? amt : amt / sspRate;
         totalNonCashOpUsd += usdVal;
       }
     });
 
     const hasExplicitSettlement = settlement?.actual_received_amount !== undefined;
-    const cashAfterReservationUsd = Math.max(0, totalCashOpUsd - appliedReservationUsd);
+    const cashAfterReservationUsd = Math.max(0, totalCashSalesOpUsd - appliedReservationUsd);
     const maxCashDepositUsd = hasExplicitSettlement
       ? Math.max(
           0,
@@ -12321,11 +12973,14 @@ export class ERPStore {
         )
       : cashAfterReservationUsd;
     const cashDepositRatio =
-      totalCashOpUsd > 0 ? Math.max(0, Math.min(1, maxCashDepositUsd / totalCashOpUsd)) : 0;
+      totalCashSalesOpUsd > 0 ? Math.max(0, Math.min(1, maxCashDepositUsd / totalCashSalesOpUsd)) : 0;
+
+    const remainingFloatReturnByCurr: Record<string, number> = { ...openingFloatByCurr };
+    const floatReturnJournalLines: any[] = [];
 
     // Transfer balances from operational treasuries to linked real treasuries
     opTreasuries.forEach((opTr) => {
-      const amt = opTr.balance || 0;
+      const amt = Number(opTr.balance || 0);
       opBalancesAtClose[opTr.id] = amt;
 
       if (amt > 0) {
@@ -12334,25 +12989,105 @@ export class ERPStore {
           this.getTreasuries()[0];
         const realTrName = realTr ? realTr.name_ar : "الخزينة الرئيسية";
         const rate = opTr.currency === "SSP" ? sspRate : 1;
-        const effectiveAmt =
-          opTr.payment_method === "cash"
-            ? Number((amt * cashDepositRatio).toFixed(2))
-            : amt;
-        const effectiveUsd = opTr.currency === "USD" ? effectiveAmt : effectiveAmt / rate;
 
-        if (realTr && effectiveUsd > 0) {
-          realTr.balance = Number(((realTr.balance || 0) + effectiveUsd).toFixed(2));
+        let effectiveAmt = amt;
+        let floatReturnedInOp = 0;
+        if (opTr.payment_method === "cash") {
+          const floatAvail = Number(remainingFloatReturnByCurr[opTr.currency] || 0);
+          floatReturnedInOp = Math.min(amt, floatAvail);
+          remainingFloatReturnByCurr[opTr.currency] = Math.max(0, floatAvail - floatReturnedInOp);
+          const salesPortion = Math.max(0, amt - floatReturnedInOp);
+          const rawEffective = floatReturnedInOp + salesPortion * cashDepositRatio;
+          effectiveAmt =
+            opTr.currency === "SSP"
+              ? Math.round(rawEffective)
+              : Number(rawEffective.toFixed(2));
+        }
+
+        const realCurr = String(realTr?.currency || "USD").toUpperCase();
+        const deltaInRealBalance =
+          realCurr === opTr.currency
+            ? effectiveAmt
+            : realCurr === "SSP"
+              ? Math.round(effectiveAmt * rate)
+              : Number((opTr.currency === "SSP" ? effectiveAmt / rate : effectiveAmt).toFixed(2));
+
+        if (realTr && Math.abs(deltaInRealBalance) > 0.001) {
+          realTr.balance = Number(((realTr.balance || 0) + deltaInRealBalance).toFixed(2));
           if (realTr.available_balance !== undefined) {
             realTr.available_balance = realTr.balance;
           }
+          if (Array.isArray(realTr.containers)) {
+            const matchedCnt =
+              realTr.containers.find(
+                (c: any) => c.currency === opTr.currency && String(c.id).includes("cash"),
+              ) || realTr.containers.find((c: any) => c.currency === opTr.currency);
+            if (matchedCnt) {
+              matchedCnt.balance =
+                opTr.currency === "SSP"
+                  ? Math.round((matchedCnt.balance || 0) + effectiveAmt)
+                  : Number(((matchedCnt.balance || 0) + effectiveAmt).toFixed(2));
+            }
+          }
           (realTr as any).updated_at = now.toISOString();
+
+          this.state.treasuryTransactions.unshift({
+            id: `tx-park-close-${opTr.currency.toLowerCase()}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            branch_id: this.state.currentBranchId,
+            treasury_id: realTr.id,
+            type: "transfer_in",
+            amount: effectiveAmt,
+            currency: opTr.currency,
+            payment_method: opTr.payment_method || "cash",
+            note: `ترحيل آلي من ${opTr.name_ar} عند إغلاق وردية (${activeShift.shift_number}) - الكاشير: ${cashierName}`,
+            related_entity_id: consolidatedRef,
+            created_at: now.toISOString(),
+          });
+        }
+
+        if (floatReturnedInOp > 0 && realTr) {
+          const matchedDed = openingDeductions.find((d) => d.currency === opTr.currency);
+          const jeCurr: "USD" | "SSP" =
+            matchedDed?.journal_currency || (realCurr === "SSP" ? "SSP" : "USD");
+          const jeRate = Number(matchedDed?.rate || (jeCurr === "SSP" ? sspRate : 1));
+          const returnedJeAmt =
+            jeCurr === opTr.currency
+              ? floatReturnedInOp
+              : jeCurr === "USD"
+                ? Number((floatReturnedInOp / sspRate).toFixed(2))
+                : Math.round(floatReturnedInOp * sspRate);
+          const safeCode =
+            matchedDed?.real_treasury_account_code ||
+            realTr.account_code ||
+            (opTr.currency === "USD" ? "13010100" : "13010110");
+
+          if (returnedJeAmt > 0) {
+            floatReturnJournalLines.push(
+              {
+                account_code: safeCode,
+                debit: returnedJeAmt,
+                credit: 0,
+                currency: jeCurr,
+                rate: jeRate,
+                description: `استرجاع رصيد افتتاح وردية الحديقة (${opTr.currency}) إلى ${realTrName}`,
+              },
+              {
+                account_code: "110199",
+                debit: 0,
+                credit: returnedJeAmt,
+                currency: jeCurr,
+                rate: jeRate,
+                description: `إقفال عهدة رصيد افتتاح وردية الحديقة (${activeShift.shift_number})`,
+              },
+            );
+          }
         }
 
         if (effectiveAmt > 0) {
           destinationTransfers.push({
             op_treasury_id: opTr.id,
             op_treasury_name: opTr.name_ar,
-            real_treasury_id: opTr.linked_real_treasury_id,
+            real_treasury_id: realTr?.id || opTr.linked_real_treasury_id,
             real_treasury_name: realTrName,
             currency: opTr.currency,
             amount: effectiveAmt,
@@ -12365,38 +13100,89 @@ export class ERPStore {
     });
 
     // Create ONE single consolidated journal entry in General Ledger for the closed Park shift
-    const consolidatedLines: any[] = [];
+    const consolidatedLines: any[] = [...floatReturnJournalLines];
     let remainingReservationToOffsetUsd = appliedReservationUsd;
+    let totalParkRevenueUsd = 0;
+
     for (const bucket of netByAccountAndCurrency.values()) {
+      if (Math.abs(bucket.netAmount) < 0.001) continue;
+      const realTrForBucket = bucket.real_treasury_id
+        ? this.getTreasuries().find((t) => t.id === bucket.real_treasury_id)
+        : undefined;
+      const realCurr = realTrForBucket
+        ? String(realTrForBucket.currency || bucket.currency).toUpperCase()
+        : bucket.currency;
+      const jeCurr: "USD" | "SSP" =
+        realCurr === "MULTI" ? "USD" : realCurr === "SSP" ? "SSP" : "USD";
+      const legRate = bucket.rate > 0 ? bucket.rate : sspRate;
+      const jeRate = jeCurr === "SSP" ? legRate : 1;
+      const toJeAmt = (amtInBucketCurr: number) =>
+        jeCurr === bucket.currency
+          ? jeCurr === "SSP"
+            ? Math.round(amtInBucketCurr)
+            : Number(amtInBucketCurr.toFixed(2))
+          : jeCurr === "USD"
+            ? Number((amtInBucketCurr / legRate).toFixed(2))
+            : Math.round(amtInBucketCurr * legRate);
+
       if (bucket.netAmount > 0) {
-        let cashDebitAmt = bucket.netAmount;
+        const bucketUsd = bucket.currency === "USD" ? bucket.netAmount : bucket.netAmount / legRate;
+        totalParkRevenueUsd += bucketUsd;
+
+        let cashDebitInBucketCurr = bucket.netAmount;
         if (bucket.isCash && remainingReservationToOffsetUsd > 0) {
-          const bucketUsd = bucket.currency === "USD" ? bucket.netAmount : bucket.netAmount / bucket.rate;
           const offsetUsd = Math.min(bucketUsd, remainingReservationToOffsetUsd);
           const offsetInBucketCurrency =
-            bucket.currency === "USD" ? offsetUsd : Number((offsetUsd * bucket.rate).toFixed(2));
-          cashDebitAmt = Math.max(0, Number((bucket.netAmount - offsetInBucketCurrency).toFixed(2)));
-          remainingReservationToOffsetUsd = Math.max(0, Number((remainingReservationToOffsetUsd - offsetUsd).toFixed(2)));
+            bucket.currency === "USD" ? offsetUsd : Number((offsetUsd * legRate).toFixed(2));
+          cashDebitInBucketCurr = Math.max(
+            0,
+            Number((bucket.netAmount - offsetInBucketCurrency).toFixed(2)),
+          );
+          remainingReservationToOffsetUsd = Math.max(
+            0,
+            Number((remainingReservationToOffsetUsd - offsetUsd).toFixed(2)),
+          );
         }
-        if (cashDebitAmt > 0) {
+
+        const debitInJeCurr = toJeAmt(cashDebitInBucketCurr);
+        if (debitInJeCurr > 0) {
           consolidatedLines.push({
             account_code: bucket.account_code,
-            debit: cashDebitAmt,
+            debit: debitInJeCurr,
             credit: 0,
-            currency: bucket.currency,
-            rate: bucket.rate,
+            currency: jeCurr,
+            rate: jeRate,
             description: `إيداع صافي مبيعات الحديقة - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
           });
         }
-        consolidatedLines.push({
-          account_code: "401000",
-          debit: 0,
-          credit: bucket.netAmount,
-          currency: bucket.currency,
-          rate: bucket.rate,
-          description: `إيرادات مبيعات الحديقة - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
-        });
+      } else {
+        const absAmtInBucketCurr = Math.abs(bucket.netAmount);
+        const absUsd = bucket.currency === "USD" ? absAmtInBucketCurr : absAmtInBucketCurr / legRate;
+        totalParkRevenueUsd -= absUsd;
+        const creditInJeCurr = toJeAmt(absAmtInBucketCurr);
+        if (creditInJeCurr > 0) {
+          consolidatedLines.push({
+            account_code: bucket.account_code,
+            debit: 0,
+            credit: creditInJeCurr,
+            currency: jeCurr,
+            rate: jeRate,
+            description: `صرف باقي عملة (${bucket.currency}) في مبيعات الحديقة - الكاشير: ${cashierName}`,
+          });
+        }
       }
+    }
+
+    const totalRevenueCreditUsd = Number(Math.max(0, totalParkRevenueUsd).toFixed(2));
+    if (totalRevenueCreditUsd > 0) {
+      consolidatedLines.push({
+        account_code: "401000",
+        debit: 0,
+        credit: totalRevenueCreditUsd,
+        currency: "USD",
+        rate: 1,
+        description: `إيرادات مبيعات الحديقة - الكاشير: ${cashierName} - التاريخ: ${shiftDate}`,
+      });
     }
 
     if (appliedReservationUsd > 0) {
@@ -12423,7 +13209,7 @@ export class ERPStore {
 
     if (consolidatedLines.length >= 2) {
       const shiftJE = this.addJournalEntry(
-        `مبيعات الحديقة - التاريخ: ${shiftDate} - الكاشير: ${cashierName} (${activeShift.shift_number})`,
+        `مبيعات وإقفال وردية الحديقة - التاريخ: ${shiftDate} - الكاشير: ${cashierName} (${activeShift.shift_number})`,
         consolidatedLines,
         consolidatedRef,
         activeShift.currency || "USD",
@@ -12610,39 +13396,126 @@ export class ERPStore {
     return Number(this.getExchangeRate("SSP") || 1);
   }
 
-  ensureRestaurantOperationalTreasuriesList(list?: any[]): RestaurantOperationalTreasury[] {
+  ensureRestaurantOperationalTreasuriesList(
+    list?: any[],
+    treasuriesOverride?: any[],
+  ): RestaurantOperationalTreasury[] {
     const src = Array.isArray(list) ? list : [];
+    const activeTreasuries = (treasuriesOverride ?? this.state?.treasuries ?? []).filter(
+      (t: any) => t && !t.deleted,
+    );
+    const activeIds = new Set(activeTreasuries.map((t: any) => t.id));
+    const hasTreasuryCatalog = activeTreasuries.length > 0;
+
     return DEFAULT_RESTAURANT_OPERATIONAL_TREASURIES.map((def) => {
       const existing = src.find(
         (x: any) => x && (x.id === def.id || String(x.currency || "").toUpperCase() === def.currency),
       );
       if (!existing) return { ...def };
+      const rawLinkedId = String(existing.linked_real_treasury_id || "").trim();
+      const isLinkedActive = Boolean(rawLinkedId) && (!hasTreasuryCatalog || activeIds.has(rawLinkedId));
       return {
         ...def,
         ...existing,
-        linked_real_treasury_id: String(existing.linked_real_treasury_id || "").trim(),
+        linked_real_treasury_id: isLinkedActive ? rawLinkedId : "",
         balance: Number(existing.balance || 0),
       };
     });
   }
 
   getRestaurantOperationalTreasuries(): RestaurantOperationalTreasury[] {
+    const normalized = this.ensureRestaurantOperationalTreasuriesList(
+      this.state.restaurantOperationalTreasuries,
+    );
     const cur = this.state.restaurantOperationalTreasuries;
-    if (
+    const isSame =
       Array.isArray(cur) &&
-      cur.length === DEFAULT_RESTAURANT_OPERATIONAL_TREASURIES.length &&
-      DEFAULT_RESTAURANT_OPERATIONAL_TREASURIES.every((def) =>
-        cur.some((x) => x && x.id === def.id && x.currency === def.currency),
-      )
-    ) {
-      return cur;
+      cur.length === normalized.length &&
+      normalized.every(
+        (n, idx) =>
+          cur[idx] &&
+          cur[idx].id === n.id &&
+          cur[idx].currency === n.currency &&
+          cur[idx].name_ar === n.name_ar &&
+          String(cur[idx].linked_real_treasury_id || "") === n.linked_real_treasury_id,
+      );
+    if (!isSame) {
+      this.state.restaurantOperationalTreasuries = normalized;
     }
-    this.state.restaurantOperationalTreasuries = this.ensureRestaurantOperationalTreasuriesList(cur);
-    return this.state.restaurantOperationalTreasuries;
+    return this.state.restaurantOperationalTreasuries!;
+  }
+
+  syncRestaurantOperationalTreasuriesWithActiveSafes(options?: {
+    autoMatch?: boolean;
+    forceRematch?: boolean;
+    save?: boolean;
+  }): RestaurantOperationalTreasury[] {
+    const autoMatch = options?.autoMatch ?? true;
+    const forceRematch = options?.forceRematch ?? false;
+    const shouldSave = options?.save ?? true;
+    const activeTreasuries = this.getTreasuries();
+    const normalized = this.ensureRestaurantOperationalTreasuriesList(
+      this.state.restaurantOperationalTreasuries,
+    );
+    const nowIso = new Date().toISOString();
+
+    const updated = normalized.map((w) => {
+      if (w.linked_real_treasury_id && !forceRematch) return w;
+      if (!autoMatch && !forceRematch) return w;
+      const match = this.findBestActiveTreasuryForCurrency(w.currency, "restaurant");
+      if (!match) return w;
+      if (w.linked_real_treasury_id && forceRematch) {
+        const curSafe = activeTreasuries.find((t) => t.id === w.linked_real_treasury_id);
+        if (curSafe && curSafe.currency === w.currency && curSafe.type === "cash") {
+          return w;
+        }
+      }
+      return { ...w, linked_real_treasury_id: match.id, updated_at: nowIso };
+    });
+
+    this.state.restaurantOperationalTreasuries = updated;
+    if (shouldSave) {
+      this.saveState();
+      this.logAction(
+        "ADMIN",
+        "مزامنة محافظ كاشير المطعم",
+        `تمت مزامنة محافظ كاشير المطعم (${updated.map((w) => `${w.currency}:${w.linked_real_treasury_id || "غير مربوط"}`).join(" | ")})`,
+        "UPDATE",
+      );
+      this.notify();
+    }
+    return updated;
+  }
+
+  syncAllCashierOperationalWalletsWithActiveSafes(options?: {
+    autoMatch?: boolean;
+    forceRematch?: boolean;
+    save?: boolean;
+  }) {
+    const autoMatch = options?.autoMatch ?? true;
+    const forceRematch = options?.forceRematch ?? false;
+    const shouldSave = options?.save ?? true;
+    const park = this.syncParkOperationalTreasuriesWithActiveSafes({
+      autoMatch,
+      forceRematch,
+      save: false,
+    });
+    const restaurant = this.syncRestaurantOperationalTreasuriesWithActiveSafes({
+      autoMatch,
+      forceRematch,
+      save: false,
+    });
+    if (shouldSave) {
+      this.saveState();
+      this.notify();
+    }
+    return { park, restaurant };
   }
 
   updateRestaurantOperationalTreasuryLink(idOrCurrency: string, realTreasuryId: string) {
-    const cleanTargetId = String(realTreasuryId || "").trim();
+    const activeIds = new Set(this.getTreasuries().map((t) => t.id));
+    const rawTarget = String(realTreasuryId || "").trim();
+    const cleanTargetId = rawTarget && activeIds.has(rawTarget) ? rawTarget : "";
     const list = this.getRestaurantOperationalTreasuries();
     const nowIso = new Date().toISOString();
     this.state.restaurantOperationalTreasuries = list.map((w) =>
@@ -12693,6 +13566,8 @@ export class ERPStore {
     require_wallet_links?: boolean;
     wallet_links?: { USD?: string; SSP?: string };
     opening_balance?: number;
+    opening_balance_usd?: number;
+    opening_balance_ssp?: number;
     opening_notes?: string;
     notes?: string;
   }): RestaurantShift {
@@ -12727,6 +13602,8 @@ export class ERPStore {
       if (payload.wallet_links.SSP !== undefined) {
         this.updateRestaurantOperationalTreasuryLink("SSP", payload.wallet_links.SSP);
       }
+    } else if (!payload.require_wallet_links) {
+      this.syncRestaurantOperationalTreasuriesWithActiveSafes({ autoMatch: true, save: false });
     }
 
     if (payload.require_wallet_links) {
@@ -12769,10 +13646,27 @@ export class ERPStore {
       String(payload.ssp_exchange_rate).trim() !== "" &&
       Number(payload.ssp_exchange_rate) > 0
         ? Number(payload.ssp_exchange_rate)
-        : rawProvidedRate !== undefined && Number(rawProvidedRate) > 0
+        : rawProvidedRate !== undefined && Number(rawProvidedRate) > 0 && Number(rawProvidedRate) > 1
           ? Number(rawProvidedRate)
           : fallbackMainSspRate;
-    const openingBalance = Number(payload.opening_balance || 0);
+
+    const hasExplicitDualOpening =
+      payload.opening_balance_usd !== undefined || payload.opening_balance_ssp !== undefined;
+    const legacyOpening = Math.max(0, Number(payload.opening_balance || 0));
+    const openingUsd = hasExplicitDualOpening
+      ? Math.max(0, Number(Number(payload.opening_balance_usd || 0).toFixed(2)))
+      : chosenCurrency === "SSP"
+        ? 0
+        : Number(legacyOpening.toFixed(2));
+    const openingSsp = hasExplicitDualOpening
+      ? Math.max(0, Math.round(Number(payload.opening_balance_ssp || 0)))
+      : chosenCurrency === "SSP"
+        ? Math.round(legacyOpening)
+        : 0;
+    const openingBalance = hasExplicitDualOpening
+      ? Number((openingUsd + (resolvedSspRate > 0 ? openingSsp / resolvedSspRate : 0)).toFixed(2))
+      : legacyOpening;
+
     const openingNotes = payload.opening_notes ?? payload.notes;
     const currentWallets = this.getRestaurantOperationalTreasuries();
     const walletLinksSnapshot = currentWallets.reduce(
@@ -12797,6 +13691,8 @@ export class ERPStore {
       exchange_rate: chosenRate,
       ssp_exchange_rate: resolvedSspRate,
       opening_balance: openingBalance,
+      opening_balance_usd: openingUsd,
+      opening_balance_ssp: openingSsp,
       opening_notes: openingNotes,
       notes: payload.notes ?? openingNotes,
       generated_journal_refs: [],
@@ -12815,6 +13711,17 @@ export class ERPStore {
 
     this.state.restaurantActiveShift = newShift;
     this.state.restaurantShifts = [newShift, ...(this.state.restaurantShifts || [])];
+
+    if (openingUsd > 0 || openingSsp > 0) {
+      this.applyShiftOpeningFloatDeductions({
+        department: "restaurant",
+        shift: newShift,
+        openingUsd,
+        openingSsp,
+        sspRate: resolvedSspRate,
+      });
+    }
+
     this.saveState();
 
     shiftAuditService.logShiftAction({
@@ -12828,10 +13735,12 @@ export class ERPStore {
       cashier_name: newShift.cashier_name,
       cashier_id: newShift.cashier_id,
       performed_by: this.state.currentUser || newShift.cashier_name,
-      details: `تم افتتاح وردية مطعم جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name} — معامل الصرف: $1 = ${resolvedSspRate} SSP`,
+      details: `تم افتتاح وردية مطعم جديدة (${finalShiftNum} - رقم تلقائي: ${autoNum}) باسم: ${newShift.cashier_name} — معامل الصرف: $1 = ${resolvedSspRate} SSP${openingUsd > 0 || openingSsp > 0 ? ` — رصيد افتتاحي: ${openingUsd} USD | ${openingSsp.toLocaleString()} SSP` : ""}`,
       metadata: {
         start_at: newShift.start_at,
         opening_balance: newShift.opening_balance,
+        opening_balance_usd: newShift.opening_balance_usd,
+        opening_balance_ssp: newShift.opening_balance_ssp,
         opening_notes: newShift.opening_notes,
         notes: newShift.notes,
         currency: newShift.currency,
@@ -12878,10 +13787,36 @@ export class ERPStore {
       normalizedUpdates.ssp_exchange_rate = numericRate;
     }
 
+    const openingChanged =
+      shift.status === "open" &&
+      (normalizedUpdates.opening_balance_usd !== undefined ||
+        normalizedUpdates.opening_balance_ssp !== undefined);
+    const effectiveRate = Number(
+      normalizedUpdates.ssp_exchange_rate || this.getActiveRestaurantShiftSspRate(shift) || 1,
+    );
+
     Object.assign(shift, normalizedUpdates);
 
+    if (openingChanged) {
+      const nextUsd = Math.max(0, Number(Number(shift.opening_balance_usd || 0).toFixed(2)));
+      const nextSsp = Math.max(0, Math.round(Number(shift.opening_balance_ssp || 0)));
+      shift.opening_balance = Number(
+        (nextUsd + (effectiveRate > 0 ? nextSsp / effectiveRate : 0)).toFixed(2),
+      );
+      this.reverseShiftOpeningFloatDeductions(shift, "restaurant", "تعديل الرصيد الافتتاحي");
+      if (nextUsd > 0 || nextSsp > 0) {
+        this.applyShiftOpeningFloatDeductions({
+          department: "restaurant",
+          shift,
+          openingUsd: nextUsd,
+          openingSsp: nextSsp,
+          sspRate: effectiveRate,
+        });
+      }
+    }
+
     if (this.state.restaurantActiveShift && this.state.restaurantActiveShift.id === shiftId) {
-      Object.assign(this.state.restaurantActiveShift, normalizedUpdates);
+      Object.assign(this.state.restaurantActiveShift, shift);
     }
 
     this.saveState();
@@ -12925,6 +13860,10 @@ export class ERPStore {
     const shiftIdx = shifts.findIndex((s) => s.id === shiftId);
     if (shiftIdx === -1) throw new Error("الوردية غير موجودة!");
     const shift = shifts[shiftIdx];
+
+    if (shift.status === "open" && shift.opening_deductions?.length) {
+      this.reverseShiftOpeningFloatDeductions(shift, "restaurant", "حذف وردية مفتوحة");
+    }
 
     shifts.splice(shiftIdx, 1);
     this.state.restaurantShifts = shifts;
@@ -13297,18 +14236,70 @@ export class ERPStore {
         const resLiabilityCode = appliedReservationUsd > 0 ? this.ensureReservationLiabilityAccount() : "21050";
 
         if (walletAccountingLegs.length > 0) {
+          const openingDeductions: NonNullable<RestaurantShift["opening_deductions"]> =
+            Array.isArray(activeShift.opening_deductions) ? activeShift.opening_deductions : [];
+          const remainingFloatByCurr: Record<string, number> = {};
+          openingDeductions.forEach((d) => {
+            remainingFloatByCurr[d.currency] =
+              (remainingFloatByCurr[d.currency] || 0) + Number(d.amount || 0);
+          });
+
           let totalNetBaseUsd = 0;
           walletAccountingLegs.forEach((leg) => {
             if (leg.amount > 0) {
-              lines.push({
-                account_code: leg.account_code,
-                debit: leg.amount,
-                credit: 0,
-                currency: leg.currency,
-                rate: leg.rate,
-                description: `ترحيل مبيعات المطعم (${leg.currency}) إلى ${leg.realTreasuryName} - الكاشير: ${cashierName}`,
-              });
-              totalNetBaseUsd += leg.currency === "USD" ? leg.amount : leg.amount / leg.rate;
+              const matchedDed = openingDeductions.find((d) => d.currency === leg.currency);
+              const floatAvail = Number(remainingFloatByCurr[leg.currency] || 0);
+              const returnedFloatInLegCurr = Math.min(leg.amount, floatAvail);
+              remainingFloatByCurr[leg.currency] = Math.max(0, floatAvail - returnedFloatInLegCurr);
+
+              const realTrForLeg = (this.state.treasuries || []).find(
+                (t) =>
+                  !t.deleted &&
+                  (t.id === matchedDed?.real_treasury_id || t.name_ar === leg.realTreasuryName),
+              );
+              const realCurr = String(realTrForLeg?.currency || leg.currency).toUpperCase();
+              const jeCurr: "USD" | "SSP" =
+                realCurr === "MULTI" ? "USD" : realCurr === "SSP" ? "SSP" : "USD";
+              const jeRate = jeCurr === "SSP" ? leg.rate : 1;
+              const toJeAmount = (amtInLegCurr: number) =>
+                jeCurr === leg.currency
+                  ? amtInLegCurr
+                  : jeCurr === "USD"
+                    ? Number((amtInLegCurr / leg.rate).toFixed(2))
+                    : Math.round(amtInLegCurr * leg.rate);
+
+              const debitInJeCurr = toJeAmount(leg.amount);
+              const returnedFloatInJeCurr = toJeAmount(returnedFloatInLegCurr);
+
+              if (debitInJeCurr > 0) {
+                lines.push({
+                  account_code: leg.account_code,
+                  debit: debitInJeCurr,
+                  credit: 0,
+                  currency: jeCurr,
+                  rate: jeRate,
+                  description: `ترحيل رصيد ${leg.currency} من كاشير المطعم إلى ${leg.realTreasuryName} - الكاشير: ${cashierName}`,
+                });
+                const debitBase = jeCurr === "USD" ? debitInJeCurr : debitInJeCurr / jeRate;
+                const floatBase =
+                  returnedFloatInJeCurr > 0
+                    ? jeCurr === "USD"
+                      ? returnedFloatInJeCurr
+                      : returnedFloatInJeCurr / jeRate
+                    : 0;
+                totalNetBaseUsd += Math.max(0, debitBase - floatBase);
+              }
+
+              if (returnedFloatInJeCurr > 0) {
+                lines.push({
+                  account_code: "110199",
+                  debit: 0,
+                  credit: returnedFloatInJeCurr,
+                  currency: jeCurr,
+                  rate: jeRate,
+                  description: `إقفال واسترجاع رصيد افتتاح وردية المطعم (${leg.currency}) - ${activeShift.shift_number}`,
+                });
+              }
             } else if (leg.amount < 0) {
               const absAmt = Math.abs(leg.amount);
               lines.push({

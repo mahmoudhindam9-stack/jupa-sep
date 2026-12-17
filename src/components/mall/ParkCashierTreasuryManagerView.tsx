@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useMemo, useSyncExternalStore } from "react";
+import React, { useEffect, useState, useMemo, useSyncExternalStore } from "react";
 import * as XLSX from "xlsx";
 import { toast } from "sonner";
 import { erpStore } from "@/shared/services/erpStore";
@@ -65,6 +65,13 @@ export function ParkCashierTreasuryManagerView({
     () => erpStore.getState(),
     () => erpStore.getState(),
   );
+
+  useEffect(() => {
+    erpStore.syncParkOperationalTreasuriesWithActiveSafes({
+      autoMatch: true,
+      save: false,
+    });
+  }, []);
 
   // Search & Filter states
   const [searchTerm, setSearchTerm] = useState("");
@@ -327,6 +334,7 @@ export function ParkCashierTreasuryManagerView({
   const handleSyncWalletsWithActiveSafes = () => {
     const updated = erpStore.syncParkOperationalTreasuriesWithActiveSafes({
       autoMatch: true,
+      forceRematch: true,
       save: true,
     });
     const missing = updated.filter((w) => !w.linked_real_treasury_id);

@@ -82,7 +82,9 @@ import {
   Printer,
   Sparkles,
   ArrowUpLeft,
+  Banknote,
 } from "lucide-react";
+import { getDenominationBreakdown, hasAnyDenominations } from "@/shared/utils/cashDenominations";
 import {
   ResponsiveContainer,
   AreaChart,
@@ -353,37 +355,26 @@ function AdminDashboard() {
     }
   };
 
-  // Helper to compute multi-currency breakdown for any treasury
+  // Compute treasury currency breakdown directly from live Treasury Card containers / balance
   const getTreasuryFullBreakdown = (tr: Account) => {
-    const opBal = tr.opening_balance ?? 0;
-    let cashEGP = tr.currency === "MULTI" || tr.currency === "EGP" ? opBal : 0;
-    let cashUSD = tr.currency === "USD" ? opBal : 0;
-    let cashSSP = tr.currency === "SSP" ? opBal : 0;
-    let cardUSD = 0;
-    let walletSSP = 0;
+    let cashEGP = 0;
+    let cashUSD = 0;
+    let cashSSP = 0;
+    const cardUSD = 0;
+    const walletSSP = 0;
 
-    const txs = erpState.treasuryTransactions.filter((tx) => tx.treasury_id === tr.id);
-
-    txs.forEach((tx) => {
-      const isIncoming = tx.type === "deposit" || tx.type === "sales" || tx.type === "transfer_in";
-      const amt = isIncoming ? tx.amount : -tx.amount;
-      const pm = tx.payment_method || "cash";
-      const curr = tx.currency || "EGP";
-
-      if (pm === "card") {
-        cardUSD += amt;
-      } else if (pm === "wallet") {
-        walletSSP += amt;
-      } else {
-        if (curr === "USD") {
-          cashUSD += amt;
-        } else if (curr === "SSP") {
-          cashSSP += amt;
-        } else {
-          cashEGP += amt;
-        }
-      }
-    });
+    if (tr.containers && tr.containers.length > 0) {
+      tr.containers.forEach((cnt: any) => {
+        if (cnt.currency === "EGP") cashEGP += Number(cnt.balance || 0);
+        else if (cnt.currency === "USD") cashUSD += Number(cnt.balance || 0);
+        else if (cnt.currency === "SSP") cashSSP += Number(cnt.balance || 0);
+      });
+    } else {
+      const liveBal = Number(tr.balance ?? 0);
+      if (tr.currency === "USD") cashUSD = liveBal;
+      else if (tr.currency === "SSP") cashSSP = liveBal;
+      else cashEGP = liveBal;
+    }
 
     return { cashEGP, cashUSD, cashSSP, cardUSD, walletSSP };
   };
@@ -3493,6 +3484,62 @@ function AdminDashboard() {
               );
             })()}
 
+            {/* Available Cash Denominations in Treasury */}
+            {(() => {
+              const denomByCurr = erpStore.getTreasuryDenominationsByCurrency(
+                selectedTreasuryForDetails.id,
+              );
+              const recorded = Object.entries(denomByCurr).filter(([, c]) =>
+                hasAnyDenominations(c),
+              );
+              if (recorded.length === 0) return null;
+              return (
+                <div className="bg-card border border-border rounded-2xl p-4 shadow-sm space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-black text-foreground flex items-center gap-1.5">
+                      <Banknote className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>جرد فئات النقدية المتاحة بالخزينة</span>
+                    </h3>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {recorded.map(([currKey, counts]) => {
+                      const summary = getDenominationBreakdown(counts);
+                      return (
+                        <div
+                          key={currKey}
+                          className="rounded-xl border border-border/80 bg-muted/20 p-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between text-xs font-black">
+                            <span className="font-mono text-indigo-700 dark:text-indigo-300">
+                              {currKey}
+                            </span>
+                            <span className="font-mono tabular-nums text-foreground">
+                              {summary.totalAmount.toLocaleString()} {currKey} ({summary.totalBundles} رزمة + {summary.totalLoose} ورقة)
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {summary.nonZeroRows.map((r) => (
+                              <span
+                                key={r.key}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-card border border-border text-[11px] font-mono tabular-nums font-bold"
+                              >
+                                <span>{r.denomination}</span>
+                                <span className="text-muted-foreground">×</span>
+                                <span>{r.count}</span>
+                                <span className="text-muted-foreground">
+                                  ({r.subtotal.toLocaleString()})
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Filter & Search Toolbar */}
             {(() => {
               const treasuryTxs = erpState.treasuryTransactions.filter(
@@ -3733,9 +3780,19 @@ function AdminDashboard() {
                 XLSX.writeFile(wb, fileName);
               };
 
-              // Export Function 2: Accounting Ledger Table Excel
+              // Export Function 2: Accounting Ledger Table Excel (anchored to live treasury card balance)
               const exportLedgerTableExcel = () => {
-                let currentBal = selectedTreasuryForDetails.opening_balance ?? 0;
+                const sortedAsc = [...filteredTxs].sort(
+                  (a, b) =>
+                    new Date(a.date || a.created_at || 0).getTime() -
+                    new Date(b.date || b.created_at || 0).getTime(),
+                );
+                const totalNet = sortedAsc.reduce((sum, tx) => {
+                  const isInc =
+                    tx.type === "deposit" || tx.type === "sales" || tx.type === "transfer_in";
+                  return sum + (isInc ? Number(tx.amount || 0) : -Number(tx.amount || 0));
+                }, 0);
+                let currentBal = Number(selectedTreasuryForDetails.balance ?? 0) - totalNet;
                 const typeLabels: Record<string, string> = {
                   deposit: "إيداع نقدي",
                   sales: "مبيعات POS",
@@ -3749,12 +3806,6 @@ function AdminDashboard() {
                   card: "بطاقة بنكية / فيزا",
                   wallet: "محفظة إلكترونية",
                 };
-
-                const sortedAsc = [...filteredTxs].sort(
-                  (a, b) =>
-                    new Date(a.date || a.created_at || 0).getTime() -
-                    new Date(b.date || b.created_at || 0).getTime(),
-                );
 
                 const rows = sortedAsc.map((tx, idx) => {
                   const isIncoming =
@@ -4124,12 +4175,20 @@ function AdminDashboard() {
                             </thead>
                             <tbody className="divide-y divide-border/60 font-sans">
                               {(() => {
-                                let runningBal = selectedTreasuryForDetails.opening_balance ?? 0;
                                 const sortedAsc = [...filteredTxs].sort(
                                   (a, b) =>
                                     new Date(a.date || a.created_at || 0).getTime() -
                                     new Date(b.date || b.created_at || 0).getTime(),
                                 );
+                                const totalNet = sortedAsc.reduce((sum, tx) => {
+                                  const isInc =
+                                    tx.type === "deposit" ||
+                                    tx.type === "sales" ||
+                                    tx.type === "transfer_in";
+                                  return sum + (isInc ? Number(tx.amount || 0) : -Number(tx.amount || 0));
+                                }, 0);
+                                let runningBal =
+                                  Number(selectedTreasuryForDetails.balance ?? 0) - totalNet;
 
                                 if (sortedAsc.length === 0) {
                                   return (
@@ -4275,7 +4334,7 @@ function TreasuryAccountCard({
     ? (erpStore.getState().accounts || []).find((a) => a.code === tr.account_code)?.balance
     : undefined;
   const displayBalance =
-    liveAccountBalance !== undefined ? Number(liveAccountBalance) : Number(tr.balance || 0);
+    tr.balance !== undefined ? Number(tr.balance) : Number(liveAccountBalance ?? 0);
 
   const rates = erpStore.getState().exchangeRates || { USD: 1, EGP: 50, SSP: 1000 };
   let totalEquivalentUSD = 0;

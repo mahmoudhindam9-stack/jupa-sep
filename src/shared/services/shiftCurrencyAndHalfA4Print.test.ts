@@ -172,7 +172,7 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
     expect(sspManagerOverrideSale.transaction.total_paid_in_currency).toBe(49500);
   });
 
-  it("generates Half-A4 (210mm x 148mm) voucher print HTML for receipt and payment vouchers", () => {
+  it("generates Full A4 page voucher print HTML for receipt and payment vouchers", () => {
     const receiptHtml = buildHalfA4VoucherHtml({
       voucherType: "receipt",
       title: "سند قبض — مطعم جوبا #RV-101",
@@ -193,12 +193,11 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
     });
 
     expect(receiptHtml).toContain("size: A4 portrait;");
-    expect(receiptHtml).toContain("height: 148mm;");
+    expect(receiptHtml).toContain("min-height: 270mm;");
     expect(receiptHtml).toContain("half-a4-top-slot");
     expect(receiptHtml).toContain("سند قبض");
     expect(receiptHtml).toContain("RV-101");
     expect(receiptHtml).toContain("4,500");
-    expect(receiptHtml).toContain("نصف ورقة A4");
 
     const paymentHtml = buildHalfA4VoucherHtml({
       voucherType: "payment",
@@ -219,7 +218,7 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
     });
 
     expect(paymentHtml).toContain("size: A4 portrait;");
-    expect(paymentHtml).toContain("height: 148mm;");
+    expect(paymentHtml).toContain("min-height: 270mm;");
     expect(paymentHtml).toContain("سند صرف");
     expect(paymentHtml).toContain("PV-202");
   });

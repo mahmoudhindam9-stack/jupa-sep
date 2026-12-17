@@ -122,6 +122,10 @@ function ParkManagementPage() {
 
   useEffect(() => {
     const runShiftSync = () => {
+      erpStore.syncParkOperationalTreasuriesWithActiveSafes({
+        autoMatch: true,
+        save: false,
+      });
       shiftAuditService.syncShiftsWithAuditLogs(
         erpStore.getParkShifts(),
         erpStore.getRestaurantShifts(),
@@ -186,7 +190,8 @@ function ParkManagementPage() {
   const [editingShift, setEditingShift] = useState<any>(null);
   const [editShiftNumber, setEditShiftNumber] = useState("");
   const [editCashierName, setEditCashierName] = useState("");
-  const [editOpeningBalance, setEditOpeningBalance] = useState("");
+  const [editOpeningBalanceUsd, setEditOpeningBalanceUsd] = useState("");
+  const [editOpeningBalanceSsp, setEditOpeningBalanceSsp] = useState("");
   const [editExchangeRate, setEditExchangeRate] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [deletingShift, setDeletingShift] = useState<any>(null);
@@ -206,7 +211,8 @@ function ParkManagementPage() {
       erpStore.updateParkShift(editingShift.id, {
         shift_number: editShiftNumber.trim(),
         cashier_name: editCashierName.trim(),
-        opening_balance: Number(editOpeningBalance) || 0,
+        opening_balance_usd: Math.max(0, Number(editOpeningBalanceUsd) || 0),
+        opening_balance_ssp: Math.max(0, Math.round(Number(editOpeningBalanceSsp) || 0)),
         exchange_rate: parsedEditRate,
         ssp_exchange_rate: parsedEditRate,
         notes: editNotes.trim() || undefined,
@@ -596,7 +602,18 @@ function ParkManagementPage() {
                               setEditingShift(shift);
                               setEditShiftNumber(shift.shift_number);
                               setEditCashierName(shift.cashier_name);
-                              setEditOpeningBalance(String(shift.opening_balance || 0));
+                              setEditOpeningBalanceUsd(
+                                String(
+                                  shift.opening_balance_usd ??
+                                    (shift.currency === "SSP" ? 0 : shift.opening_balance || 0),
+                                ),
+                              );
+                              setEditOpeningBalanceSsp(
+                                String(
+                                  shift.opening_balance_ssp ??
+                                    (shift.currency === "SSP" ? shift.opening_balance || 0 : 0),
+                                ),
+                              );
                               setEditExchangeRate(
                                 String(erpStore.getActiveParkShiftSspRate(shift)),
                               );
@@ -999,15 +1016,29 @@ function ParkManagementPage() {
                 />
               </div>
 
-              <div>
-                <Label className="font-bold mb-1 block">الرصيد الافتتاحي (USD $)</Label>
-                <Input
-                  type="text"
-                  inputMode="decimal"
-                  value={editOpeningBalance}
-                  onChange={(e) => setEditOpeningBalance(e.target.value)}
-                  className="rounded-xl h-9 font-mono font-bold"
-                />
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <Label className="font-bold mb-1 block">الرصيد الافتتاحي (USD $)</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={editOpeningBalanceUsd}
+                    onChange={(e) => setEditOpeningBalanceUsd(e.target.value)}
+                    className="rounded-xl h-9 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <Label className="font-bold mb-1 block">الرصيد الافتتاحي (SSP)</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={editOpeningBalanceSsp}
+                    onChange={(e) => setEditOpeningBalanceSsp(e.target.value)}
+                    className="rounded-xl h-9 font-mono font-bold"
+                  />
+                </div>
               </div>
 
               <div>

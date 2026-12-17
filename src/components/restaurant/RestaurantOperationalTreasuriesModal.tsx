@@ -16,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { AlertTriangle, CheckCircle2, Landmark, Wallet } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Landmark, Wallet, RefreshCw } from "lucide-react";
 import { erpStore, type RestaurantOperationalTreasury } from "@/shared/services/erpStore";
 import { toast } from "sonner";
 
@@ -40,6 +40,10 @@ export function RestaurantOperationalTreasuriesModal({
       setOpWallets([...erpStore.getRestaurantOperationalTreasuries()]);
     };
     if (isOpen) {
+      erpStore.syncRestaurantOperationalTreasuriesWithActiveSafes({
+        autoMatch: true,
+        save: false,
+      });
       syncLocal();
     }
     const unsub = erpStore.subscribe(syncLocal);
@@ -55,14 +59,43 @@ export function RestaurantOperationalTreasuriesModal({
     toast.success("تم ربط المحفظة بالخزينة الحقيقية بنجاح");
   };
 
+  const handleSyncActiveSafes = () => {
+    const updated = erpStore.syncRestaurantOperationalTreasuriesWithActiveSafes({
+      autoMatch: true,
+      forceRematch: true,
+      save: true,
+    });
+    setOpWallets([...updated]);
+    const stillMissing = updated.filter((w) => !w.linked_real_treasury_id);
+    if (stillMissing.length === 0) {
+      toast.success("تمت مزامنة محافظ كاشير المطعم مع خزائن الدولار والسوداني الحالية بنجاح");
+    } else {
+      toast.warning(
+        `تمت المزامنة للمتاح. يرجى اختيار خزينة يدوياً لعملة (${stillMissing.map((w) => w.currency).join(" و ")})`,
+      );
+    }
+  };
+
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-[740px] rounded-3xl max-h-[88vh] overflow-y-auto text-right" dir="rtl">
         <DialogHeader className="text-right">
-          <DialogTitle className="text-base font-black flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
-            <Landmark size={18} />
-            <span>إعدادات محافظ كاشير المطعم والربط بالخزائن (USD / SSP)</span>
-          </DialogTitle>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <DialogTitle className="text-base font-black flex items-center gap-2 text-emerald-700 dark:text-emerald-400">
+              <Landmark size={18} />
+              <span>إعدادات محافظ كاشير المطعم والربط بالخزائن (USD / SSP)</span>
+            </DialogTitle>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={handleSyncActiveSafes}
+              className="h-8 px-3 rounded-xl text-xs font-bold gap-1.5 border-emerald-500/35 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10 cursor-pointer"
+            >
+              <RefreshCw size={13} />
+              <span>مزامنة الخزائن الحالية</span>
+            </Button>
+          </div>
           <DialogDescription className="text-xs">
             تتجمع مبيعات كاشير المطعم خلال الوردية المفتوحة في محفظة كل عملة (USD و SSP)، وعند إنهاء
             وإغلاق الوردية تتحول أرصدة المحافظ تلقائياً للخزائن المرتبطة مع إنشاء القيود المحاسبية آلياً.
@@ -136,7 +169,7 @@ export function RestaurantOperationalTreasuriesModal({
                       </td>
                       <td className="p-3 min-w-[220px]">
                         <Select
-                          value={op.linked_real_treasury_id || undefined}
+                          value={isLinked ? op.linked_real_treasury_id : undefined}
                           onValueChange={(val) => handleLinkChange(op.id, val)}
                         >
                           <SelectTrigger className="h-9 text-xs font-bold rounded-xl">

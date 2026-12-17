@@ -56,8 +56,18 @@ import {
   Paperclip,
   Upload,
   Store,
+  Banknote,
 } from "lucide-react";
 import { toast } from "sonner";
+import { DenominationBreakdownGrid } from "./DenominationBreakdownGrid";
+import {
+  DenominationCounts,
+  createEmptyDenominationCounts,
+  formatDenominationsSummaryAr,
+  getDenominationBreakdown,
+  hasAnyDenominations,
+  normalizeDenominationCounts,
+} from "../../shared/utils/cashDenominations";
 import { ScannerTriggerButton } from "../shared/ScannerTriggerButton";
 import { ScannedDocumentsStrip } from "../shared/ScannedDocumentsStrip";
 import {
@@ -72,6 +82,7 @@ import { ViewModeToggle, useViewMode } from "../ui/view-mode-toggle";
 import { PhoneWithCountryCodeInput } from "../ui/phone-country-input";
 import {
   buildVoucherWhatsAppMessage,
+  extractManualVoucherStatement,
   normalizeWhatsAppPhone,
 } from "../../shared/utils/phoneCountryCode";
 import { openWhatsAppConversation } from "../../shared/utils/mallWhatsApp";
@@ -346,6 +357,10 @@ export function VouchersLedgerSection({
   const [autoSendWhatsApp, setAutoSendWhatsApp] = useState(true);
   const [formNotes, setFormNotes] = useState("");
   const [formAttachment, setFormAttachment] = useState("");
+  const [formDenominations, setFormDenominations] = useState<DenominationCounts>(() =>
+    createEmptyDenominationCounts(),
+  );
+  const [showVoucherDenominations, setShowVoucherDenominations] = useState<boolean>(true);
 
   // Inline New Category Creator & Search
   const [isAddingCategory, setIsAddingCategory] = useState(false);
@@ -431,6 +446,7 @@ export function VouchersLedgerSection({
       mall_rent_year?: number;
       mall_rent_month?: number;
       purchase_items?: VoucherPurchaseItem[];
+      cash_denominations?: DenominationCounts;
     }>
   >(() => {
     if (typeof window === "undefined") return [];
@@ -698,6 +714,7 @@ export function VouchersLedgerSection({
     setEventStartDatetime(defEvRange.start);
     setEventEndDatetime(defEvRange.end);
     setPurchaseItems([]);
+    setFormDenominations(createEmptyDenominationCounts());
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
     setWizardStep("select_type");
@@ -730,6 +747,7 @@ export function VouchersLedgerSection({
     setEventStartDatetime(defEvRange.start);
     setEventEndDatetime(defEvRange.end);
     setPurchaseItems([]);
+    setFormDenominations(createEmptyDenominationCounts());
     setWizardStep("select_dept");
   };
 
@@ -788,6 +806,7 @@ export function VouchersLedgerSection({
     setMallRentYear(draft.mall_rent_year || new Date().getFullYear());
     setMallRentMonth(draft.mall_rent_month || new Date().getMonth() + 1);
     setPurchaseItems(Array.isArray(draft.purchase_items) ? draft.purchase_items : []);
+    setFormDenominations(normalizeDenominationCounts(draft.cash_denominations));
     setWizardStep("entry_form");
     toast.success("تم استرجاع مسودة السند لاستكمالها");
   };
@@ -849,6 +868,7 @@ export function VouchersLedgerSection({
     setMallRentYear(new Date().getFullYear());
     setMallRentMonth(new Date().getMonth() + 1);
     setPurchaseItems([]);
+    setFormDenominations(createEmptyDenominationCounts());
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
     setWizardStep("select_type");
@@ -895,7 +915,7 @@ export function VouchersLedgerSection({
     setFormCurrency(v.currency || "EGP");
     setFormExchangeRate(String(v.exchange_rate || exchangeRates[v.currency] || 1));
     setFormTreasuryId(v.treasury_id || treasuries[0]?.id || "");
-    setFormDescription(v.description || "");
+    setFormDescription(extractManualVoucherStatement(v.description));
     setFormBeneficiary(v.beneficiary || v.supplier_name || v.customer_name || v.employee_name || "");
     setFormBeneficiaryPhone(v.beneficiary_phone || "");
     setAutoSendWhatsApp(false);
@@ -946,6 +966,7 @@ export function VouchersLedgerSection({
         ? v.purchase_items.map((it) => ({ ...it }))
         : [],
     );
+    setFormDenominations(normalizeDenominationCounts(v.cash_denominations));
     setIsAddingCategory(false);
     setIsAddingSupplier(false);
     setIsAddingCustomer(false);
@@ -1494,7 +1515,8 @@ export function VouchersLedgerSection({
       Number(formInvoiceTotal) > 0 ||
       formDescription.trim().length > 0 ||
       formBeneficiary.trim().length > 0 ||
-      purchaseItems.length > 0;
+      purchaseItems.length > 0 ||
+      hasAnyDenominations(formDenominations);
     if (hasEnteredData) {
       setConfirmAction("cancel");
     } else {
@@ -1544,6 +1566,9 @@ export function VouchersLedgerSection({
       mall_rent_year: mallRentYear,
       mall_rent_month: mallRentMonth,
       purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
+      cash_denominations: hasAnyDenominations(formDenominations)
+        ? normalizeDenominationCounts(formDenominations)
+        : undefined,
     };
 
     const filtered = voucherDrafts.filter((d) => d.id !== draftItem.id);
@@ -1614,20 +1639,6 @@ export function VouchersLedgerSection({
     const employeeObj = selectedEmployeeObj;
     const mallShopObj = selectedMallShopObj;
     const preset = DEPARTMENT_PRESETS[formDepartment];
-    const trName = getTreasuryName(formTreasuryId);
-    const counterpartyLabel =
-      supplierObj?.name_ar ||
-      customerObj?.name_ar ||
-      employeeObj?.name ||
-      (mallShopObj
-        ? `محل ${mallShopObj.shop_number} - ${
-            mallShopObj.tenant_name && mallShopObj.tenant_name !== "-"
-              ? mallShopObj.tenant_name
-              : mallShopObj.name_ar
-          }`
-        : "") ||
-      formBeneficiary.trim() ||
-      formCategory;
     const effectivePhone = resolvedVoucherRawPhone || undefined;
 
     const activeVoucherLang = translator.getLanguage() === "en" ? "en" : "ar";
@@ -1667,19 +1678,17 @@ export function VouchersLedgerSection({
       );
     };
 
-    const narrativePrefix =
-      formType === "payment"
-        ? `دفعنا نحن ${preset.entityTitle} مبلغ ${paidAmt.toLocaleString()} ${formCurrency}${remCreditAmt > 0 ? ` (من أصل فاتورة ${invTotalAmt.toLocaleString()} ${formCurrency} والباقي آجل ${remCreditAmt.toLocaleString()} ${formCurrency})` : ""} من خزينة ${trName} بمعامل ${formExchangeRate || 1} لـ ${counterpartyLabel} حساب #${formAccountCode}`
-        : `قبضنا نحن ${preset.entityTitle} مبلغ ${paidAmt.toLocaleString()} ${formCurrency}${remCreditAmt > 0 ? ` (من أصل فاتورة ${invTotalAmt.toLocaleString()} ${formCurrency} والباقي آجل ${remCreditAmt.toLocaleString()} ${formCurrency})` : ""} إلى خزينة ${trName} بمعامل ${formExchangeRate || 1} من ${counterpartyLabel} حساب #${formAccountCode}`;
-
     const autoDescription = formDescription.trim()
-      ? `${narrativePrefix} — ${formDescription.trim()}`
+      ? formDescription.trim()
       : isRestaurantPurchaseMode
-        ? `${narrativePrefix} — فاتورة شراء خامات ومواد للمطعم (${purchaseItems.length} أصناف)`
-        : narrativePrefix;
+        ? `فاتورة شراء خامات ومواد للمطعم (${purchaseItems.length} أصناف)`
+        : "";
 
     const presetCostCenter = preset.costCenter;
     const rateNum = Number(formExchangeRate) || exchangeRates[formCurrency] || 1;
+    const normalizedDenomsToSave = hasAnyDenominations(formDenominations)
+      ? normalizeDenominationCounts(formDenominations)
+      : undefined;
 
     try {
       if (editingVoucher) {
@@ -1723,6 +1732,7 @@ export function VouchersLedgerSection({
           mall_shop_account_code: mallShopObj?.account_number || "",
           mall_rent_year: mallShopObj ? mallRentYear : undefined,
           mall_rent_month: mallShopObj ? mallRentMonth : undefined,
+          cash_denominations: normalizedDenomsToSave || {},
         });
 
         if (formType === "payment" && isCustodyDisbursement && selectedEmployeeId && employeeObj) {
@@ -1860,6 +1870,7 @@ export function VouchersLedgerSection({
             mall_shop_account_code: mallShopObj?.account_number || undefined,
             mall_rent_year: mallShopObj ? mallRentYear : undefined,
             mall_rent_month: mallShopObj ? mallRentMonth : undefined,
+            cash_denominations: normalizedDenomsToSave,
           },
         );
 
@@ -2108,7 +2119,7 @@ export function VouchersLedgerSection({
       partyLabel,
       partyName,
       category: v.category,
-      description: v.description,
+      description: extractManualVoucherStatement(v.description),
       purchaseItems: hasPurchaseItems ? v.purchase_items : undefined,
       lang: v.issued_lang || translator.getLanguage(),
     });
@@ -2203,7 +2214,7 @@ export function VouchersLedgerSection({
           v.type === "receipt" ? "سند قبض" : "سند صرف",
           dept.entityTitle,
           party ? `${v.category} (${party})` : v.category,
-          v.description || "—",
+          extractManualVoucherStatement(v.description) || "—",
           getTreasuryName(v.treasury_id),
           getAccountName(v.account_code),
           Number(v.amount).toLocaleString(),
@@ -2252,7 +2263,7 @@ export function VouchersLedgerSection({
         v.currency,
         String(v.exchange_rate || 1),
         v.journal_reference || "—",
-        v.description || "",
+        extractManualVoucherStatement(v.description),
         v.deleted ? "محذوف" : v.reverted ? "معكوس" : "معتمد",
       ];
     });
@@ -2660,8 +2671,17 @@ export function VouchersLedgerSection({
                         )}
                       </div>
                       <p className="text-xs text-slate-600 mt-1 whitespace-pre-wrap break-words no-translate" dir="auto">
-                        {v.description || "—"}
+                        {extractManualVoucherStatement(v.description) || "—"}
                       </p>
+                      {hasAnyDenominations(v.cash_denominations) && (
+                        <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-mono font-bold">
+                          <Banknote className="w-3 h-3 shrink-0" />
+                          <span>
+                            {isReceipt ? "مستلم:" : "منصرف:"}{" "}
+                            {formatDenominationsSummaryAr(v.cash_denominations)}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {(v.supplier_name || v.customer_name) && (
@@ -2914,8 +2934,17 @@ export function VouchersLedgerSection({
                             )}
                           </div>
                           <div className="text-xs text-slate-600 mt-0.5 whitespace-pre-wrap break-words no-translate" dir="auto">
-                            {v.description || "—"}
+                            {extractManualVoucherStatement(v.description) || "—"}
                           </div>
+                          {hasAnyDenominations(v.cash_denominations) && (
+                            <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-mono font-bold">
+                              <Banknote className="w-3 h-3 shrink-0" />
+                              <span>
+                                {isReceipt ? "فئات مستلمة:" : "فئات منصرفة:"}{" "}
+                                {formatDenominationsSummaryAr(v.cash_denominations)}
+                              </span>
+                            </div>
+                          )}
                           {v.supplier_name ? (
                             <button
                               type="button"
@@ -3526,6 +3555,66 @@ export function VouchersLedgerSection({
                         ))}
                       </select>
                     </div>
+                  </div>
+
+                  {/* CASH DENOMINATIONS PANEL (فئات النقدية المستلمة / المنصرفة) */}
+                  <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/30 dark:bg-indigo-950/15 p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowVoucherDenominations((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 text-xs font-black text-indigo-800 dark:text-indigo-300 cursor-pointer"
+                      >
+                        <Banknote className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                        <span>
+                          {formType === "receipt"
+                            ? "تحديد فئات النقدية المستلمة (تُضاف للخزينة)"
+                            : "تحديد فئات النقدية المنصرفة (تُخصم من الخزينة)"}
+                        </span>
+                      </button>
+
+                      <div className="flex items-center gap-2">
+                        {hasAnyDenominations(formDenominations) && (() => {
+                          const bd = getDenominationBreakdown(formDenominations);
+                          return (
+                            <span className="text-[11px] font-mono tabular-nums font-black text-indigo-700 dark:text-indigo-300 bg-background border border-indigo-200 dark:border-indigo-800 px-2 py-0.5 rounded-lg">
+                              {bd.totalAmount.toLocaleString()} {formCurrency} ({bd.totalBundles} رزمة + {bd.totalLoose} ورقة)
+                            </span>
+                          );
+                        })()}
+                        <button
+                          type="button"
+                          onClick={() => setShowVoucherDenominations((prev) => !prev)}
+                          className="app-link underline text-[11px] font-black text-indigo-700 dark:text-indigo-400 cursor-pointer"
+                        >
+                          {showVoucherDenominations ? "إخفاء الفئات" : "إظهار جدول الفئات"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {showVoucherDenominations && (
+                      <DenominationBreakdownGrid
+                        counts={formDenominations}
+                        onChange={setFormDenominations}
+                        currency={formCurrency}
+                        mode={formType === "receipt" ? "receipt" : "payment"}
+                        availableCounts={
+                          formType === "payment" && formTreasuryId
+                            ? erpStore.getTreasuryDenominations(formTreasuryId, formCurrency)
+                            : undefined
+                        }
+                        targetAmount={Number(formAmount || 0)}
+                        onApplyTotalToAmount={(tot) => {
+                          setUserEditedPaidAmount(true);
+                          setFormAmount(String(tot));
+                        }}
+                        title={
+                          formType === "receipt"
+                            ? "فئات النقدية المستلمة — سند قبض"
+                            : "فئات النقدية المنصرفة — سند صرف"
+                        }
+                      />
+                    )}
                   </div>
 
                   {/* ROW 2: البند | الحساب المحاسبي | إجمالي الفاتورة (للآجل) */}
@@ -4742,7 +4831,7 @@ export function VouchersLedgerSection({
                     <div>
                       <span className="text-muted-foreground">البيان: </span>
                       <strong className="text-foreground">
-                        {printedVoucherAfterPost.description}
+                        {extractManualVoucherStatement(printedVoucherAfterPost.description) || "—"}
                       </strong>
                     </div>
                     {(printedVoucherAfterPost.supplier_name ||
@@ -4758,6 +4847,22 @@ export function VouchersLedgerSection({
                       </div>
                     )}
                   </div>
+
+                  {hasAnyDenominations(printedVoucherAfterPost.cash_denominations) && (
+                    <div className="bg-card p-3 rounded-xl border border-indigo-200 dark:border-indigo-800 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-black text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                        <Banknote className="w-4 h-4" />
+                        <span>
+                          {printedVoucherAfterPost.type === "receipt"
+                            ? "فئات النقدية المستلمة:"
+                            : "فئات النقدية المنصرفة:"}
+                        </span>
+                      </span>
+                      <span className="font-mono font-bold text-foreground">
+                        {formatDenominationsSummaryAr(printedVoucherAfterPost.cash_denominations)}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -4940,6 +5045,16 @@ export function VouchersLedgerSection({
                     </span>
                   </div>
                 )}
+                {hasAnyDenominations(formDenominations) && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground font-bold">
+                      {formType === "receipt" ? "الفئات المستلمة:" : "الفئات المنصرفة:"}
+                    </span>
+                    <span className="font-mono font-black text-indigo-700 dark:text-indigo-300 text-[11px]">
+                      {formatDenominationsSummaryAr(formDenominations)}
+                    </span>
+                  </div>
+                )}
                 {confirmAction === "post" && resolvedVoucherWhatsAppPhone && (
                   <label className="flex items-center justify-between gap-2 pt-1.5 border-t border-border cursor-pointer">
                     <span className="flex items-center gap-1.5 font-black text-emerald-700 dark:text-emerald-400">
@@ -5112,7 +5227,7 @@ export function VouchersLedgerSection({
                     statementRows.push({
                       date: v.created_at.slice(0, 10),
                       ref: v.reference_number || v.id.substring(0, 8),
-                      description: v.description || v.notes || "—",
+                      description: extractManualVoucherStatement(v.description) || v.notes || "—",
                       debit: isSup ? paidNow : invTotal,
                       credit: isSup ? invTotal : paidNow,
                       currency: v.currency || "EGP",

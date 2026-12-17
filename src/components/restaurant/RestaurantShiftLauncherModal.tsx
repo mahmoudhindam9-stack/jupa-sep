@@ -28,6 +28,7 @@ import {
   FileText,
   Landmark,
   Wallet,
+  RefreshCw,
 } from "lucide-react";
 import { erpStore, RestaurantShift, Employee } from "@/shared/services/erpStore";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
@@ -73,7 +74,8 @@ export function RestaurantShiftLauncherModal({
   const [selectedCashierType, setSelectedCashierType] = useState<"hr" | "manual">("hr");
   const [selectedHrEmployeeId, setSelectedHrEmployeeId] = useState<string>("");
   const [manualCashierName, setManualCashierName] = useState<string>("");
-  const [openingBalance, setOpeningBalance] = useState<string>("0");
+  const [openingBalanceUsd, setOpeningBalanceUsd] = useState<string>("0");
+  const [openingBalanceSsp, setOpeningBalanceSsp] = useState<string>("0");
   const [shiftExchangeRate, setShiftExchangeRate] = useState<string>("");
   const [shiftNotes, setShiftNotes] = useState<string>("");
   const [usdWalletSafeId, setUsdWalletSafeId] = useState<string>("");
@@ -83,7 +85,8 @@ export function RestaurantShiftLauncherModal({
   const [editingShift, setEditingShift] = useState<RestaurantShift | null>(null);
   const [editShiftNumber, setEditShiftNumber] = useState("");
   const [editCashierName, setEditCashierName] = useState("");
-  const [editOpeningBalance, setEditOpeningBalance] = useState("0");
+  const [editOpeningBalanceUsd, setEditOpeningBalanceUsd] = useState("0");
+  const [editOpeningBalanceSsp, setEditOpeningBalanceSsp] = useState("0");
   const [editExchangeRate, setEditExchangeRate] = useState("");
   const [editNotes, setEditNotes] = useState("");
 
@@ -111,10 +114,14 @@ export function RestaurantShiftLauncherModal({
       setCustomShiftNumber(
         `وردية مطعم #${shiftIndex} - ${new Date().toLocaleDateString("ar-EG")}`,
       );
-      setOpeningBalance("0");
+      setOpeningBalanceUsd("0");
+      setOpeningBalanceSsp("0");
       setShiftExchangeRate(referenceSspRate > 0 ? String(referenceSspRate) : "");
       setShiftNotes("");
-      const opWallets = erpStore.getRestaurantOperationalTreasuries();
+      const opWallets = erpStore.syncRestaurantOperationalTreasuriesWithActiveSafes({
+        autoMatch: true,
+        save: false,
+      });
       const usdW = opWallets.find((w) => w.currency === "USD");
       const sspW = opWallets.find((w) => w.currency === "SSP");
       setUsdWalletSafeId(usdW?.linked_real_treasury_id || "");
@@ -225,6 +232,9 @@ export function RestaurantShiftLauncherModal({
     const generatedAutoShiftId =
       autoShiftNumber || erpStore.generateUniqueRestaurantShiftNumber();
 
+    const parsedOpeningUsd = Math.max(0, Number(openingBalanceUsd) || 0);
+    const parsedOpeningSsp = Math.max(0, Math.round(Number(openingBalanceSsp) || 0));
+
     try {
       const newShift = erpStore.startNewRestaurantShift({
         auto_shift_number: generatedAutoShiftId,
@@ -242,7 +252,8 @@ export function RestaurantShiftLauncherModal({
           USD: usdWalletSafeId,
           SSP: sspWalletSafeId,
         },
-        opening_balance: Number(openingBalance) || 0,
+        opening_balance_usd: parsedOpeningUsd,
+        opening_balance_ssp: parsedOpeningSsp,
         opening_notes: shiftNotes.trim() || undefined,
         notes: shiftNotes.trim() || undefined,
       });
@@ -294,7 +305,8 @@ export function RestaurantShiftLauncherModal({
       erpStore.updateRestaurantShift(editingShift.id, {
         shift_number: editShiftNumber.trim(),
         cashier_name: editCashierName.trim(),
-        opening_balance: Number(editOpeningBalance) || 0,
+        opening_balance_usd: Math.max(0, Number(editOpeningBalanceUsd) || 0),
+        opening_balance_ssp: Math.max(0, Math.round(Number(editOpeningBalanceSsp) || 0)),
         exchange_rate: parsedEditRate,
         ssp_exchange_rate: parsedEditRate,
         notes: editNotes.trim() || undefined,
@@ -419,18 +431,56 @@ export function RestaurantShiftLauncherModal({
 
                       <div className="space-y-1.5">
                         <Label className="text-xs font-black text-foreground">
-                          الرصيد الافتتاحي (USD $)
+                          الرصيد الافتتاحي بالدولار (USD $)
                         </Label>
                         <Input
                           data-testid="cashier-shift-opening-balance-input"
                           type="number"
                           min="0"
                           step="any"
-                          value={openingBalance}
-                          onChange={(e) => setOpeningBalance(e.target.value)}
+                          value={openingBalanceUsd}
+                          onChange={(e) => setOpeningBalanceUsd(e.target.value)}
                           placeholder="0.00"
                           className="h-10 rounded-xl text-xs font-mono font-bold bg-background"
                         />
+                        {usdWalletSafeId && (() => {
+                          const linkedUsdSafe = (state.treasuries || []).find(
+                            (rt) => !rt.deleted && rt.id === usdWalletSafeId,
+                          );
+                          return linkedUsdSafe ? (
+                            <p className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">
+                              يُخصم تلقائياً من: {linkedUsdSafe.name_ar} (الرصيد:{" "}
+                              {Number(linkedUsdSafe.balance || 0).toLocaleString()} {linkedUsdSafe.currency})
+                            </p>
+                          ) : null;
+                        })()}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-black text-foreground">
+                          الرصيد الافتتاحي بالجنيه السوداني (SSP)
+                        </Label>
+                        <Input
+                          data-testid="cashier-shift-opening-balance-ssp-input"
+                          type="number"
+                          min="0"
+                          step="any"
+                          value={openingBalanceSsp}
+                          onChange={(e) => setOpeningBalanceSsp(e.target.value)}
+                          placeholder="0"
+                          className="h-10 rounded-xl text-xs font-mono font-bold bg-background border-blue-500/40"
+                        />
+                        {sspWalletSafeId && (() => {
+                          const linkedSspSafe = (state.treasuries || []).find(
+                            (rt) => !rt.deleted && rt.id === sspWalletSafeId,
+                          );
+                          return linkedSspSafe ? (
+                            <p className="text-[10px] font-bold text-blue-700 dark:text-blue-400">
+                              يُخصم تلقائياً من: {linkedSspSafe.name_ar} (الرصيد:{" "}
+                              {Number(linkedSspSafe.balance || 0).toLocaleString()} {linkedSspSafe.currency})
+                            </p>
+                          ) : null;
+                        })()}
                       </div>
 
                       <div className="space-y-1.5 sm:col-span-2">
@@ -505,14 +555,39 @@ export function RestaurantShiftLauncherModal({
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <Label className="text-xs font-black text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
                           <Landmark size={14} />
-                          <span>ربط محافظ عملات الكاشير بالخزن الخاصة بها (إلزامي قبل البدء) *</span>
+                          <span>ربط محافظ عملات الكاشير بالخزن الخاصة بها (تلقائي حسب العملة) *</span>
                         </Label>
-                        <Badge
-                          variant={usdWalletSafeId && sspWalletSafeId ? "default" : "destructive"}
-                          className="text-[10px]"
-                        >
-                          {usdWalletSafeId && sspWalletSafeId ? "مربوطة ✓" : "مطلوب الربط"}
-                        </Badge>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              const synced = erpStore.syncRestaurantOperationalTreasuriesWithActiveSafes({
+                                autoMatch: true,
+                                forceRematch: true,
+                                save: true,
+                              });
+                              setUsdWalletSafeId(
+                                synced.find((w) => w.currency === "USD")?.linked_real_treasury_id || "",
+                              );
+                              setSspWalletSafeId(
+                                synced.find((w) => w.currency === "SSP")?.linked_real_treasury_id || "",
+                              );
+                              toast.success("تمت مطابقة محافظ الدولار والسوداني مع خزائنها تلقائياً");
+                            }}
+                            className="h-6 px-2 rounded-lg text-[10px] font-bold gap-1 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                          >
+                            <RefreshCw size={11} />
+                            <span>ربط تلقائي بالعملة</span>
+                          </Button>
+                          <Badge
+                            variant={usdWalletSafeId && sspWalletSafeId ? "default" : "destructive"}
+                            className="text-[10px]"
+                          >
+                            {usdWalletSafeId && sspWalletSafeId ? "مربوطة ✓" : "مطلوب الربط"}
+                          </Badge>
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -638,7 +713,20 @@ export function RestaurantShiftLauncherModal({
                           <span>•</span>
                           <span className="flex items-center gap-1 font-mono font-bold text-emerald-600">
                             <DollarSign size={12} />
-                            {(shift.opening_balance || 0).toLocaleString()} USD
+                            {Number(
+                              shift.opening_balance_usd ??
+                                (shift.currency === "SSP" ? 0 : shift.opening_balance || 0),
+                            ).toLocaleString()}{" "}
+                            USD
+                            {Number(
+                              shift.opening_balance_ssp ??
+                                (shift.currency === "SSP" ? shift.opening_balance || 0 : 0),
+                            ) > 0
+                              ? ` + ${Number(
+                                  shift.opening_balance_ssp ??
+                                    (shift.currency === "SSP" ? shift.opening_balance || 0 : 0),
+                                ).toLocaleString()} SSP`
+                              : ""}
                           </span>
                           <span>•</span>
                           <span className="flex items-center gap-1 font-mono font-bold text-amber-600 dark:text-amber-400">
@@ -671,7 +759,18 @@ export function RestaurantShiftLauncherModal({
                                 setEditingShift(shift);
                                 setEditShiftNumber(shift.shift_number);
                                 setEditCashierName(shift.cashier_name);
-                                setEditOpeningBalance(String(shift.opening_balance || 0));
+                                setEditOpeningBalanceUsd(
+                                  String(
+                                    shift.opening_balance_usd ??
+                                      (shift.currency === "SSP" ? 0 : shift.opening_balance || 0),
+                                  ),
+                                );
+                                setEditOpeningBalanceSsp(
+                                  String(
+                                    shift.opening_balance_ssp ??
+                                      (shift.currency === "SSP" ? shift.opening_balance || 0 : 0),
+                                  ),
+                                );
                                 setEditExchangeRate(
                                   String(erpStore.getActiveRestaurantShiftSspRate(shift)),
                                 );
@@ -753,14 +852,29 @@ export function RestaurantShiftLauncherModal({
                   className="rounded-xl h-9 font-bold"
                 />
               </div>
-              <div>
-                <Label className="font-bold mb-1 block">الرصيد الافتتاحي (USD $)</Label>
-                <Input
-                  type="number"
-                  value={editOpeningBalance}
-                  onChange={(e) => setEditOpeningBalance(e.target.value)}
-                  className="rounded-xl h-9 font-mono font-bold"
-                />
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <Label className="font-bold mb-1 block">الرصيد الافتتاحي (USD $)</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={editOpeningBalanceUsd}
+                    onChange={(e) => setEditOpeningBalanceUsd(e.target.value)}
+                    className="rounded-xl h-9 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <Label className="font-bold mb-1 block">الرصيد الافتتاحي (SSP)</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={editOpeningBalanceSsp}
+                    onChange={(e) => setEditOpeningBalanceSsp(e.target.value)}
+                    className="rounded-xl h-9 font-mono font-bold"
+                  />
+                </div>
               </div>
               <div>
                 <Label className="font-bold mb-1 block">
