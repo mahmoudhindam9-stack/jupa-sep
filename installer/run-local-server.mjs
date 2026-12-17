@@ -591,16 +591,22 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
   }
 
   const releaseTag = String(latestRelease?.tag_name || "").replace(/^[vV]/, "").split("-")[0];
-  const appExecutable = String(process.env.RESTOCASH_EXECUTABLE_PATH || "").trim();
+  // electron-builder's Portable target runs an extracted inner app from TEMP.
+  // PORTABLE_EXECUTABLE_FILE is the actual user-facing Portable EXE that must
+  // be replaced; process.execPath alone would point at the temporary inner app.
+  const portableExecutablePath = String(process.env.PORTABLE_EXECUTABLE_FILE || "").trim();
+  const isPortableBuild =
+    Boolean(portableExecutablePath && path.isAbsolute(portableExecutablePath) && fs.existsSync(portableExecutablePath));
+  const appExecutable = isPortableBuild
+    ? portableExecutablePath
+    : String(process.env.RESTOCASH_EXECUTABLE_PATH || "").trim();
   if (!appExecutable || !path.isAbsolute(appExecutable) || !fs.existsSync(appExecutable)) {
-    throw new Error("تعذر تحديد ملف EXE المفتوح حاليًا لتحديثه في نفس المسار.");
+    throw new Error("تعذر تحديد ملف EXE الحقيقي المفتوح حاليًا لتحديثه في نفس المسار.");
   }
 
   // Keep the distribution type consistent. Portable installations must be
-  // replaced with the Portable artifact; installing Setup beside a Portable
-  // EXE would simply relaunch the old Portable copy and trigger the same
-  // update again on every launch.
-  const isPortableBuild = /portable/i.test(path.basename(appExecutable));
+  // replaced with the original Portable launcher; Setup installations must
+  // be upgraded in their existing installation directory.
   const artifactKind = isPortableBuild ? "Portable" : "Setup";
   const expectedAssetName = "Restocash-ERP-" + artifactKind + "-" + targetVersion + ".exe";
   const matchingRelease = releaseTag === targetVersion ? latestRelease : null;
@@ -680,14 +686,21 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
       "$ParentPid = " + parentPid,
       "$ServerPid = " + process.pid,
       "$HealthUrl = 'http://127.0.0.1:4173/api/health'",
+      "$PortableLauncherPid = 0",
       "function Write-UpdateLog([string]$Message) { Add-Content -LiteralPath $UpdateLog -Value ((Get-Date -Format o) + ' ' + $Message) -Encoding UTF8 }",
       "try {",
+      "  if ($IsPortable) {",
+      "    try { $PortableLauncher = Get-Process | Where-Object { $_.Path -and [System.IO.Path]::GetFullPath($_.Path) -eq $AppExePath } | Select-Object -First 1; if ($PortableLauncher) { $PortableLauncherPid = [int]$PortableLauncher.Id } } catch { Write-UpdateLog ('Could not identify Portable launcher PID: ' + $_.Exception.Message) }",
+      "  }",
       "  Write-UpdateLog ('Waiting for Restocash ERP to close before installing v' + $TargetVersion + ' (' + $(if ($IsPortable) { 'Portable' } else { 'Setup' }) + ').')",
       "  if (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue) {",
       "    try { Wait-Process -Id $ParentPid -Timeout 120 -ErrorAction Stop } catch { Stop-Process -Id $ParentPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }",
       "  }",
+      "  if ($IsPortable -and $PortableLauncherPid -gt 0 -and $PortableLauncherPid -ne $ParentPid) {",
+      "    try { Wait-Process -Id $PortableLauncherPid -Timeout 45 -ErrorAction Stop } catch { Stop-Process -Id $PortableLauncherPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }",
+      "  }",
       "  # The Electron parent normally stops its managed server on exit. Only stop",
-      "  # a listener left behind by the same packaged installation, never by name.",
+      "  # the exact child server process started by this desktop instance.",
       "  if ($ServerPid -gt 0) { Stop-Process -Id $ServerPid -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 2 }",
       "  if ($IsPortable) {",
       "    # Replace the exact Portable EXE that was launched. Do not install a",
