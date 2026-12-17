@@ -1759,7 +1759,7 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       return {
         ok: false,
         requiresAuthentication: true,
-        message: "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة لإكمال المزامنة.",
+        message: "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة لإكمال المزامنة (تم حذف البيانات قبل 16 ديسمبر محلياً).",
         mode: "local" as const,
         usersCount: erpStore.getUsers().length,
         employeesCount: (erpStore.getState().employees || []).length,

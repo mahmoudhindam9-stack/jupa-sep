@@ -1241,8 +1241,8 @@ export class ERPStore {
           return datePrefix < normalizedCutoff;
         }
       }
-      // Legacy records without any date are treated as pre-cutoff test records
-      return true;
+      // Records without any date are preserved (not treated as pre-cutoff)
+      return false;
     };
 
     const filterArray = <T,>(arr: T[] | undefined, fields: string[]) => {

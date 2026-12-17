@@ -2329,17 +2329,15 @@ function InventoryPage() {
                     </select>
                   </div>
 
-                  {!editing && (
-                    <div>
-                      <Label className="text-xs font-bold">الكمية الافتتاحية</Label>
-                      <Input
-                        className="mt-1.5 font-bold"
-                        type="number"
-                        value={form.quantity}
-                        onChange={(e) => setForm((s) => ({ ...s, quantity: e.target.value }))}
-                      />
-                    </div>
-                  )}
+                  <div>
+                    <Label className="text-xs font-bold">{editing ? "الكمية الحالية" : "الكمية الافتتاحية"}</Label>
+                    <Input
+                      className="mt-1.5 font-bold"
+                      type="number"
+                      value={form.quantity}
+                      onChange={(e) => setForm((s) => ({ ...s, quantity: e.target.value }))}
+                    />
+                  </div>
                 </div>
 
                 <DialogFooter className="flex gap-2 justify-end border-t border-border/40 pt-4 mt-4">
