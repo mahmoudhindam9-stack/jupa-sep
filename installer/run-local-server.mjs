@@ -1048,12 +1048,58 @@ async function checkAndApplyGitHubUpdates(options = {}) {
         };
       }
 
+      const portableExecutablePath = String(process.env.PORTABLE_EXECUTABLE_FILE || "").trim();
+      const isPortableBuild =
+        Boolean(
+          portableExecutablePath &&
+          path.isAbsolute(portableExecutablePath) &&
+          fs.existsSync(portableExecutablePath),
+        );
+
+      // Installed NSIS builds can replace only dist/, public/, and package.json.
+      // Portable builds unpack resources from the EXE into TEMP each launch, so
+      // their resources cannot persist and they still require a full launcher update.
+      if (process.platform === "win32" && !isPortableBuild) {
+        try {
+          const bundleUpdate = await applyPackagedAppUpdateBundle(
+            latestReleaseData,
+            effectiveRemoteVersion,
+          );
+          return {
+            ...bundleUpdate,
+            localVersion,
+            remoteVersion: effectiveRemoteVersion,
+            releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases/tag/v" + effectiveRemoteVersion,
+          };
+        } catch (bundleError) {
+          const message = bundleError?.message || String(bundleError || "App bundle is not ready.");
+          appendUpdaterLog("App-only bundle update not applied yet: " + message);
+          lastUpdateStatus = "app_bundle_not_ready";
+          if (!force) {
+            return {
+              updated: false,
+              packaged: true,
+              hasNewRelease: true,
+              reason: "app_bundle_not_ready",
+              message: "التحديث متاح، لكن حزمة التطبيق لم تصبح جاهزة أو تعذر التحقق منها. ستتم إعادة المحاولة تلقائياً.",
+              updateError: message,
+              localVersion,
+              remoteVersion: effectiveRemoteVersion,
+              releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases",
+            };
+          }
+        }
+      }
+
       if (!force) {
         return {
           updated: false,
           packaged: true,
           hasNewRelease: true,
-          reason: "packaged_exe_release_available",
+          reason: isPortableBuild ? "portable_exe_update_required" : "packaged_exe_release_available",
+          message: isPortableBuild
+            ? "هذه نسخة Portable؛ يلزم استبدال ملف EXE نفسه لأن ملفات التشغيل تُفك مؤقتاً عند كل تشغيل."
+            : "يلزم تحديث ملف EXE الأساسي لهذا الإصدار.",
           localVersion,
           remoteVersion: effectiveRemoteVersion,
           releaseUrl: "https://github.com/" + GITHUB_REPO + "/releases",
