@@ -29,8 +29,8 @@ export function verifyOfflineUserPassword(
   const canUseInitialTemporaryPassword =
     !stored &&
     isDefaultTemporaryPassword(supplied) &&
-    (user.must_change_password === true ||
-      (!user.password_changed_at && !hasCompletedPersonalPasswordChange));
+    !hasCompletedPersonalPasswordChange &&
+    (user.must_change_password === true || !user.password_changed_at);
 
   const storedPasswordMatches =
     Boolean(stored) &&
