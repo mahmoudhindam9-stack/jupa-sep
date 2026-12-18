@@ -1600,7 +1600,23 @@ export function VouchersLedgerSection({
   const hasEnteredVoucherData = Boolean(
     editingVoucher ||
       activeDraftId ||
+      formType !== "payment" ||
+      formDepartment !== "restaurant" ||
+      formCategory !== "شراء خامات ومواد" ||
+      formAccountCode !== "31010100" ||
       formCurrency !== "EGP" ||
+      formExchangeRate !== String(exchangeRates[formCurrency] || 1) ||
+      userEditedExchangeRateRef.current ||
+      formTreasuryId !== (resolveDefaultTreasuryForDepartment(formDepartment)?.id || "") ||
+      selectedSupplierId ||
+      selectedCustomerId ||
+      selectedEmployeeId ||
+      selectedMallShopId ||
+      isCustodyDisbursement ||
+      isSalaryDisbursement ||
+      isLoanDisbursement ||
+      isEventReservation ||
+      eventTitle.trim().length > 0 ||
       Number(formAmount) > 0 ||
       Number(formInvoiceTotal) > 0 ||
       formDescription.trim().length > 0 ||
