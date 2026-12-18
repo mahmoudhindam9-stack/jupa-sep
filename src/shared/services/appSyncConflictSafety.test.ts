@@ -247,4 +247,49 @@ describe("global ERP snapshot conflict safety", () => {
       true,
     );
   });
+  it("does not let an offline-only marker make a stale same-ID record beat the cloud version", async () => {
+    const sharedCreatedAt = "2026-12-18T07:00:00.000Z";
+    const fresh = erpStore.getDefaultState() as any;
+    fresh._updatedAt = Date.now() - 20_000;
+    fresh.productionResetEpoch = Number(fresh.productionResetEpoch || 0);
+    fresh.treasuries = [
+      {
+        id: "treasury-same-id",
+        name_ar: "Old local copy",
+        balance: 20,
+        created_at: sharedCreatedAt,
+      },
+    ];
+    fresh.vouchers = [];
+    fresh.deletedEntities = {};
+    erpStore.state = fresh;
+
+    // The device was offline, but it made no edits to this record.
+    localStorage.setItem("restocash_offline_pending_sync_v1", "1");
+    database.row = {
+      id: "global_erp_state",
+      updated_at: "2026-12-18T09:00:00.000Z",
+      state: {
+        _updatedAt: Date.now() - 5_000,
+        productionResetEpoch: Number(fresh.productionResetEpoch || 0),
+        deletedEntities: {},
+        treasuries: [
+          {
+            id: "treasury-same-id",
+            name_ar: "New cloud copy",
+            balance: 90,
+            created_at: sharedCreatedAt,
+          },
+        ],
+        vouchers: [],
+      },
+    };
+
+    const pulled = await pullGlobalErpStateFromSupabase({ force: true });
+    expect(pulled.ok).toBe(true);
+    const merged = erpStore.getState().treasuries.find((item: any) => item.id === "treasury-same-id");
+    expect(merged?.balance).toBe(90);
+    expect(merged?.name_ar).toBe("New cloud copy");
+  });
+
 });
