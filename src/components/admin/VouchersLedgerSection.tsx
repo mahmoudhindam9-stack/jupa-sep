@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { useBlocker } from "@tanstack/react-router";
 import {
   erpStore,
   Voucher,
@@ -422,6 +423,7 @@ export function VouchersLedgerSection({
     "select_type" | "select_dept" | "entry_form" | "print_preview"
   >("select_type");
   const [confirmAction, setConfirmAction] = useState<"cancel" | "draft" | "post" | null>(null);
+  const [isExitConfirmOpen, setIsExitConfirmOpen] = useState(false);
   const [printedVoucherAfterPost, setPrintedVoucherAfterPost] = useState<Voucher | null>(null);
   const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
   const [voucherDrafts, setVoucherDrafts] = useState<
@@ -683,6 +685,43 @@ export function VouchersLedgerSection({
     return treasuries[0];
   };
 
+  // Choose the dedicated USD / SSP treasury automatically when the currency changes.
+  // The treasury select remains available for intentional manual overrides.
+  const resolveDefaultTreasuryForCurrency = (currency: string): Treasury | undefined => {
+    const normalizedCurrency = String(currency || "").trim().toUpperCase();
+    const preferredAccountCode =
+      normalizedCurrency === "USD" ? "13010100" : normalizedCurrency === "SSP" ? "13010110" : "";
+    const preferredTreasuryId =
+      normalizedCurrency === "USD"
+        ? "tr-oracle-13010100"
+        : normalizedCurrency === "SSP"
+          ? "tr-oracle-13010110"
+          : "";
+    if (!preferredAccountCode) return undefined;
+
+    const matches = treasuries.filter(
+      (treasury) =>
+        !treasury.deleted &&
+        String(treasury.currency || "").trim().toUpperCase() === normalizedCurrency,
+    );
+    const currentBranchId = erpStore.getState().currentBranchId;
+    const branchMatches = matches.filter((treasury) => treasury.branch_id === currentBranchId);
+    return (
+      branchMatches.find(
+        (treasury) =>
+          treasury.account_code === preferredAccountCode || treasury.id === preferredTreasuryId,
+      ) ||
+      matches.find(
+        (treasury) =>
+          treasury.account_code === preferredAccountCode || treasury.id === preferredTreasuryId,
+      ) ||
+      branchMatches.find((treasury) => treasury.type === "cash") ||
+      matches.find((treasury) => treasury.type === "cash") ||
+      branchMatches[0] ||
+      matches[0]
+    );
+  };
+
   const resetWizardToStart = () => {
     setEditingVoucher(null);
     setActiveDraftId(null);
@@ -773,11 +812,16 @@ export function VouchersLedgerSection({
 
     const defTr = resolveDefaultTreasuryForDepartment(chosenDept);
     if (defTr) {
-      setFormTreasuryId(defTr.id);
+      const nextCurrency = userLockedCurrencyRef.current
+        ? formCurrency
+        : defTr.currency === "MULTI"
+          ? "EGP"
+          : defTr.currency || "EGP";
+      const currencyTreasury = resolveDefaultTreasuryForCurrency(nextCurrency);
+      setFormTreasuryId(currencyTreasury?.id || defTr.id);
       if (!userLockedCurrencyRef.current) {
-        const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
-        setFormCurrency(curr);
-        setFormExchangeRate(String(exchangeRates[curr] || 1));
+        setFormCurrency(nextCurrency);
+        setFormExchangeRate(String(exchangeRates[nextCurrency] || 1));
       }
     }
     setWizardStep("entry_form");
@@ -862,8 +906,9 @@ export function VouchersLedgerSection({
 
     const defTr = resolveDefaultTreasuryForDepartment(defaultDept);
     if (defTr) {
-      setFormTreasuryId(defTr.id);
       const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
+      const currencyTreasury = resolveDefaultTreasuryForCurrency(curr);
+      setFormTreasuryId(currencyTreasury?.id || defTr.id);
       setFormCurrency(curr);
       setFormExchangeRate(String(exchangeRates[curr] || 1));
     }
@@ -1033,11 +1078,16 @@ export function VouchersLedgerSection({
     if (!editingVoucher) {
       const defTr = resolveDefaultTreasuryForDepartment(newDept);
       if (defTr) {
-        setFormTreasuryId(defTr.id);
+        const nextCurrency = userLockedCurrencyRef.current
+          ? formCurrency
+          : defTr.currency === "MULTI"
+            ? "EGP"
+            : defTr.currency || "EGP";
+        const currencyTreasury = resolveDefaultTreasuryForCurrency(nextCurrency);
+        setFormTreasuryId(currencyTreasury?.id || defTr.id);
         if (!userLockedCurrencyRef.current) {
-          const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
-          setFormCurrency(curr);
-          setFormExchangeRate(String(exchangeRates[curr] || 1));
+          setFormCurrency(nextCurrency);
+          setFormExchangeRate(String(exchangeRates[nextCurrency] || 1));
         }
       }
     }
@@ -1075,6 +1125,9 @@ export function VouchersLedgerSection({
     userEditedExchangeRateRef.current = false;
     setFormCurrency(curr);
     setFormExchangeRate(String(exchangeRates[curr] || 1));
+
+    const matchingTreasury = resolveDefaultTreasuryForCurrency(curr);
+    if (matchingTreasury) setFormTreasuryId(matchingTreasury.id);
   };
 
   // Inline Category Creation
@@ -1612,6 +1665,92 @@ export function VouchersLedgerSection({
     toast.success("تم حفظ السند كمسودة بنجاح ويمكنك استكماله في أي وقت");
   };
 
+  const hasUnsavedVoucherFormData =
+    Number(formAmount) > 0 ||
+    Number(formInvoiceTotal) > 0 ||
+    formDescription.trim().length > 0 ||
+    formBeneficiary.trim().length > 0 ||
+    formNotes.trim().length > 0 ||
+    formAttachment.trim().length > 0 ||
+    selectedSupplierId.length > 0 ||
+    selectedCustomerId.length > 0 ||
+    selectedEmployeeId.length > 0 ||
+    selectedMallShopId.length > 0 ||
+    purchaseItems.length > 0 ||
+    hasAnyDenominations(formDenominations);
+
+  const shouldProtectVoucherExit =
+    (mode === "operations" || isAddModalOpen) &&
+    wizardStep === "entry_form" &&
+    hasUnsavedVoucherFormData;
+
+  const voucherExitBlocker = useBlocker({
+    shouldBlockFn: () => shouldProtectVoucherExit,
+    withResolver: true,
+    enableBeforeUnload: false,
+  });
+
+  useEffect(() => {
+    if (voucherExitBlocker?.status === "blocked") setIsExitConfirmOpen(true);
+  }, [voucherExitBlocker?.status]);
+
+  useEffect(() => {
+    if (!shouldProtectVoucherExit) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "يوجد سند غير محفوظ. هل تريد الخروج؟";
+      return event.returnValue;
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [shouldProtectVoucherExit]);
+
+  const handleStayOnVoucher = () => {
+    setIsExitConfirmOpen(false);
+    if (voucherExitBlocker?.status === "blocked" && typeof voucherExitBlocker.reset === "function") {
+      voucherExitBlocker.reset();
+    }
+  };
+
+  const handleExitAndDiscardVoucher = () => {
+    const navigationIsBlocked = voucherExitBlocker?.status === "blocked";
+    setIsExitConfirmOpen(false);
+    if (navigationIsBlocked && typeof voucherExitBlocker.proceed === "function") {
+      voucherExitBlocker.proceed();
+      return;
+    }
+    if (mode !== "operations") {
+      setIsAddModalOpen(false);
+      setEditingVoucher(null);
+      onModalClosed?.();
+    } else {
+      resetWizardToStart();
+    }
+  };
+
+  const handleExitAndSaveVoucherDraft = () => {
+    const navigationIsBlocked = voucherExitBlocker?.status === "blocked";
+    handleExecuteSaveDraft();
+    setIsExitConfirmOpen(false);
+    if (navigationIsBlocked && typeof voucherExitBlocker.proceed === "function") {
+      voucherExitBlocker.proceed();
+    }
+  };
+
+  const handleRequestExitVoucher = () => {
+    if (shouldProtectVoucherExit) {
+      setIsExitConfirmOpen(true);
+      return;
+    }
+    if (mode !== "operations") {
+      setIsAddModalOpen(false);
+      setEditingVoucher(null);
+      onModalClosed?.();
+    } else {
+      resetWizardToStart();
+    }
+  };
+
   const validateVoucherBeforePost = (): boolean => {
     if (computedInvoiceTotal <= 0 && computedPaidAmount <= 0) {
       toast.error(
@@ -1667,7 +1806,8 @@ export function VouchersLedgerSection({
 
   const handleRequestPost = () => {
     if (!validateVoucherBeforePost()) return;
-    setConfirmAction("post");
+    // The save action posts the voucher and its linked journal before opening the print view.
+    handleSaveDocument(true);
   };
 
   // Save Document (Create or Update) and Transition to Print View
@@ -1898,6 +2038,7 @@ export function VouchersLedgerSection({
         if (shouldPrintAfterSave) {
           setPrintedVoucherAfterPost(updated);
           setWizardStep("print_preview");
+          handlePrintSingleVoucher(updated);
         } else {
           setIsAddModalOpen(false);
         }
@@ -2081,6 +2222,7 @@ export function VouchersLedgerSection({
         if (shouldPrintAfterSave) {
           setPrintedVoucherAfterPost(created);
           setWizardStep("print_preview");
+          handlePrintSingleVoucher(created);
         } else {
           resetWizardToStart();
         }
@@ -3302,10 +3444,7 @@ export function VouchersLedgerSection({
                 {mode !== "operations" && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsAddModalOpen(false);
-                      setEditingVoucher(null);
-                    }}
+                    onClick={handleRequestExitVoucher}
                     className="btn-uniform-close mr-2 px-2.5 py-1 rounded-lg text-xs font-black cursor-pointer"
                   >
                     إغلاق ✕
@@ -4861,7 +5000,7 @@ export function VouchersLedgerSection({
                       className="btn-uniform-save px-6 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
                     >
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>حفظ وترحيل</span>
+                      <span>حفظ وطباعة</span>
                     </button>
                   </div>
                 </div>
@@ -5036,15 +5175,22 @@ export function VouchersLedgerSection({
 
                     <button
                       type="button"
+                      onClick={() => handlePrintSingleVoucher(printedVoucherAfterPost)}
+                      className="btn-uniform-print px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>طباعة مرة أخرى</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
-                        handlePrintSingleVoucher(printedVoucherAfterPost);
                         resetWizardToStart();
                         if (mode !== "operations") setIsAddModalOpen(false);
                       }}
-                      className="btn-uniform-print px-6 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
+                      className="btn-uniform-save px-6 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
                     >
-                      <Printer className="w-4 h-4" />
-                      <span>طباعة السند والبدء بسند جديد</span>
+                      <Plus className="w-4 h-4" />
+                      <span>إصدار سند جديد</span>
                     </button>
                   </div>
                 </div>
@@ -5225,6 +5371,31 @@ export function VouchersLedgerSection({
                   تأكيد الحفظ والترحيل
                 </button>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isExitConfirmOpen && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm z-[70] flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-2xl space-y-4" dir="rtl">
+            <div className="flex items-center gap-2 border-b border-border pb-3">
+              <AlertCircle className="h-5 w-5 text-amber-600" />
+              <h3 className="text-base font-black text-foreground">تأكيد الخروج من السند</h3>
+            </div>
+            <p className="text-sm leading-7 text-muted-foreground">
+              السند الحالي لم يتم حفظه أو اعتماده بعد. هل تريد البقاء والعمل عليه، أم حفظه كمسودة، أم الخروج وتجاهل التعديلات؟
+            </p>
+            <div className="flex flex-col gap-2">
+              <button type="button" onClick={handleStayOnVoucher} className="btn-uniform-close w-full rounded-xl px-4 py-2.5 text-sm font-bold">
+                البقاء في السند
+              </button>
+              <button type="button" onClick={handleExitAndSaveVoucherDraft} className="btn-uniform-draft w-full rounded-xl px-4 py-2.5 text-sm font-black">
+                الخروج مع حفظ السند كمسودة
+              </button>
+              <button type="button" onClick={handleExitAndDiscardVoucher} className="w-full rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-sm font-black text-red-700 dark:text-red-300">
+                الخروج وتجاهل السند
+              </button>
             </div>
           </div>
         </div>
