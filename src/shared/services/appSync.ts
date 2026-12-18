@@ -46,6 +46,9 @@ let isRealtimeSubscribed = false;
 let hasCloudSession = false;
 let lastPushedGlobalFingerprint = "";
 let lastRemoteGlobalUpdatedAt = "";
+let remoteGlobalRowExists: boolean | null = null;
+let hasConfirmedRemoteSnapshot = false;
+let lastCloudSessionUserId = "";
 let lastLinkedProfileUserId = "";
 let lastFocusCloudSyncAt = 0;
 let hasLocalUnsyncedMutation = false;
@@ -62,6 +65,9 @@ function computePayloadFingerprint(payload: Record<string, any>): string {
 export function resetCloudSyncCaches(): void {
   lastPushedGlobalFingerprint = "";
   lastRemoteGlobalUpdatedAt = "";
+  remoteGlobalRowExists = null;
+  hasConfirmedRemoteSnapshot = false;
+  lastCloudSessionUserId = "";
   lastLinkedProfileUserId = "";
   hasLocalUnsyncedMutation = false;
 }
@@ -1253,55 +1259,156 @@ export function applyIncomingErpPayload(
   }
 }
 
-async function pushGlobalErpStateToSupabase(options?: { force?: boolean }): Promise<boolean> {
+type GlobalPullResult = {
+  ok: boolean;
+  applied: boolean;
+  exists: boolean;
+  updatedAt: string | null;
+  reason?: string;
+};
+
+type GlobalPushResult = {
+  ok: boolean;
+  conflict: boolean;
+  skipped?: boolean;
+  reason?: string;
+};
+
+export async function pushGlobalErpStateToSupabase(
+  options?: { force?: boolean },
+): Promise<GlobalPushResult> {
   try {
     const {
       data: { session },
     } = await supabase.auth.getSession();
     hasCloudSession = Boolean(session?.user?.id);
-    if (!session?.user?.id) return false;
+    if (!session?.user?.id) {
+      return { ok: false, conflict: false, reason: "missing-session" };
+    }
+
+    // A device may never write a global snapshot until it has successfully read the current
+    // cloud revision (or confirmed that no global row exists). This blocks empty/stale startup
+    // snapshots from replacing a populated database.
+    if (!hasConfirmedRemoteSnapshot || remoteGlobalRowExists === null) {
+      return { ok: false, conflict: false, reason: "cloud-snapshot-not-confirmed" };
+    }
+    if (lastCloudSessionUserId && lastCloudSessionUserId !== session.user.id) {
+      return { ok: false, conflict: false, reason: "cloud-session-changed" };
+    }
 
     const payload = buildCompactErpPayload();
     const fingerprint = computePayloadFingerprint(payload);
     if (!options?.force && fingerprint === lastPushedGlobalFingerprint && !hasLocalUnsyncedMutation) {
-      return false;
+      return { ok: true, conflict: false, skipped: true };
     }
 
     const nowIso = new Date().toISOString();
-    const { error } = await (supabase as any).from("erp_store_state").upsert(
-      {
-        id: GLOBAL_ERP_STATE_ROW_ID,
-        state: payload,
-        updated_at: nowIso,
-        updated_by: session.user.id,
-      },
-      { onConflict: "id" },
-    );
-    if (error) {
-      console.warn("[AppSync] Cloud ERP state upload failed:", error.message || error.code || "Unknown Supabase error");
-      return false;
+    const row = {
+      id: GLOBAL_ERP_STATE_ROW_ID,
+      state: payload,
+      updated_at: nowIso,
+      updated_by: session.user.id,
+    };
+
+    if (remoteGlobalRowExists) {
+      let updateQuery = (supabase as any)
+        .from("erp_store_state")
+        .update({
+          state: row.state,
+          updated_at: row.updated_at,
+          updated_by: row.updated_by,
+        })
+        .eq("id", GLOBAL_ERP_STATE_ROW_ID);
+
+      // Compare-and-swap: the update can only succeed against the exact revision we pulled.
+      updateQuery = lastRemoteGlobalUpdatedAt
+        ? updateQuery.eq("updated_at", lastRemoteGlobalUpdatedAt)
+        : updateQuery.is("updated_at", null);
+
+      const { data, error } = await updateQuery.select("id, updated_at").maybeSingle();
+      if (error) {
+        console.warn("[AppSync] Conditional cloud ERP update failed:", error.message || error.code || "Unknown Supabase error");
+        return {
+          ok: false,
+          conflict: error.code === "23505" || error.code === "PGRST116",
+          reason: error.message || "conditional-update-failed",
+        };
+      }
+      if (!data?.id) {
+        // Another device wrote after our pull. Do not retry with this stale payload.
+        return { ok: false, conflict: true, reason: "cloud-revision-changed" };
+      }
+      lastRemoteGlobalUpdatedAt = String(data.updated_at || nowIso);
+    } else {
+      // If no global row existed when we pulled, INSERT rather than UPSERT. A concurrent
+      // first writer wins; the loser must pull and merge before trying again.
+      const { data, error } = await (supabase as any)
+        .from("erp_store_state")
+        .insert(row)
+        .select("id, updated_at")
+        .maybeSingle();
+      if (error) {
+        const conflict = error.code === "23505";
+        return {
+          ok: false,
+          conflict,
+          reason: error.message || "initial-insert-failed",
+        };
+      }
+      if (!data?.id) {
+        return { ok: false, conflict: true, reason: "initial-insert-not-confirmed" };
+      }
+      lastRemoteGlobalUpdatedAt = String(data.updated_at || nowIso);
     }
+
+    remoteGlobalRowExists = true;
+    hasConfirmedRemoteSnapshot = true;
     lastPushedGlobalFingerprint = fingerprint;
-    lastRemoteGlobalUpdatedAt = nowIso;
-    hasLocalUnsyncedMutation = false;
-    return true;
-  } catch {
-    return false;
+
+    // Keep edits made while the network request was in flight queued for the next protected sync.
+    const currentFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+    hasLocalUnsyncedMutation = currentFingerprint !== fingerprint;
+    if (hasLocalUnsyncedMutation) {
+      setPendingOfflineChanges(true);
+    }
+    return { ok: true, conflict: false };
+  } catch (error: any) {
+    return {
+      ok: false,
+      conflict: false,
+      reason: String(error?.message || "cloud-write-exception"),
+    };
   }
 }
 
-async function pullGlobalErpStateFromSupabase(options?: { force?: boolean }): Promise<boolean> {
+export async function pullGlobalErpStateFromSupabase(
+  options?: { force?: boolean },
+): Promise<GlobalPullResult> {
   try {
-    // Lightweight metadata check first (~120 bytes) to avoid re-downloading multi-MB JSONB when unchanged
-    if (!options?.force && lastRemoteGlobalUpdatedAt) {
+    // The metadata shortcut is valid only after this client has confirmed a full cloud read.
+    if (
+      !options?.force &&
+      hasConfirmedRemoteSnapshot &&
+      remoteGlobalRowExists &&
+      lastRemoteGlobalUpdatedAt
+    ) {
       const { data: metaRow, error: metaErr } = await (supabase as any)
         .from("erp_store_state")
         .select("id, updated_at")
         .eq("id", GLOBAL_ERP_STATE_ROW_ID)
         .maybeSingle();
 
-      if (!metaErr && metaRow?.updated_at && metaRow.updated_at === lastRemoteGlobalUpdatedAt) {
-        return false;
+      if (
+        !metaErr &&
+        metaRow?.id === GLOBAL_ERP_STATE_ROW_ID &&
+        String(metaRow.updated_at || "") === lastRemoteGlobalUpdatedAt
+      ) {
+        return {
+          ok: true,
+          applied: false,
+          exists: true,
+          updatedAt: lastRemoteGlobalUpdatedAt,
+        };
       }
     }
 
@@ -1311,32 +1418,69 @@ async function pullGlobalErpStateFromSupabase(options?: { force?: boolean }): Pr
       .eq("id", GLOBAL_ERP_STATE_ROW_ID)
       .maybeSingle();
 
+    if (error) {
+      hasConfirmedRemoteSnapshot = false;
+      remoteGlobalRowExists = null;
+      return { ok: false, applied: false, exists: false, updatedAt: null, reason: error.message || "cloud-read-failed" };
+    }
+
     let resolvedRow = globalRow;
-    if (!error && !resolvedRow) {
-      // Legacy fallback only when global_erp_state does not exist yet
-      const { data: fallbackRow } = await (supabase as any)
+    if (!resolvedRow) {
+      // Legacy fallback only when global_erp_state does not exist yet.
+      const { data: fallbackRow, error: fallbackError } = await (supabase as any)
         .from("erp_store_state")
         .select("id, state, updated_at")
         .eq("id", "default")
         .maybeSingle();
+      if (fallbackError) {
+        hasConfirmedRemoteSnapshot = false;
+        remoteGlobalRowExists = null;
+        return { ok: false, applied: false, exists: false, updatedAt: null, reason: fallbackError.message || "legacy-cloud-read-failed" };
+      }
       resolvedRow = fallbackRow;
     }
 
-    if (error || !resolvedRow?.state || typeof resolvedRow.state !== "object") {
-      return false;
+    if (!resolvedRow) {
+      // A genuinely empty cloud is different from a failed read. Record the confirmed absence;
+      // the next writer may INSERT once, but never UPSERT over an unknown row.
+      remoteGlobalRowExists = false;
+      lastRemoteGlobalUpdatedAt = "";
+      hasConfirmedRemoteSnapshot = true;
+      return { ok: true, applied: false, exists: false, updatedAt: null };
     }
 
-    if (resolvedRow.updated_at) {
-      lastRemoteGlobalUpdatedAt = String(resolvedRow.updated_at);
+    if (!resolvedRow.state || typeof resolvedRow.state !== "object") {
+      hasConfirmedRemoteSnapshot = false;
+      remoteGlobalRowExists = null;
+      return { ok: false, applied: false, exists: true, updatedAt: null, reason: "invalid-cloud-state" };
     }
 
+    const revision = resolvedRow.updated_at ? String(resolvedRow.updated_at) : "";
     const applied = applyIncomingErpPayload(resolvedRow.state);
+    // A false return can mean a deliberately rejected stale pre-reset payload. The read itself
+    // still succeeded and its revision is safe for compare-and-swap.
+    remoteGlobalRowExists = resolvedRow.id === GLOBAL_ERP_STATE_ROW_ID;
+    lastRemoteGlobalUpdatedAt = revision;
+    hasConfirmedRemoteSnapshot = true;
     if (applied && !hasLocalUnsyncedMutation) {
       lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
     }
-    return applied;
-  } catch {
-    return false;
+    return {
+      ok: true,
+      applied,
+      exists: remoteGlobalRowExists,
+      updatedAt: revision || null,
+    };
+  } catch (error: any) {
+    hasConfirmedRemoteSnapshot = false;
+    remoteGlobalRowExists = null;
+    return {
+      ok: false,
+      applied: false,
+      exists: false,
+      updatedAt: null,
+      reason: String(error?.message || "cloud-read-exception"),
+    };
   }
 }
 
