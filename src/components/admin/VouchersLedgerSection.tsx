@@ -5199,15 +5199,22 @@ export function VouchersLedgerSection({
 
                     <button
                       type="button"
+                      onClick={() => handlePrintSingleVoucher(printedVoucherAfterPost)}
+                      className="btn-uniform-print px-4 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>طباعة مرة أخرى</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
-                        handlePrintSingleVoucher(printedVoucherAfterPost);
                         resetWizardToStart();
                         if (mode !== "operations") setIsAddModalOpen(false);
                       }}
-                      className="btn-uniform-print px-6 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
+                      className="btn-uniform-save px-6 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 shadow-md cursor-pointer"
                     >
-                      <Printer className="w-4 h-4" />
-                      <span>إعادة طباعة السند والبدء بسند جديد</span>
+                      <Plus className="w-4 h-4" />
+                      <span>إصدار سند جديد</span>
                     </button>
                   </div>
                 </div>
