@@ -106,19 +106,19 @@ export function calculatePosCashSettlement(
   let isChangeValid = true;
   let changeExcessUsd = 0;
 
-  if (overpaymentUsd > 0 && hasManualChangeAmount) {
+  if (hasManualChangeAmount) {
     if (changeCurrency === "USD") {
       changeUsd = round2(manualChangeAmount);
       changeExcessUsd = round2(Math.max(0, changeUsd - changeDueUsd));
       isChangeValid = changeExcessUsd <= toleranceUsd;
       const remainingChangeUsd = Math.max(0, changeDueUsd - changeUsd);
-      changeSsp = Math.round(remainingChangeUsd * sspRate);
+      changeSsp = overpaymentUsd > 0 ? Math.round(remainingChangeUsd * sspRate) : 0;
     } else {
       changeSsp = Math.round(manualChangeAmount);
       const remainingChangeUsd = changeDueUsd - changeSsp / sspRate;
       changeExcessUsd = round2(Math.max(0, -remainingChangeUsd));
       isChangeValid = changeExcessUsd <= toleranceUsd;
-      changeUsd = round2(Math.max(0, remainingChangeUsd));
+      changeUsd = overpaymentUsd > 0 ? round2(Math.max(0, remainingChangeUsd)) : 0;
     }
   } else if (overpaymentUsd > 0) {
     // Backward-compatible default: return the complete amount in the preferred currency.
