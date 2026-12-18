@@ -761,44 +761,13 @@ function Index() {
     };
   }, []);
 
-  // Financial rates & fees linked directly to receiptSettings
-  const taxRatePercent = receiptSettings.defaultTaxRate ?? 14;
-  const enableTax = receiptSettings.enableTax ?? true;
-
+  // Cashier checkout keeps only direct cash / percentage discounts.
   const [discountType, setDiscountType] = useState<"percent" | "fixed">(
     () => receiptSettings.defaultDiscountType ?? "percent",
   );
   const [discountValue, setDiscountValue] = useState<number>(
     () => receiptSettings.defaultDiscountValue ?? 0,
   );
-
-  const dineInServiceRate = receiptSettings.dineInServiceRate ?? 12;
-  const enableDineInService = receiptSettings.enableDineInService ?? true;
-
-  const deliveryFeeValue = receiptSettings.deliveryFee ?? 20;
-  const enableDeliveryFee = receiptSettings.enableDeliveryFee ?? true;
-
-  const handleDineInServiceRateChange = (newRate: number) => {
-    const rate = Math.max(0, isNaN(newRate) ? 0 : newRate);
-    const updated = { ...getReceiptDesignSettings(), dineInServiceRate: rate };
-    saveReceiptDesignSettings(updated);
-  };
-
-  const handleEnableDineInServiceChange = (enabled: boolean) => {
-    const updated = { ...getReceiptDesignSettings(), enableDineInService: enabled };
-    saveReceiptDesignSettings(updated);
-  };
-
-  const handleDeliveryFeeChange = (val: number) => {
-    const fee = Math.max(0, isNaN(val) ? 0 : val);
-    const updated = { ...getReceiptDesignSettings(), deliveryFee: fee };
-    saveReceiptDesignSettings(updated);
-  };
-
-  const handleEnableDeliveryFeeChange = (enabled: boolean) => {
-    const updated = { ...getReceiptDesignSettings(), enableDeliveryFee: enabled };
-    saveReceiptDesignSettings(updated);
-  };
 
   const itemsSubtotal = cart.reduce(
     (acc, c) => acc + getLineUnitPrice(c.item.price, c.selectedAdditions) * c.quantity,
@@ -818,28 +787,13 @@ function Index() {
   discountAmount = Math.min(discountAmount, itemsSubtotal);
   const subtotalAfterDiscount = itemsSubtotal - discountAmount;
 
-  // Service Charges
-  let dineInServiceAmount = 0;
-  if (orderType === "dine_in" && enableDineInService && dineInServiceRate > 0) {
-    dineInServiceAmount = (subtotalAfterDiscount * dineInServiceRate) / 100;
-  }
-
-  let deliveryServiceAmount = 0;
-  if (orderType === "delivery" && enableDeliveryFee && deliveryFeeValue > 0) {
-    deliveryServiceAmount =
-      effectiveCurrency === "USD" ? deliveryFeeValue : deliveryFeeValue / effectiveCheckoutRate;
-  }
-
-  const taxableAmount = subtotalAfterDiscount + dineInServiceAmount + deliveryServiceAmount;
-
-  // Tax Calculation
-  let tax = 0;
-  if (enableTax && taxRatePercent > 0) {
-    tax = (taxableAmount * taxRatePercent) / 100;
-  }
+  // No service, delivery surcharge or tax is added at the cashier.
+  const dineInServiceAmount = 0;
+  const deliveryServiceAmount = 0;
+  const tax = 0;
 
   const subTotal = itemsSubtotal;
-  const total = taxableAmount + tax;
+  const total = subtotalAfterDiscount;
   const itemCount = cart.reduce((a, c) => a + c.quantity, 0);
 
   // Initialize multi-currency cash inputs when opening checkout
@@ -1091,9 +1045,9 @@ function Index() {
 
       const finalSubtotal = Number(subTotal.toFixed(2));
       const finalDiscount = Number(discountAmount.toFixed(2));
-      const finalServiceFee = Number(dineInServiceAmount.toFixed(2));
-      const finalDeliveryFee = Number(deliveryServiceAmount.toFixed(2));
-      const finalTax = Number(tax.toFixed(2));
+      const finalServiceFee = 0;
+      const finalDeliveryFee = 0;
+      const finalTax = 0;
       const finalTotal = Number(total.toFixed(2));
 
       const paymentSubtotal = Number((finalSubtotal * txRate).toFixed(2));
@@ -1103,13 +1057,6 @@ function Index() {
       if (finalDiscount > 0)
         finalNotes +=
           (finalNotes ? " | " : "") + "الخصم: " + (finalDiscount * txRate).toFixed(2);
-      if (finalServiceFee > 0)
-        finalNotes +=
-          (finalNotes ? " | " : "") + "خدمة صالة: " + (finalServiceFee * txRate).toFixed(2);
-      if (finalDeliveryFee > 0)
-        finalNotes +=
-          (finalNotes ? " | " : "") + "رسوم توصيل: " + (finalDeliveryFee * txRate).toFixed(2);
-
       const payload = {
         subtotal: finalSubtotal,
         tax: finalTax,
@@ -1528,7 +1475,7 @@ function Index() {
         discount: finalDiscount,
         service_fee: finalServiceFee,
         delivery_fee: finalDeliveryFee,
-        tax_rate: taxRatePercent,
+        tax_rate: 0,
       } as unknown as CompletedOrder;
     },
     onSuccess: (order) => {
@@ -2247,9 +2194,8 @@ function Index() {
                     />
                   </div>
 
-                  {/* Discount, Tax & Service Charges Section */}
+                  {/* Discount Only */}
                   <div className="space-y-2 p-2.5 rounded-xl bg-muted/40 border border-border/70">
-                    {/* Discount Controls */}
                     <div className="flex items-center justify-between gap-2">
                       <Label className="text-xs font-bold shrink-0">
                         {lang === "ar" ? "الخصم المباشر:" : "Discount:"}
@@ -2274,98 +2220,25 @@ function Index() {
                         <input
                           type="number"
                           min="0"
+                          max={discountType === "percent" ? 100 : undefined}
                           step="1"
                           value={discountValue}
                           onChange={(e) =>
-                            setDiscountValue(Math.max(0, parseFloat(e.target.value) || 0))
+                            setDiscountValue(
+                              Math.max(
+                                0,
+                                discountType === "percent"
+                                  ? Math.min(100, parseFloat(e.target.value) || 0)
+                                  : parseFloat(e.target.value) || 0,
+                              ),
+                            )
                           }
                           className="w-16 h-7 rounded-lg border border-input bg-background px-1.5 text-xs font-mono font-bold text-center"
                           placeholder="0"
                         />
                       </div>
                     </div>
-
-                    {/* Dine-in Service Charge Control */}
-                    {orderType === "dine_in" && (
-                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="checkbox"
-                            id="enable-dinein-service"
-                            checked={enableDineInService}
-                            onChange={(e) => handleEnableDineInServiceChange(e.target.checked)}
-                            className="rounded border-input text-primary focus:ring-primary w-3.5 h-3.5"
-                          />
-                          <Label
-                            htmlFor="enable-dinein-service"
-                            className="text-xs font-bold cursor-pointer"
-                          >
-                            {lang === "ar" ? "خدمة الصالة (%):" : "Dine-in Service (%):"}
-                          </Label>
-                        </div>
-                        {enableDineInService && (
-                          <input
-                            type="number"
-                            min="0"
-                            max="100"
-                            step="0.5"
-                            value={dineInServiceRate}
-                            onChange={(e) =>
-                              handleDineInServiceRateChange(parseFloat(e.target.value) || 0)
-                            }
-                            className="w-16 h-7 rounded-lg border border-input bg-background px-1.5 text-xs font-mono font-bold text-center"
-                            placeholder="12"
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {/* Delivery Fee Control */}
-                    {orderType === "delivery" && (
-                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="checkbox"
-                            id="enable-delivery-fee"
-                            checked={enableDeliveryFee}
-                            onChange={(e) => handleEnableDeliveryFeeChange(e.target.checked)}
-                            className="rounded border-input text-primary focus:ring-primary w-3.5 h-3.5"
-                          />
-                          <Label
-                            htmlFor="enable-delivery-fee"
-                            className="text-xs font-bold cursor-pointer"
-                          >
-                            {lang === "ar"
-                              ? `رسوم التوصيل (${effectiveCurrency}):`
-                              : `Delivery Fee (${effectiveCurrency}):`}
-                          </Label>
-                        </div>
-                        {enableDeliveryFee && (
-                          <input
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={deliveryFeeValue}
-                            onChange={(e) =>
-                              handleDeliveryFeeChange(parseFloat(e.target.value) || 0)
-                            }
-                            className="w-16 h-7 rounded-lg border border-input bg-background px-1.5 text-xs font-mono font-bold text-center"
-                            placeholder="20"
-                          />
-                        )}
-                      </div>
-                    )}
-
-                    {/* Tax Rate Info */}
-                    <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-1.5 text-[11px] text-muted-foreground">
-                      <span>{lang === "ar" ? "ضريبة القيمة المضافة:" : "VAT Rate:"}</span>
-                      <span className="font-mono font-bold text-foreground">
-                        {enableTax ? `${taxRatePercent}%` : lang === "ar" ? "معطلة" : "Disabled"}
-                      </span>
-                    </div>
                   </div>
-                </div>
-
                 <div className="space-y-2.5">
                   <div className="rounded-xl bg-muted p-3 space-y-1.5 font-mono text-xs">
                     <Row label={t.subtotal} value={formatCheckoutPrice(subTotal)} />
@@ -2378,28 +2251,7 @@ function Index() {
                         <span>-{formatCheckoutPrice(discountAmount)}</span>
                       </div>
                     )}
-                    {dineInServiceAmount > 0 && (
-                      <Row
-                        label={
-                          lang === "ar"
-                            ? `خدمة الصالة (${dineInServiceRate}%)`
-                            : `Dine-in Service (${dineInServiceRate}%)`
-                        }
-                        value={`+${formatCheckoutPrice(dineInServiceAmount)}`}
-                      />
-                    )}
-                    {deliveryServiceAmount > 0 && (
-                      <Row
-                        label={lang === "ar" ? "خدمة التوصيل" : "Delivery Fee"}
-                        value={`+${formatCheckoutPrice(deliveryServiceAmount)}`}
-                      />
-                    )}
-                    {enableTax && (
-                      <Row
-                        label={`${t.tax} (${taxRatePercent}%)`}
-                        value={formatCheckoutPrice(tax)}
-                      />
-                    )}
+
                     <div className="h-px border-t border-dashed border-border my-1" />
                     <div className="flex justify-between items-baseline font-sans">
                       <span className="font-bold text-xs">{t.total}</span>
@@ -2910,10 +2762,10 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
   const displayServiceFee = Number(invoice.service_fee) || 0;
   const displayDeliveryFee = Number(invoice.delivery_fee) || 0;
   const taxRateForDisplay = Number(invoice.tax_rate ?? receiptSettings.defaultTaxRate ?? 14);
-  const displayTax =
-    Number(invoice.tax) > 0
-      ? Number(invoice.tax)
-      : Number(((displaySubtotal * taxRateForDisplay) / 100).toFixed(2));
+  const hasExplicitInvoiceTax = invoice.tax !== undefined && invoice.tax !== null;
+  const displayTax = hasExplicitInvoiceTax
+    ? Number(invoice.tax || 0)
+    : Number(((displaySubtotal * taxRateForDisplay) / 100).toFixed(2));
   const displayTotal =
     Number(invoice.total) > 0
       ? Number(invoice.total)
@@ -3106,7 +2958,7 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
         {Boolean(invoice.delivery_fee && invoice.delivery_fee > 0) && (
           <Row label="رسوم التوصيل" value={`+${formatInvoiceAmount(Number(invoice.delivery_fee))}`} />
         )}
-        {receiptSettings.showTaxBreakdown && (
+        {receiptSettings.showTaxBreakdown && displayTax > 0 && (
           <Row
             label={`${t.tax} (${invoice.tax_rate ?? receiptSettings.defaultTaxRate ?? 14}%)`}
             value={formatInvoiceAmount(displayTax)}
