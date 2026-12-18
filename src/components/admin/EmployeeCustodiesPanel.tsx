@@ -31,6 +31,8 @@ import type {
 import { printEmployeeCustodyDocument } from "@/shared/utils/printAccountingDocument";
 import { ScannerTriggerButton } from "@/components/shared/ScannerTriggerButton";
 import { ScannedDocumentsStrip } from "@/components/shared/ScannedDocumentsStrip";
+import { inventoryService } from "@/features/inventory/services/inventoryService";
+import type { InventoryItem, Warehouse } from "@/shared/types";
 
 interface EmployeeCustodiesPanelProps {
   onOpenDisburseVoucher?: () => void;
@@ -69,6 +71,8 @@ export function EmployeeCustodiesPanel({
   const [custodies, setCustodies] = useState<EmployeeCustody[]>([]);
   const [treasuries, setTreasuries] = useState<TreasuryAccount[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [statusFilter, setStatusFilter] = useState<"open" | "settled" | "all">("open");
 
   // Purchases & Edit Modal State
@@ -78,18 +82,42 @@ export function EmployeeCustodiesPanel({
   const [editNotes, setEditNotes] = useState("");
   const [draftLines, setDraftLines] = useState<EmployeeCustodyPurchaseLine[]>([]);
   const [draftAttachments, setDraftAttachments] = useState<EmployeeCustodyAttachment[]>([]);
+  const [showNewInventoryItem, setShowNewInventoryItem] = useState(false);
+  const [creatingInventoryItem, setCreatingInventoryItem] = useState(false);
+  const [newInventoryItemForm, setNewInventoryItemForm] = useState({
+    name_ar: "",
+    unit: "كيلو",
+    warehouse_id: "",
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Settlement Approval Modal State
   const [settlingCustody, setSettlingCustody] = useState<EmployeeCustody | null>(null);
   const [settlementTreasuryId, setSettlementTreasuryId] = useState("");
   const [settlementExpenseAccountCode, setSettlementExpenseAccountCode] = useState("31010165");
+  const [settlementInventoryAccountCode, setSettlementInventoryAccountCode] = useState("");
   const [settlementNotes, setSettlementNotes] = useState("");
+  const [isReceivingCustodyStock, setIsReceivingCustodyStock] = useState(false);
 
   const refreshData = () => {
     setCustodies(erpStore.getEmployeeCustodies());
     setTreasuries((erpStore.getState().treasuries || []).filter((t) => !t.deleted));
     setAccounts(erpStore.getState().accounts || []);
+  };
+
+  const refreshInventoryCatalog = async () => {
+    try {
+      const [items, warehouseList] = await Promise.all([
+        inventoryService.getInventory(),
+        inventoryService.getWarehouses(),
+      ]);
+      setInventoryItems(items || []);
+      setWarehouses((warehouseList || []).filter((w) => w.is_active !== false));
+      return { items: items || [], warehouses: (warehouseList || []).filter((w) => w.is_active !== false) };
+    } catch {
+      toast.error("تعذر تحميل أصناف المخزن والمستودعات.");
+      return { items: [], warehouses: [] };
+    }
   };
 
   useEffect(() => {
@@ -98,6 +126,10 @@ export function EmployeeCustodiesPanel({
     return () => {
       unsub();
     };
+  }, []);
+
+  useEffect(() => {
+    void refreshInventoryCatalog();
   }, []);
 
   const openCustodies = useMemo(
@@ -139,6 +171,13 @@ export function EmployeeCustodiesPanel({
     custody: EmployeeCustody,
     mode: "purchases" | "edit",
   ) => {
+    void refreshInventoryCatalog();
+    setShowNewInventoryItem(false);
+    setNewInventoryItemForm({
+      name_ar: "",
+      unit: "كيلو",
+      warehouse_id: warehouses.find((w) => w.is_default)?.id || warehouses[0]?.id || "",
+    });
     setActiveCustody(custody);
     setModalMode(mode);
     setEditPurpose(custody.purpose || "");
@@ -171,8 +210,120 @@ export function EmployeeCustodiesPanel({
       activeCustody?.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
     setDraftLines((prev) => [
       ...prev,
-      createEmptyPurchaseLine(prev.length + 1, defaultExpenseAccount),
+      { ...createEmptyPurchaseLine(prev.length + 1, defaultExpenseAccount), line_type: "expense" },
     ]);
+  };
+
+  const handleAddInventoryRow = () => {
+    const defaultExpenseAccount =
+      activeCustody?.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
+    const defaultWarehouseId = warehouses.find((w) => w.is_default)?.id || warehouses[0]?.id || "";
+    setDraftLines((prev) => [
+      ...prev,
+      {
+        ...createEmptyPurchaseLine(prev.length + 1, defaultExpenseAccount),
+        line_type: "inventory",
+        warehouse_id: defaultWarehouseId,
+        unit: "",
+      },
+    ]);
+  };
+
+  const handleChangePurchaseLineType = (lineId: string, lineType: "expense" | "inventory") => {
+    const defaultExpenseAccount =
+      activeCustody?.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
+    const defaultWarehouseId = warehouses.find((w) => w.is_default)?.id || warehouses[0]?.id || "";
+    setDraftLines((prev) =>
+      prev.map((line) =>
+        line.id === lineId
+          ? {
+              ...line,
+              line_type: lineType,
+              account_code: lineType === "expense" ? defaultExpenseAccount : undefined,
+              inventory_id: undefined,
+              warehouse_id: lineType === "inventory" ? defaultWarehouseId : undefined,
+              unit: undefined,
+              description: "",
+            }
+          : line,
+      ),
+    );
+  };
+
+  const handleSelectInventoryItem = (lineId: string, inventoryId: string) => {
+    const selectedItem = inventoryItems.find((item) => item.id === inventoryId);
+    setDraftLines((prev) =>
+      prev.map((line) =>
+        line.id === lineId
+          ? {
+              ...line,
+              line_type: "inventory",
+              inventory_id: selectedItem?.id || undefined,
+              description: selectedItem?.name_ar || "",
+              unit: selectedItem?.unit || "",
+            }
+          : line,
+      ),
+    );
+  };
+
+  const handleCreateInventoryItem = async () => {
+    const name = newInventoryItemForm.name_ar.trim();
+    const warehouseId =
+      newInventoryItemForm.warehouse_id ||
+      warehouses.find((w) => w.is_default)?.id ||
+      warehouses[0]?.id ||
+      "";
+    if (!name) {
+      toast.error("أدخل اسم الصنف المخزني الجديد.");
+      return;
+    }
+    if (!warehouseId) {
+      toast.error("لا يوجد مستودع متاح لاستلام الصنف الجديد.");
+      return;
+    }
+    const duplicate = inventoryItems.find(
+      (item) => item.name_ar.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (duplicate) {
+      toast.error("هذا الصنف موجود بالفعل. اختره من قائمة الأصناف بدل إنشاء نسخة مكررة.");
+      return;
+    }
+
+    setCreatingInventoryItem(true);
+    try {
+      const created = await inventoryService.upsertInventoryItem(
+        {
+          name_ar: name,
+          unit: newInventoryItemForm.unit,
+          quantity: 0,
+          min_level: 0,
+          cost: 0,
+        },
+        undefined,
+        warehouseId,
+      );
+      const refreshed = await inventoryService.getInventory();
+      setInventoryItems(refreshed || []);
+      const defaultExpenseAccount =
+        activeCustody?.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
+      const newLine = {
+        ...createEmptyPurchaseLine(draftLines.length + 1, defaultExpenseAccount),
+        line_type: "inventory" as const,
+        inventory_id: created.id,
+        warehouse_id: warehouseId,
+        description: created.name_ar,
+        unit: created.unit,
+      };
+      setDraftLines((prev) => [...prev, newLine]);
+      setShowNewInventoryItem(false);
+      setNewInventoryItemForm({ name_ar: "", unit: "كيلو", warehouse_id: warehouseId });
+      toast.success(`تم إنشاء الصنف «${created.name_ar}» بوحدة ${created.unit} وإضافته إلى مشتريات العهدة. ستُضاف الكمية عند اعتماد سند الاستلام.`);
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر إنشاء الصنف المخزني.");
+    } finally {
+      setCreatingInventoryItem(false);
+    }
   };
 
   const handleRemoveRow = (lineId: string) => {
@@ -260,8 +411,23 @@ export function EmployeeCustodiesPanel({
       const cleanedLines = draftLines.filter(
         (l) => l.description.trim().length > 0 || Number(l.total || 0) > 0,
       );
+      const invalidInventoryLine = cleanedLines.find(
+        (line) =>
+          line.line_type === "inventory" &&
+          (!line.inventory_id ||
+            !line.warehouse_id ||
+            !line.unit ||
+            Number(line.quantity || 0) <= 0 ||
+            Number(line.unit_price || 0) <= 0),
+      );
+      if (invalidInventoryLine) {
+        throw new Error(
+          `أكمل الصنف المخزني والمستودع والوحدة والكمية وسعر الوحدة للسطر رقم ${invalidInventoryLine.line_number || 1}.`,
+        );
+      }
       const invalidAccountLine = cleanedLines.find(
         (line) =>
+          line.line_type !== "inventory" &&
           !expenseAccounts.some(
             (account) => account.code === line.account_code && account.status === "active",
           ),
@@ -301,6 +467,19 @@ export function EmployeeCustodiesPanel({
     setSettlementExpenseAccountCode(
       custody.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode,
     );
+    const assetAccounts = (erpStore.getState().accounts || []).filter(
+      (account) =>
+        account.type === "asset" &&
+        account.status === "active" &&
+        (Number(account.level) === 4 || (!account.level && account.code.length >= 6)),
+    );
+    const inventoryAccount =
+      assetAccounts.find((account) => account.system_binding === "warehouse_main_value") ||
+      assetAccounts.find((account) => account.system_binding === "warehouse_kitchen_value") ||
+      assetAccounts.find((account) => /مخزون|مخازن|inventory/i.test(account.name_ar || account.name_en || "")) ||
+      assetAccounts.find((account) => String(account.code || "").startsWith("1201")) ||
+      assetAccounts[0];
+    setSettlementInventoryAccountCode(inventoryAccount?.code || "");
     setAccounts(erpStore.getState().accounts || []);
     setSettlementNotes(custody.settlement_notes || "");
   };
