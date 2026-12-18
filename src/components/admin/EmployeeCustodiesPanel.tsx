@@ -145,6 +145,7 @@ export function EmployeeCustodiesPanel({
     setEditNotes(custody.notes || "");
     const defaultExpenseAccount =
       custody.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
+    setAccounts(erpStore.getState().accounts || []);
     const existingLines = Array.isArray(custody.purchase_lines)
       ? custody.purchase_lines.map((l, idx) => ({
           ...l,
@@ -300,6 +301,7 @@ export function EmployeeCustodiesPanel({
     setSettlementExpenseAccountCode(
       custody.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode,
     );
+    setAccounts(erpStore.getState().accounts || []);
     setSettlementNotes(custody.settlement_notes || "");
   };
 
