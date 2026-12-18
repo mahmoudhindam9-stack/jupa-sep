@@ -86,16 +86,14 @@ import { MATERIAL_KEY_TO_REAL_STOCKTAKE_ID } from "@/features/menu/data/realMenu
 import { PosMultiCurrencyCashPanel } from "@/components/pos/PosMultiCurrencyCashPanel";
 import {
   calculatePosCashSettlement,
-  type PosCashCurrency,
-  type PosCashPaymentMode,
-  type PosCashSettlementResult,
-} from "@/shared/utils/posCashSettlement";
-import {
   calculatePosDiscount,
   getEmployeeDailyDiscountUsage,
   recordEmployeeDailyDiscountUsage,
+  type PosCashCurrency,
+  type PosCashPaymentMode,
+  type PosCashSettlementResult,
   type RegularDiscountCurrency,
-} from "@/shared/utils/posDiscount";
+} from "@/shared/utils/posCashSettlement";
 import { ensureThirtyRestaurantTables } from "@/features/tables/utils/restaurantTables";
 import {
   AlertDialog,

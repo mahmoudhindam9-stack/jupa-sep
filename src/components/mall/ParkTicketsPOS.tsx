@@ -7,8 +7,12 @@ import { buildDreamParkJubaLogoSvg } from "@/shared/utils/dreamParkLogo";
 import { PosMultiCurrencyCashPanel } from "@/components/pos/PosMultiCurrencyCashPanel";
 import {
   calculatePosCashSettlement,
+  calculatePosDiscount,
+  getEmployeeDailyDiscountUsage,
+  recordEmployeeDailyDiscountUsage,
   type PosCashCurrency,
   type PosCashPaymentMode,
+  type RegularDiscountCurrency,
 } from "@/shared/utils/posCashSettlement";
 import {
   Ticket,
@@ -51,12 +55,6 @@ import {
   ChevronRight,
   UserCheck,
 } from "lucide-react";
-import {
-  calculatePosDiscount,
-  getEmployeeDailyDiscountUsage,
-  recordEmployeeDailyDiscountUsage,
-  type RegularDiscountCurrency,
-} from "@/shared/utils/posDiscount";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";

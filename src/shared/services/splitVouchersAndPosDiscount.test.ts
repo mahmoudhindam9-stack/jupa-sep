@@ -3,12 +3,12 @@ import { erpStore } from "./erpStore";
 import { getDefaultPermissionsForRole } from "./userAuthorization";
 import { buildHalfA4VoucherHtml } from "../utils/printAccountingDocument";
 import {
+  calculatePosCashSettlement,
   calculatePosDiscount,
   getEmployeeDailyDiscountUsage,
   recordEmployeeDailyDiscountUsage,
   EMPLOYEE_DAILY_DISCOUNT_STORAGE_KEY,
-} from "../utils/posDiscount";
-import { calculatePosCashSettlement } from "../utils/posCashSettlement";
+} from "../utils/posCashSettlement";
 import { printerService } from "./printerService";
 
 function setupManagerUser() {
