@@ -35,6 +35,8 @@ jobs:
         run: npm test -- --run src/features/auth/services/managedUserValidation.test.ts src/features/developer-studio/__tests__/studioIntegrity.test.ts src/shared/services/documentScannerService.test.ts
       - name: Cloud sync authentication and offline-retention tests
         run: npm test -- --run src/shared/services/appSyncAuthentication.test.ts
+      - name: Restaurant and park cashier discount regression tests
+        run: npm test -- --run src/shared/services/shiftCurrencyAndHalfA4Print.test.ts
       - name: Production build (generates the latest TanStack route tree)
         run: npm run build
       - name: TypeScript typecheck
