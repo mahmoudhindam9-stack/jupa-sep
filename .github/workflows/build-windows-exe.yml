@@ -75,7 +75,6 @@ jobs:
             release/*.exe
             release/*.blockmap
             release/Restocash-ERP-App-*.zip
-            release/Restocash-ERP-App-*.zip
           if-no-files-found: error
           retention-days: 90
 
@@ -94,3 +93,4 @@ jobs:
           files: |
             release/*.exe
             release/*.blockmap
+            release/Restocash-ERP-App-*.zip
