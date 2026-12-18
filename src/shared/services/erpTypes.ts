@@ -156,6 +156,8 @@ export interface TreasuryTransaction {
   note: string;
   cash_denominations?: Record<string, number>;
   created_at: string;
+  /** Legacy ERP snapshots may still expose the transaction date separately. */
+  date?: string;
 }
 
 export interface VoucherPurchaseItem {
