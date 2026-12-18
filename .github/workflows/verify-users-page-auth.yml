@@ -37,6 +37,8 @@ jobs:
         run: npm test -- --run src/shared/services/appSyncAuthentication.test.ts
       - name: Voucher auto-save and treasury idempotency regression test
         run: npm test -- --run src/shared/services/voucherAutoSave.test.ts
+      - name: Restaurant and park cashier discount regression tests
+        run: npm test -- --run src/shared/services/shiftCurrencyAndHalfA4Print.test.ts
       - name: Production build (generates the latest TanStack route tree)
         run: npm run build
       - name: TypeScript typecheck
