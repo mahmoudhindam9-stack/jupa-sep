@@ -172,6 +172,35 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
     expect(sspManagerOverrideSale.transaction.total_paid_in_currency).toBe(49500);
   });
 
+  it("applies a fixed park POS discount to the amount collected and garden revenue", () => {
+    setupUsersAndLogin("cashier", "cashier_rate_test", "كاشير اختبار المعامل");
+    erpStore.startNewParkShift({
+      shift_number: "وردية اختبار خصم الحديقة",
+      currency: "USD",
+      exchange_rate: 4500,
+      ssp_exchange_rate: 4500,
+      require_exchange_rate: true,
+    });
+
+    const sale = erpStore.processParkTicketSale({
+      items: [{ ticket_id: "t-1", name_ar: "تذكرة فردية", price_usd: 10, quantity: 2 }],
+      currency: "USD",
+      payment_method: "cash",
+      discount_usd: 3,
+      discount_type: "fixed",
+      discount_value: 3,
+    });
+
+    expect(sale.transaction.subtotal_usd).toBe(20);
+    expect(sale.transaction.discount_usd).toBe(3);
+    expect(sale.transaction.total_usd).toBe(17);
+    expect(sale.transaction.total_paid_in_currency).toBe(17);
+    const gardenRevenue = erpStore
+      .getState()
+      .mallGardenRevenues.find((revenue) => revenue.receipt_number === sale.transaction.tx_number);
+    expect(gardenRevenue?.amount).toBe(17);
+  });
+
   it("generates Full A4 page voucher print HTML for receipt and payment vouchers", () => {
     const receiptHtml = buildHalfA4VoucherHtml({
       voucherType: "receipt",

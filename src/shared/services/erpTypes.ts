@@ -873,6 +873,9 @@ export interface ParkTicketTransaction {
   shift_number: string;
   items: ParkTicketCartItem[];
   subtotal_usd: number;
+  discount_usd?: number;
+  discount_type?: "percent" | "fixed";
+  discount_value?: number;
   total_usd: number;
   currency: "USD" | "SSP" | "EGP";
   exchange_rate: number;
