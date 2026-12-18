@@ -1,0 +1,43 @@
+name: Verify voucher auto-save and treasury idempotency
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/components/admin/VouchersLedgerSection.tsx"
+      - "src/routes/admin/ledger.tsx"
+      - "src/shared/services/erpStore.ts"
+      - "src/shared/services/voucherAutoSave.test.ts"
+      - ".github/workflows/verify-voucher-auto-save.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/components/admin/VouchersLedgerSection.tsx"
+      - "src/routes/admin/ledger.tsx"
+      - "src/shared/services/erpStore.ts"
+      - "src/shared/services/voucherAutoSave.test.ts"
+      - ".github/workflows/verify-voucher-auto-save.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+      - name: Verify voucher posting and treasury idempotency
+        run: npm test -- --run src/shared/services/voucherAutoSave.test.ts
