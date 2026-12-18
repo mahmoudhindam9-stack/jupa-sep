@@ -423,9 +423,12 @@ export function applyIncomingErpPayload(
     const isAuthoritativeResetOverride = incomingResetEpoch > localResetEpoch;
     const localStateUpdatedAt = Number(current._updatedAt || 0);
     const remoteStateUpdatedAt = Number(incoming._updatedAt || 0);
+    // Being offline is not proof of a local edit: on reconnect, a stale offline
+    // snapshot must not win ties over the newer cloud state. Prefer local only when
+    // the local snapshot itself is newer or this client has a real unsynced mutation.
     const preferLocalOnTie =
       !isAuthoritativeResetOverride &&
-      (localStateUpdatedAt >= remoteStateUpdatedAt || hasPendingOfflineChanges());
+      (localStateUpdatedAt > remoteStateUpdatedAt || hasLocalUnsyncedMutation);
 
     // 0. Apply pending-order clear watermark & cancelled/paid tombstones FIRST so cleared orders NEVER resurrect
     tableOrdersStore.applyRemoteClearedBeforeTs(
