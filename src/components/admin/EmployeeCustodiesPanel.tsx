@@ -19,12 +19,14 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { erpStore } from "@/shared/services/erpStore";
+import { erpStore, isLevel4Account } from "@/shared/services/erpStore";
+import { AccountSearchSelect } from "@/components/AccountSearchSelect";
 import type {
   EmployeeCustody,
   EmployeeCustodyAttachment,
   EmployeeCustodyPurchaseLine,
   TreasuryAccount,
+  Account,
 } from "@/shared/services/erpTypes";
 import { printEmployeeCustodyDocument } from "@/shared/utils/printAccountingDocument";
 import { ScannerTriggerButton } from "@/components/shared/ScannerTriggerButton";
@@ -43,11 +45,15 @@ function formatMoney(val: number, currency: string) {
   })} ${currency}`;
 }
 
-function createEmptyPurchaseLine(lineNumber: number): EmployeeCustodyPurchaseLine {
+function createEmptyPurchaseLine(
+  lineNumber: number,
+  accountCode = "31010165",
+): EmployeeCustodyPurchaseLine {
   return {
     id: `cpl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     line_number: lineNumber,
     description: "",
+    account_code: accountCode,
     quantity: 1,
     unit_price: 0,
     total: 0,
@@ -62,6 +68,7 @@ export function EmployeeCustodiesPanel({
 }: EmployeeCustodiesPanelProps) {
   const [custodies, setCustodies] = useState<EmployeeCustody[]>([]);
   const [treasuries, setTreasuries] = useState<TreasuryAccount[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>([]);
   const [statusFilter, setStatusFilter] = useState<"open" | "settled" | "all">("open");
 
   // Purchases & Edit Modal State
@@ -76,11 +83,13 @@ export function EmployeeCustodiesPanel({
   // Settlement Approval Modal State
   const [settlingCustody, setSettlingCustody] = useState<EmployeeCustody | null>(null);
   const [settlementTreasuryId, setSettlementTreasuryId] = useState("");
+  const [settlementExpenseAccountCode, setSettlementExpenseAccountCode] = useState("31010165");
   const [settlementNotes, setSettlementNotes] = useState("");
 
   const refreshData = () => {
     setCustodies(erpStore.getEmployeeCustodies());
     setTreasuries((erpStore.getState().treasuries || []).filter((t) => !t.deleted));
+    setAccounts(erpStore.getState().accounts || []);
   };
 
   useEffect(() => {
@@ -106,6 +115,17 @@ export function EmployeeCustodiesPanel({
     return custodies;
   }, [custodies, openCustodies, settledCustodies, statusFilter]);
 
+  const expenseAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (account) =>
+          account.type === "expense" &&
+          account.status === "active" &&
+          isLevel4Account(account),
+      ),
+    [accounts],
+  );
+
   const openTotalsByCurrency = useMemo(() => {
     const map: Record<string, number> = {};
     for (const c of openCustodies) {
@@ -123,11 +143,19 @@ export function EmployeeCustodiesPanel({
     setModalMode(mode);
     setEditPurpose(custody.purpose || "");
     setEditNotes(custody.notes || "");
+    const defaultExpenseAccount =
+      custody.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
     const existingLines = Array.isArray(custody.purchase_lines)
-      ? custody.purchase_lines.map((l, idx) => ({ ...l, line_number: idx + 1 }))
+      ? custody.purchase_lines.map((l, idx) => ({
+          ...l,
+          line_number: idx + 1,
+          account_code: l.account_code || defaultExpenseAccount,
+        }))
       : [];
     setDraftLines(
-      existingLines.length > 0 ? existingLines : [createEmptyPurchaseLine(1)],
+      existingLines.length > 0
+        ? existingLines
+        : [createEmptyPurchaseLine(1, defaultExpenseAccount)],
     );
     setDraftAttachments(Array.isArray(custody.attachments) ? [...custody.attachments] : []);
   };
@@ -138,7 +166,12 @@ export function EmployeeCustodiesPanel({
   };
 
   const handleAddRow = () => {
-    setDraftLines((prev) => [...prev, createEmptyPurchaseLine(prev.length + 1)]);
+    const defaultExpenseAccount =
+      activeCustody?.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
+    setDraftLines((prev) => [
+      ...prev,
+      createEmptyPurchaseLine(prev.length + 1, defaultExpenseAccount),
+    ]);
   };
 
   const handleRemoveRow = (lineId: string) => {
@@ -226,6 +259,17 @@ export function EmployeeCustodiesPanel({
       const cleanedLines = draftLines.filter(
         (l) => l.description.trim().length > 0 || Number(l.total || 0) > 0,
       );
+      const invalidAccountLine = cleanedLines.find(
+        (line) =>
+          !expenseAccounts.some(
+            (account) => account.code === line.account_code && account.status === "active",
+          ),
+      );
+      if (invalidAccountLine) {
+        throw new Error(
+          `اختر حساب مصروفات نشطاً للسطر رقم ${invalidAccountLine.line_number || 1} قبل حفظ مشتريات العهدة.`,
+        );
+      }
       const updated = erpStore.updateEmployeeCustody(activeCustody.id, {
         purpose: editPurpose.trim() || activeCustody.purpose,
         notes: editNotes.trim() || undefined,
@@ -253,14 +297,21 @@ export function EmployeeCustodiesPanel({
       ) ||
       treasuries[0];
     setSettlementTreasuryId(preferredTreasury?.id || custody.treasury_id || "");
+    setSettlementExpenseAccountCode(
+      custody.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode,
+    );
     setSettlementNotes(custody.settlement_notes || "");
   };
 
   const handleApproveAndSettleCustody = () => {
     if (!settlingCustody) return;
     try {
+      if (!expenseAccounts.some((account) => account.code === settlementExpenseAccountCode)) {
+        throw new Error("اختر حساب مصروفات صحيحاً من دليل الحسابات قبل التسوية.");
+      }
       const settled = erpStore.settleEmployeeCustody(settlingCustody.id, {
         settlement_treasury_id: settlementTreasuryId || settlingCustody.treasury_id,
+        expense_account_code: settlementExpenseAccountCode,
         settlement_notes: settlementNotes.trim() || undefined,
       });
       toast.success(
@@ -633,6 +684,7 @@ export function EmployeeCustodiesPanel({
                       <tr className="bg-muted/60 text-muted-foreground border-b border-border">
                         <th className="p-2 text-center font-black w-10">#</th>
                         <th className="p-2 text-right font-black min-w-[200px]">البيان / الصنف أو المصروف</th>
+                        <th className="p-2 text-right font-black min-w-[230px]">الحساب المحاسبي</th>
                         <th className="p-2 text-center font-black w-28">رقم الفاتورة</th>
                         <th className="p-2 text-center font-black w-32">التاريخ</th>
                         <th className="p-2 text-center font-black w-20">الكمية</th>
@@ -659,6 +711,17 @@ export function EmployeeCustodiesPanel({
                               }
                               placeholder={`وصف البند رقم ${index + 1}...`}
                               className="h-8 text-xs font-bold rounded-lg"
+                            />
+                          </td>
+                          <td className="p-1.5 min-w-[230px]">
+                            <AccountSearchSelect
+                              value={line.account_code || activeCustody.expense_account_code || "31010165"}
+                              onChange={(code) => handleUpdateRow(line.id, "account_code", code)}
+                              accounts={expenseAccounts}
+                              level4Only={true}
+                              compact={true}
+                              ariaLabel={`حساب المصروف للسطر ${index + 1}`}
+                              placeholder="اختر حساب المصروف..."
                             />
                           </td>
                           <td className="p-1.5">
@@ -951,8 +1014,23 @@ export function EmployeeCustodiesPanel({
                       : `إجمالي المشتريات مطابق تماماً لقيمة العهدة (0.00 ${settlingCustody.currency}) — سيتم إقفال العهدة دون أي حركة نقدية إضافية.`}
                 </p>
                 <p className="text-[11px] opacity-85">
-                  سيتم إنشاء وترحيل القيد المحاسبي المتزن أوتوماتيكياً في الخلفية (إقفال حساب عهد الموظفين 15010900، إثبات مصروفات ومشتريات العهد 31010165، وتسوية الخزينة) وفتح مستند التسوية الرسمي للطباعة والتوقيع.
+                  سيتم ترحيل كل بند مشتريات إلى الحساب المحدد في سطره، مع استخدام الحساب الافتراضي التالي فقط للبنود القديمة غير المحدد لها حساب: {settlementExpenseAccountCode}. وستظل حركة تسوية الخزينة والفرق ضمن قيد متزن واحد.
                 </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-black text-foreground">
+                  الحساب الافتراضي لبنود المشتريات القديمة أو غير المحددة
+                </label>
+                <AccountSearchSelect
+                  value={settlementExpenseAccountCode}
+                  onChange={setSettlementExpenseAccountCode}
+                  accounts={expenseAccounts}
+                  level4Only={true}
+                  compact={true}
+                  ariaLabel="حساب المصروفات الافتراضي لتسوية العهدة"
+                  placeholder="ابحث برقم أو اسم حساب المصروف..."
+                />
               </div>
 
               {/* Settlement Treasury Selector */}
