@@ -97,7 +97,7 @@ vi.mock("@/integrations/supabase/client", () => ({
     auth: {
       getSession: (...args: unknown[]) => mockGetSession(...args),
     },
-    from: (...args: unknown[]) => mockFrom(...args),
+    from: (table: string) => mockFrom(table),
     channel: vi.fn(() => ({
       on: vi.fn().mockReturnThis(),
       subscribe: vi.fn(() => ({})),
