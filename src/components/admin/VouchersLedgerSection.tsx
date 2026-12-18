@@ -698,7 +698,7 @@ export function VouchersLedgerSection({
       EGP: "13010125",
     };
     const candidates = treasuries.filter(
-      (treasury) => !treasury.deleted && String(treasury.currency || "").toUpperCase() === curr,
+      (treasury) => !treasury.deleted && treasury.status !== "inactive" && treasury.status !== "closed" && String(treasury.currency || "").toUpperCase() === curr,
     );
     if (candidates.length === 0) return undefined;
 
@@ -1595,6 +1595,7 @@ export function VouchersLedgerSection({
   const hasEnteredVoucherData = Boolean(
     editingVoucher ||
       activeDraftId ||
+      formCurrency !== "EGP" ||
       Number(formAmount) > 0 ||
       Number(formInvoiceTotal) > 0 ||
       formDescription.trim().length > 0 ||
@@ -4964,21 +4965,6 @@ export function VouchersLedgerSection({
                     />
                   </div>
                 </div>
-
-                {resolvedVoucherWhatsAppPhone && (
-                  <label className="flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs cursor-pointer">
-                    <span className="flex items-center gap-2 font-bold text-emerald-700 dark:text-emerald-400">
-                      <input
-                        type="checkbox"
-                        checked={autoSendWhatsApp}
-                        onChange={(event) => setAutoSendWhatsApp(event.target.checked)}
-                        className="h-4 w-4 rounded accent-emerald-600 cursor-pointer"
-                      />
-                      إرسال تأكيد السند عبر واتساب بعد الحفظ
-                    </span>
-                    <span dir="ltr" className="font-mono font-bold">{resolvedVoucherWhatsAppPhone}</span>
-                  </label>
-                )}
 
                 {/* =========================================================== */}
                 {/* THE 3 BOTTOM ACTIONS: إلغاء | حفظ كمسودة | حفظ وطباعة       */}
