@@ -883,28 +883,30 @@ export function EmployeeCustodiesPanel({
                 <div className="flex items-center gap-2 flex-wrap mt-3 pt-3 border-t border-border/60">
                   {!isSettled && (
                     <>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="default"
-                        onClick={() => openPurchasesOrEditModal(custody, "purchases")}
-                        className="gap-1.5 text-xs font-black h-8 rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
-                      >
-                        <ShoppingBag className="w-3.5 h-3.5" />
-                        <span>تسجيل المشتريات</span>
-                      </Button>
-
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => openPurchasesOrEditModal(custody, "edit")}
-                        className="gap-1 text-xs font-bold h-8 rounded-lg"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>تعديل</span>
-                      </Button>
-
+                      {!custody.inventory_receipt_document_id && (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            onClick={() => openPurchasesOrEditModal(custody, "purchases")}
+                            className="gap-1.5 text-xs font-black h-8 rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
+                          >
+                            <ShoppingBag className="w-3.5 h-3.5" />
+                            <span>تسجيل المشتريات</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openPurchasesOrEditModal(custody, "edit")}
+                            className="gap-1 text-xs font-bold h-8 rounded-lg"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>تعديل</span>
+                          </Button>
+                        </>
+                      )}
                       <Button
                         type="button"
                         size="sm"
