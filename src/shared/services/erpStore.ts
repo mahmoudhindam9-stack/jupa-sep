@@ -7121,12 +7121,9 @@ export class ERPStore {
         throw new Error(`اختر خزينة نشطة وصحيحة للسطر رقم ${index + 1}.`);
       }
       const treasuryCurrency = String(treasury.currency || "").toUpperCase();
-      const hasMatchingMultiCurrencyContainer =
-        treasuryCurrency === "MULTI" &&
-        (treasury.containers || []).some(
-          (container) => String(container.currency || "").toUpperCase() === currency,
-        );
-      if (treasuryCurrency !== currency && !hasMatchingMultiCurrencyContainer) {
+      // createVoucher writes a treasury transaction against the treasury's main balance.
+      // Do not accept MULTI drawers here because this posting path does not target a specific currency container.
+      if (treasuryCurrency !== currency) {
         throw new Error(
           `عملة السطر رقم ${index + 1} (${currency}) لا تطابق عملة الخزينة المختارة (${treasuryCurrency || "غير محددة"}).`,
         );
