@@ -276,6 +276,123 @@ describe("Employee Custody (صرف وتسوية عهد الموظفين)", () =>
     expect(totalCredit).toBeCloseTo(650, 2);
   });
 
+  it("posts custody stock purchases to an asset account and deduplicates the linked goods receipt", () => {
+    const treasury = (erpStore.getState().treasuries || []).find(
+      (item) => !item.deleted && item.status !== "inactive" && item.status !== "closed",
+    );
+    expect(treasury).toBeTruthy();
+
+    const state = erpStore.getState();
+    let inventoryAccount = (state.accounts || []).find(
+      (account) =>
+        account.type === "asset" &&
+        account.status === "active" &&
+        (Number(account.level) === 4 || (!account.level && String(account.code || "").length >= 6)),
+    );
+    if (!inventoryAccount) {
+      inventoryAccount = {
+        code: "12019997",
+        name_ar: "حساب اختبار مخزون العهد",
+        name_en: "Custody Inventory Test Asset",
+        type: "asset",
+        balance: 0,
+        parent_code: "12010",
+        level: 4,
+        status: "active",
+        initial_balance: 0,
+      } as any;
+      state.accounts.push(inventoryAccount);
+      erpStore.saveState();
+    }
+
+    const custody = erpStore.createEmployeeCustody({
+      employee_id: "emp-custody-stock-test",
+      employee_name: "موظف اختبار مشتريات المخزون",
+      treasury_id: treasury!.id,
+      treasury_name: treasury!.name_ar,
+      amount: 90,
+      currency: treasury!.currency,
+      purpose: "شراء خامات مخزنية",
+    });
+
+    erpStore.updateEmployeeCustody(custody.id, {
+      purchase_lines: [
+        {
+          id: "custody-stock-line-1",
+          description: "زيت طهي",
+          line_type: "inventory",
+          inventory_id: "inventory-custody-stock-test",
+          warehouse_id: "warehouse-main-test",
+          unit: "زجاجة",
+          quantity: 3,
+          unit_price: 30,
+        },
+      ],
+    });
+
+    const storedStockLine = erpStore
+      .getEmployeeCustodies()
+      .find((entry) => entry.id === custody.id)
+      ?.purchase_lines?.[0];
+    expect(storedStockLine?.line_type).toBe("inventory");
+    expect(storedStockLine?.inventory_id).toBe("inventory-custody-stock-test");
+    expect(storedStockLine?.warehouse_id).toBe("warehouse-main-test");
+    expect(storedStockLine?.unit).toBe("زجاجة");
+
+    const stockReceiptPayload = {
+      type: "goods_receipt",
+      date: new Date().toISOString(),
+      branch_id: state.currentBranchId,
+      items: [
+        {
+          inventory_id: "inventory-custody-stock-test",
+          quantity: 3,
+          unit_cost: 30,
+        },
+      ],
+      notes: `سند استلام مشتريات عهدة #${custody.custody_number}`,
+      status: "approved",
+      source_custody_id: custody.id,
+    };
+    const firstReceipt = erpStore.addInventoryDocument(stockReceiptPayload as any);
+    const duplicateReceipt = erpStore.addInventoryDocument(stockReceiptPayload as any);
+    expect(duplicateReceipt.id).toBe(firstReceipt.id);
+    expect(
+      erpStore.getState().inventoryDocuments.filter(
+        (doc: any) => doc.source_custody_id === custody.id,
+      ),
+    ).toHaveLength(1);
+
+    erpStore.updateEmployeeCustody(custody.id, {
+      inventory_receipt_document_id: firstReceipt.id,
+      inventory_receipt_reference: firstReceipt.doc_number,
+      inventory_received_at: new Date().toISOString(),
+    });
+    const settled = erpStore.settleEmployeeCustody(custody.id, {
+      settlement_treasury_id: treasury!.id,
+      inventory_asset_account_code: inventoryAccount!.code,
+    });
+
+    const journal = erpStore
+      .getState()
+      .journalEntries.find((entry) => entry.id === settled.settlement_journal_id);
+    expect(journal).toBeTruthy();
+    expect(
+      journal!.lines.some(
+        (line) =>
+          line.account_code === inventoryAccount!.code &&
+          Number(line.debit) === 90 &&
+          Number(line.credit) === 0,
+      ),
+    ).toBe(true);
+    const totalDebit = journal!.lines.reduce((sum, line) => sum + Number(line.debit || 0), 0);
+    const totalCredit = journal!.lines.reduce((sum, line) => sum + Number(line.credit || 0), 0);
+    expect(totalDebit).toBeCloseTo(90, 2);
+    expect(totalCredit).toBeCloseTo(90, 2);
+    expect(settled.inventory_receipt_reference).toBe(firstReceipt.doc_number);
+    expect(settled.status).toBe("settled");
+  });
+
   it("translates new Custody, Captain Alerts, and Offline Sync labels cleanly to English", () => {
     expect(translator.translateTextString("تسوية العهدة")).toBe("Settle Custody");
     expect(translator.translateTextString("تسجيل المشتريات")).toBe("Record Purchases");

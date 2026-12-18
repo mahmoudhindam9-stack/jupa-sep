@@ -618,6 +618,57 @@ export const inventoryService = {
     });
   },
 
+  /**
+   * Receives one employee-custody stock line exactly once.
+   * The stable note marker is kept in inventory_transactions so retrying a custody
+   * settlement cannot add the same quantity again.
+   */
+  async receiveCustodyStockLine(payload: {
+    custody_id: string;
+    custody_number: string;
+    line_id: string;
+    inventory_id: string;
+    warehouse_id: string;
+    quantity: number;
+  }): Promise<{ alreadyReceived: boolean; marker: string }> {
+    const custodyId = String(payload.custody_id || "").trim();
+    const lineId = String(payload.line_id || "").trim();
+    const warehouseId = String(payload.warehouse_id || "").trim();
+    const quantity = Number(payload.quantity);
+    if (!custodyId || !lineId || !payload.inventory_id || !warehouseId) {
+      throw new Error("بيانات استلام الصنف المخزني غير مكتملة.");
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      throw new Error("كمية الصنف المخزني يجب أن تكون أكبر من الصفر.");
+    }
+
+    const marker = `RESTOCASH:CUSTODY_RECEIPT:${custodyId}:${lineId}`;
+    const containsMarker = (rows: InventoryTransaction[]) =>
+      rows.some((tx) => String(tx.note || "").includes(marker));
+
+    const remoteOrServiceRows = await this.getTransactions(warehouseId);
+    const localRows = localWarehouseStore.getTransactions(warehouseId);
+    if (containsMarker(remoteOrServiceRows) || containsMarker(localRows)) {
+      return { alreadyReceived: true, marker };
+    }
+
+    await this.addTransaction({
+      inventory_id: payload.inventory_id,
+      warehouse_id: warehouseId,
+      type: "in",
+      quantity,
+      note: `${marker} | استلام مشتريات عهدة #${payload.custody_number}`,
+    });
+
+    const confirmedRows = await this.getTransactions(warehouseId);
+    const confirmedLocalRows = localWarehouseStore.getTransactions(warehouseId);
+    if (!containsMarker(confirmedRows) && !containsMarker(confirmedLocalRows)) {
+      throw new Error("لم يتم تأكيد تسجيل حركة استلام الصنف. لم يتم اعتماد سند العهدة.");
+    }
+
+    return { alreadyReceived: false, marker };
+  },
+
   async getOperationalWarehouseId(): Promise<string> {
     try {
       const warehouses = await this.getWarehouses();

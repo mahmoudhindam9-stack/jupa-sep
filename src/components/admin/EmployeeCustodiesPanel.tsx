@@ -31,6 +31,8 @@ import type {
 import { printEmployeeCustodyDocument } from "@/shared/utils/printAccountingDocument";
 import { ScannerTriggerButton } from "@/components/shared/ScannerTriggerButton";
 import { ScannedDocumentsStrip } from "@/components/shared/ScannedDocumentsStrip";
+import { inventoryService } from "@/features/inventory/services/inventoryService";
+import type { InventoryItem, Warehouse } from "@/shared/types";
 
 interface EmployeeCustodiesPanelProps {
   onOpenDisburseVoucher?: () => void;
@@ -69,6 +71,8 @@ export function EmployeeCustodiesPanel({
   const [custodies, setCustodies] = useState<EmployeeCustody[]>([]);
   const [treasuries, setTreasuries] = useState<TreasuryAccount[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [statusFilter, setStatusFilter] = useState<"open" | "settled" | "all">("open");
 
   // Purchases & Edit Modal State
@@ -78,18 +82,42 @@ export function EmployeeCustodiesPanel({
   const [editNotes, setEditNotes] = useState("");
   const [draftLines, setDraftLines] = useState<EmployeeCustodyPurchaseLine[]>([]);
   const [draftAttachments, setDraftAttachments] = useState<EmployeeCustodyAttachment[]>([]);
+  const [showNewInventoryItem, setShowNewInventoryItem] = useState(false);
+  const [creatingInventoryItem, setCreatingInventoryItem] = useState(false);
+  const [newInventoryItemForm, setNewInventoryItemForm] = useState({
+    name_ar: "",
+    unit: "كيلو",
+    warehouse_id: "",
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Settlement Approval Modal State
   const [settlingCustody, setSettlingCustody] = useState<EmployeeCustody | null>(null);
   const [settlementTreasuryId, setSettlementTreasuryId] = useState("");
   const [settlementExpenseAccountCode, setSettlementExpenseAccountCode] = useState("31010165");
+  const [settlementInventoryAccountCode, setSettlementInventoryAccountCode] = useState("");
   const [settlementNotes, setSettlementNotes] = useState("");
+  const [isReceivingCustodyStock, setIsReceivingCustodyStock] = useState(false);
 
   const refreshData = () => {
     setCustodies(erpStore.getEmployeeCustodies());
     setTreasuries((erpStore.getState().treasuries || []).filter((t) => !t.deleted));
     setAccounts(erpStore.getState().accounts || []);
+  };
+
+  const refreshInventoryCatalog = async () => {
+    try {
+      const [items, warehouseList] = await Promise.all([
+        inventoryService.getInventory(),
+        inventoryService.getWarehouses(),
+      ]);
+      setInventoryItems(items || []);
+      setWarehouses((warehouseList || []).filter((w) => w.is_active !== false));
+      return { items: items || [], warehouses: (warehouseList || []).filter((w) => w.is_active !== false) };
+    } catch {
+      toast.error("تعذر تحميل أصناف المخزن والمستودعات.");
+      return { items: [], warehouses: [] };
+    }
   };
 
   useEffect(() => {
@@ -98,6 +126,10 @@ export function EmployeeCustodiesPanel({
     return () => {
       unsub();
     };
+  }, []);
+
+  useEffect(() => {
+    void refreshInventoryCatalog();
   }, []);
 
   const openCustodies = useMemo(
@@ -126,6 +158,17 @@ export function EmployeeCustodiesPanel({
     [accounts],
   );
 
+  const inventoryAssetAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (account) =>
+          account.type === "asset" &&
+          account.status === "active" &&
+          isLevel4Account(account),
+      ),
+    [accounts],
+  );
+
   const openTotalsByCurrency = useMemo(() => {
     const map: Record<string, number> = {};
     for (const c of openCustodies) {
@@ -139,6 +182,13 @@ export function EmployeeCustodiesPanel({
     custody: EmployeeCustody,
     mode: "purchases" | "edit",
   ) => {
+    void refreshInventoryCatalog();
+    setShowNewInventoryItem(false);
+    setNewInventoryItemForm({
+      name_ar: "",
+      unit: "كيلو",
+      warehouse_id: warehouses.find((w) => w.is_default)?.id || warehouses[0]?.id || "",
+    });
     setActiveCustody(custody);
     setModalMode(mode);
     setEditPurpose(custody.purpose || "");
@@ -171,8 +221,120 @@ export function EmployeeCustodiesPanel({
       activeCustody?.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
     setDraftLines((prev) => [
       ...prev,
-      createEmptyPurchaseLine(prev.length + 1, defaultExpenseAccount),
+      { ...createEmptyPurchaseLine(prev.length + 1, defaultExpenseAccount), line_type: "expense" },
     ]);
+  };
+
+  const handleAddInventoryRow = () => {
+    const defaultExpenseAccount =
+      activeCustody?.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
+    const defaultWarehouseId = warehouses.find((w) => w.is_default)?.id || warehouses[0]?.id || "";
+    setDraftLines((prev) => [
+      ...prev,
+      {
+        ...createEmptyPurchaseLine(prev.length + 1, defaultExpenseAccount),
+        line_type: "inventory",
+        warehouse_id: defaultWarehouseId,
+        unit: "",
+      },
+    ]);
+  };
+
+  const handleChangePurchaseLineType = (lineId: string, lineType: "expense" | "inventory") => {
+    const defaultExpenseAccount =
+      activeCustody?.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
+    const defaultWarehouseId = warehouses.find((w) => w.is_default)?.id || warehouses[0]?.id || "";
+    setDraftLines((prev) =>
+      prev.map((line) =>
+        line.id === lineId
+          ? {
+              ...line,
+              line_type: lineType,
+              account_code: lineType === "expense" ? defaultExpenseAccount : undefined,
+              inventory_id: undefined,
+              warehouse_id: lineType === "inventory" ? defaultWarehouseId : undefined,
+              unit: undefined,
+              description: "",
+            }
+          : line,
+      ),
+    );
+  };
+
+  const handleSelectInventoryItem = (lineId: string, inventoryId: string) => {
+    const selectedItem = inventoryItems.find((item) => item.id === inventoryId);
+    setDraftLines((prev) =>
+      prev.map((line) =>
+        line.id === lineId
+          ? {
+              ...line,
+              line_type: "inventory",
+              inventory_id: selectedItem?.id || undefined,
+              description: selectedItem?.name_ar || "",
+              unit: selectedItem?.unit || "",
+            }
+          : line,
+      ),
+    );
+  };
+
+  const handleCreateInventoryItem = async () => {
+    const name = newInventoryItemForm.name_ar.trim();
+    const warehouseId =
+      newInventoryItemForm.warehouse_id ||
+      warehouses.find((w) => w.is_default)?.id ||
+      warehouses[0]?.id ||
+      "";
+    if (!name) {
+      toast.error("أدخل اسم الصنف المخزني الجديد.");
+      return;
+    }
+    if (!warehouseId) {
+      toast.error("لا يوجد مستودع متاح لاستلام الصنف الجديد.");
+      return;
+    }
+    const duplicate = inventoryItems.find(
+      (item) => item.name_ar.trim().toLowerCase() === name.toLowerCase(),
+    );
+    if (duplicate) {
+      toast.error("هذا الصنف موجود بالفعل. اختره من قائمة الأصناف بدل إنشاء نسخة مكررة.");
+      return;
+    }
+
+    setCreatingInventoryItem(true);
+    try {
+      const created = await inventoryService.upsertInventoryItem(
+        {
+          name_ar: name,
+          unit: newInventoryItemForm.unit,
+          quantity: 0,
+          min_level: 0,
+          cost: 0,
+        },
+        undefined,
+        warehouseId,
+      );
+      const refreshed = await inventoryService.getInventory();
+      setInventoryItems(refreshed || []);
+      const defaultExpenseAccount =
+        activeCustody?.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode;
+      const newLine = {
+        ...createEmptyPurchaseLine(draftLines.length + 1, defaultExpenseAccount),
+        line_type: "inventory" as const,
+        inventory_id: created.id,
+        warehouse_id: warehouseId,
+        description: created.name_ar,
+        unit: created.unit,
+      };
+      setDraftLines((prev) => [...prev, newLine]);
+      setShowNewInventoryItem(false);
+      setNewInventoryItemForm({ name_ar: "", unit: "كيلو", warehouse_id: warehouseId });
+      toast.success(`تم إنشاء الصنف «${created.name_ar}» بوحدة ${created.unit} وإضافته إلى مشتريات العهدة. ستُضاف الكمية عند اعتماد سند الاستلام.`);
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر إنشاء الصنف المخزني.");
+    } finally {
+      setCreatingInventoryItem(false);
+    }
   };
 
   const handleRemoveRow = (lineId: string) => {
@@ -260,8 +422,23 @@ export function EmployeeCustodiesPanel({
       const cleanedLines = draftLines.filter(
         (l) => l.description.trim().length > 0 || Number(l.total || 0) > 0,
       );
+      const invalidInventoryLine = cleanedLines.find(
+        (line) =>
+          line.line_type === "inventory" &&
+          (!line.inventory_id ||
+            !line.warehouse_id ||
+            !line.unit ||
+            Number(line.quantity || 0) <= 0 ||
+            Number(line.unit_price || 0) <= 0),
+      );
+      if (invalidInventoryLine) {
+        throw new Error(
+          `أكمل الصنف المخزني والمستودع والوحدة والكمية وسعر الوحدة للسطر رقم ${invalidInventoryLine.line_number || 1}.`,
+        );
+      }
       const invalidAccountLine = cleanedLines.find(
         (line) =>
+          line.line_type !== "inventory" &&
           !expenseAccounts.some(
             (account) => account.code === line.account_code && account.status === "active",
           ),
@@ -301,19 +478,173 @@ export function EmployeeCustodiesPanel({
     setSettlementExpenseAccountCode(
       custody.expense_account_code || erpStore.ensureEmployeeCustodyAccounts().expenseCode,
     );
+    const assetAccounts = (erpStore.getState().accounts || []).filter(
+      (account) =>
+        account.type === "asset" &&
+        account.status === "active" &&
+        (Number(account.level) === 4 || (!account.level && account.code.length >= 6)),
+    );
+    const inventoryAccount =
+      assetAccounts.find((account) => account.system_binding === "warehouse_main_value") ||
+      assetAccounts.find((account) => account.system_binding === "warehouse_kitchen_value") ||
+      assetAccounts.find((account) => /مخزون|مخازن|inventory/i.test(account.name_ar || account.name_en || "")) ||
+      assetAccounts.find((account) => String(account.code || "").startsWith("1201")) ||
+      assetAccounts[0];
+    setSettlementInventoryAccountCode(inventoryAccount?.code || "");
     setAccounts(erpStore.getState().accounts || []);
     setSettlementNotes(custody.settlement_notes || "");
   };
 
-  const handleApproveAndSettleCustody = () => {
+  const ensureCustodyStockReceipt = async (custody: EmployeeCustody): Promise<EmployeeCustody> => {
+    const stockLines = (custody.purchase_lines || []).filter(
+      (line) => line.line_type === "inventory",
+    );
+    if (stockLines.length === 0 || custody.inventory_receipt_document_id) return custody;
+
+    const existingDocument = (erpStore.getState().inventoryDocuments || []).find(
+      (doc) => String((doc as any).source_custody_id || "") === custody.id,
+    );
+    if (existingDocument && existingDocument.status === "approved") {
+      const updatedExisting = erpStore.updateEmployeeCustody(custody.id, {
+        inventory_receipt_document_id: existingDocument.id,
+        inventory_receipt_reference: existingDocument.doc_number,
+        inventory_received_at: new Date().toISOString(),
+      });
+      setSettlingCustody(updatedExisting);
+      return updatedExisting;
+    }
+
+    for (const [index, line] of stockLines.entries()) {
+      if (!line.inventory_id || !line.warehouse_id || !line.unit || Number(line.quantity) <= 0) {
+        throw new Error(`بيانات الصنف المخزني غير مكتملة في السطر رقم ${line.line_number || index + 1}.`);
+      }
+      await inventoryService.receiveCustodyStockLine({
+        custody_id: custody.id,
+        custody_number: custody.custody_number,
+        line_id: line.id,
+        inventory_id: line.inventory_id,
+        warehouse_id: line.warehouse_id,
+        quantity: Number(line.quantity),
+      });
+    }
+
+    const stockItems = await inventoryService.getInventory();
+    const receivedByInventory = new Map<string, { quantity: number; totalCost: number; lastPrice: number }>();
+    for (const line of stockLines) {
+      const inventoryId = String(line.inventory_id || "");
+      if (!inventoryId) continue;
+      const current = receivedByInventory.get(inventoryId) || {
+        quantity: 0,
+        totalCost: 0,
+        lastPrice: 0,
+      };
+      const quantity = Number(line.quantity || 0);
+      const unitPrice = Number(line.unit_price || 0);
+      current.quantity += quantity;
+      current.totalCost += quantity * unitPrice;
+      current.lastPrice = unitPrice;
+      receivedByInventory.set(inventoryId, current);
+    }
+    for (const [inventoryId, receipt] of receivedByInventory) {
+      const item = stockItems.find((entry) => entry.id === inventoryId);
+      if (!item) continue;
+      const ext = erpStore.getExtendedItem(item.id, undefined);
+      const previousAverage = Number(ext.average_cost || item.cost || 0);
+      const previousQuantity = Math.max(0, Number(item.quantity || 0) - receipt.quantity);
+      const newAverage =
+        previousQuantity + receipt.quantity > 0
+          ? (previousQuantity * previousAverage + receipt.totalCost) /
+            (previousQuantity + receipt.quantity)
+          : receipt.lastPrice;
+      erpStore.saveExtendedItem(item.id, {
+        average_cost: Number(newAverage.toFixed(4)),
+        last_purchase_price: receipt.lastPrice,
+      });
+    }
+
+    const state = erpStore.getState();
+    const receiptDoc = erpStore.addInventoryDocument({
+      type: "goods_receipt",
+      date: new Date().toISOString(),
+      branch_id: state.currentBranchId,
+      items: stockLines.map((line) => ({
+        inventory_id: String(line.inventory_id),
+        quantity: Number(line.quantity || 0),
+        unit_cost: Number(line.unit_price || 0),
+      })),
+      notes: `سند استلام مشتريات عهدة #${custody.custody_number} — الموظف: ${custody.employee_name}`,
+      status: "approved",
+      source_custody_id: custody.id,
+    } as any);
+
+    const updated = erpStore.updateEmployeeCustody(custody.id, {
+      inventory_receipt_document_id: receiptDoc.id,
+      inventory_receipt_reference: receiptDoc.doc_number,
+      inventory_received_at: new Date().toISOString(),
+    });
+    setSettlingCustody(updated);
+    const refreshedItems = await inventoryService.getInventory();
+    setInventoryItems(refreshedItems || []);
+    return updated;
+  };
+
+  const handleIssueCustodyPurchaseDocument = async () => {
     if (!settlingCustody) return;
+    setIsReceivingCustodyStock(true);
     try {
-      if (!expenseAccounts.some((account) => account.code === settlementExpenseAccountCode)) {
+      const updated = await ensureCustodyStockReceipt(settlingCustody);
+      if (updated.inventory_receipt_document_id) {
+        toast.success(
+          `تم إصدار سند الاستلام المخزني #${updated.inventory_receipt_reference || updated.inventory_receipt_document_id} وتحديث الكميات. لن تُضاف هذه الأصناف مرة أخرى عند التسوية.`,
+        );
+      } else {
+        toast.error("لا توجد أصناف مخزنية في هذه العهدة لإصدار سند استلام.");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر إصدار سند مشتريات مخزني للعهدة.");
+    } finally {
+      setIsReceivingCustodyStock(false);
+    }
+  };
+
+  const handleApproveAndSettleCustody = async () => {
+    if (!settlingCustody || isReceivingCustodyStock) return;
+    setIsReceivingCustodyStock(true);
+    try {
+      const expenseLines = (settlingCustody.purchase_lines || []).filter(
+        (line) => line.line_type !== "inventory",
+      );
+      const stockLines = (settlingCustody.purchase_lines || []).filter(
+        (line) => line.line_type === "inventory",
+      );
+      if (
+        expenseLines.length > 0 &&
+        !expenseAccounts.some(
+          (account) => account.code === settlementExpenseAccountCode && account.status === "active",
+        )
+      ) {
         throw new Error("اختر حساب مصروفات صحيحاً من دليل الحسابات قبل التسوية.");
       }
-      const settled = erpStore.settleEmployeeCustody(settlingCustody.id, {
-        settlement_treasury_id: settlementTreasuryId || settlingCustody.treasury_id,
+      if (stockLines.length > 0) {
+        const validInventoryAccount = (erpStore.getState().accounts || []).some(
+          (account) =>
+            account.code === settlementInventoryAccountCode &&
+            account.type === "asset" &&
+            account.status === "active",
+        );
+        if (!validInventoryAccount) {
+          throw new Error("اختر حساب أصل نشطاً للمخزون قبل تسوية الأصناف المخزنية.");
+        }
+      }
+
+      const custodyForSettlement =
+        stockLines.length > 0
+          ? await ensureCustodyStockReceipt(settlingCustody)
+          : settlingCustody;
+      const settled = erpStore.settleEmployeeCustody(custodyForSettlement.id, {
+        settlement_treasury_id: settlementTreasuryId || custodyForSettlement.treasury_id,
         expense_account_code: settlementExpenseAccountCode,
+        inventory_asset_account_code: settlementInventoryAccountCode || undefined,
         settlement_notes: settlementNotes.trim() || undefined,
       });
       toast.success(
@@ -323,6 +654,8 @@ export function EmployeeCustodiesPanel({
       printEmployeeCustodyDocument(settled);
     } catch (err: any) {
       toast.error(err?.message || "تعذر إتمام تسوية العهدة");
+    } finally {
+      setIsReceivingCustodyStock(false);
     }
   };
 
@@ -533,6 +866,11 @@ export function EmployeeCustodiesPanel({
                       <Paperclip className="w-3 h-3" />
                       {custody.attachments?.length || 0} مستندات
                     </span>
+                    {custody.inventory_receipt_reference && (
+                      <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                        سند استلام مخزني #{custody.inventory_receipt_reference}
+                      </span>
+                    )}
                     {custody.settlement_journal_reference && (
                       <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
                         قيد #{custody.settlement_journal_reference}
@@ -545,28 +883,30 @@ export function EmployeeCustodiesPanel({
                 <div className="flex items-center gap-2 flex-wrap mt-3 pt-3 border-t border-border/60">
                   {!isSettled && (
                     <>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="default"
-                        onClick={() => openPurchasesOrEditModal(custody, "purchases")}
-                        className="gap-1.5 text-xs font-black h-8 rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
-                      >
-                        <ShoppingBag className="w-3.5 h-3.5" />
-                        <span>تسجيل المشتريات</span>
-                      </Button>
-
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => openPurchasesOrEditModal(custody, "edit")}
-                        className="gap-1 text-xs font-bold h-8 rounded-lg"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>تعديل</span>
-                      </Button>
-
+                      {!custody.inventory_receipt_document_id && (
+                        <>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="default"
+                            onClick={() => openPurchasesOrEditModal(custody, "purchases")}
+                            className="gap-1.5 text-xs font-black h-8 rounded-lg bg-blue-600 hover:bg-blue-700 text-white"
+                          >
+                            <ShoppingBag className="w-3.5 h-3.5" />
+                            <span>تسجيل المشتريات</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => openPurchasesOrEditModal(custody, "edit")}
+                            className="gap-1 text-xs font-bold h-8 rounded-lg"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>تعديل</span>
+                          </Button>
+                        </>
+                      )}
                       <Button
                         type="button"
                         size="sm"
@@ -666,29 +1006,120 @@ export function EmployeeCustodiesPanel({
                       <span>كشف المشتريات (أسطر مرقمة كفاتورة بعملة {activeCustody.currency})</span>
                     </h4>
                     <p className="text-[11px] text-muted-foreground">
-                      أدخل كل بند أو فاتورة مشتريات في سطر مستقل، وسيتم حساب الإجمالي والفرق تلقائياً
+                      أضف المصروفات أو الأصناف المخزنية؛ وستُضاف كميات المخزون عند إصدار سند الاستلام أو اعتماد التسوية.
                     </p>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={handleAddRow}
-                    className="gap-1.5 h-8 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>إضافة سطر مشتريات</span>
-                  </Button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleAddRow}
+                      className="gap-1.5 h-8 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>سطر مصروف</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleAddInventoryRow}
+                      className="gap-1.5 h-8 rounded-xl text-xs font-black"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>صنف مخزني</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setShowNewInventoryItem((value) => !value)}
+                      className="gap-1.5 h-8 rounded-xl text-xs font-black"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>إضافة صنف جديد</span>
+                    </Button>
+                  </div>
                 </div>
+
+                {showNewInventoryItem && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-3">
+                    <div className="text-xs font-black text-foreground">تعريف صنف مخزني جديد</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-muted-foreground">اسم الصنف</label>
+                        <Input
+                          value={newInventoryItemForm.name_ar}
+                          onChange={(e) =>
+                            setNewInventoryItemForm((prev) => ({ ...prev, name_ar: e.target.value }))
+                          }
+                          placeholder="مثال: زيت طهي"
+                          className="h-9 text-xs rounded-lg"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-muted-foreground">وحدة القياس</label>
+                        <select
+                          value={newInventoryItemForm.unit}
+                          onChange={(e) =>
+                            setNewInventoryItemForm((prev) => ({ ...prev, unit: e.target.value }))
+                          }
+                          className="w-full h-9 px-2 rounded-lg border border-input bg-background text-xs font-bold"
+                        >
+                          {["كيلو", "جرام", "لتر", "مل", "زجاجة", "قطعة", "عبوة", "كرتونة", "كيس", "جالون", "صندوق", "حبة", "متر", "رول", "طبق", "زوج", "ربطة"].map((unit) => (
+                            <option key={unit} value={unit}>{unit}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-muted-foreground">المخزن المستلم</label>
+                        <select
+                          value={newInventoryItemForm.warehouse_id}
+                          onChange={(e) =>
+                            setNewInventoryItemForm((prev) => ({ ...prev, warehouse_id: e.target.value }))
+                          }
+                          className="w-full h-9 px-2 rounded-lg border border-input bg-background text-xs font-bold"
+                        >
+                          <option value="">اختر المخزن...</option>
+                          {warehouses.map((warehouse) => (
+                            <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 justify-end">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowNewInventoryItem(false)}
+                        className="h-8 rounded-lg text-xs"
+                      >
+                        إلغاء
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleCreateInventoryItem}
+                        disabled={creatingInventoryItem}
+                        className="h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                      >
+                        {creatingInventoryItem ? "جارٍ الحفظ..." : "حفظ الصنف وإضافته للمشتريات"}
+                      </Button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="overflow-x-auto rounded-xl border border-border">
                   <table className="w-full text-xs border-collapse">
                     <thead>
                       <tr className="bg-muted/60 text-muted-foreground border-b border-border">
                         <th className="p-2 text-center font-black w-10">#</th>
-                        <th className="p-2 text-right font-black min-w-[200px]">البيان / الصنف أو المصروف</th>
-                        <th className="p-2 text-right font-black min-w-[230px]">الحساب المحاسبي</th>
+                        <th className="p-2 text-right font-black min-w-[230px]">نوع البند / الصنف أو المصروف</th>
+                        <th className="p-2 text-right font-black min-w-[210px]">الحساب أو المخزن</th>
                         <th className="p-2 text-center font-black w-28">رقم الفاتورة</th>
                         <th className="p-2 text-center font-black w-32">التاريخ</th>
+                        <th className="p-2 text-center font-black w-20">الوحدة</th>
                         <th className="p-2 text-center font-black w-20">الكمية</th>
                         <th className="p-2 text-center font-black w-28">
                           السعر ({activeCustody.currency})
@@ -705,26 +1136,72 @@ export function EmployeeCustodiesPanel({
                           <td className="p-2 text-center font-mono font-black text-muted-foreground">
                             {index + 1}
                           </td>
-                          <td className="p-1.5">
-                            <Input
-                              value={line.description}
-                              onChange={(e) =>
-                                handleUpdateRow(line.id, "description", e.target.value)
-                              }
-                              placeholder={`وصف البند رقم ${index + 1}...`}
-                              className="h-8 text-xs font-bold rounded-lg"
-                            />
-                          </td>
                           <td className="p-1.5 min-w-[230px]">
-                            <AccountSearchSelect
-                              value={line.account_code || activeCustody.expense_account_code || "31010165"}
-                              onChange={(code) => handleUpdateRow(line.id, "account_code", code)}
-                              accounts={expenseAccounts}
-                              level4Only={true}
-                              compact={true}
-                              ariaLabel={`حساب المصروف للسطر ${index + 1}`}
-                              placeholder="اختر حساب المصروف..."
-                            />
+                            <div className="space-y-1">
+                              <select
+                                value={line.line_type || "expense"}
+                                onChange={(e) =>
+                                  handleChangePurchaseLineType(line.id, e.target.value as "expense" | "inventory")
+                                }
+                                className="w-full h-7 px-2 rounded-lg border border-input bg-background text-[10px] font-black"
+                              >
+                                <option value="expense">مصروف / مشتريات عادية</option>
+                                <option value="inventory">صنف مخزني</option>
+                              </select>
+                              {line.line_type === "inventory" ? (
+                                <select
+                                  value={line.inventory_id || ""}
+                                  onChange={(e) => handleSelectInventoryItem(line.id, e.target.value)}
+                                  className="w-full h-8 px-2 rounded-lg border border-input bg-background text-xs font-bold"
+                                >
+                                  <option value="">اختر الصنف المخزني...</option>
+                                  {inventoryItems.map((item) => (
+                                    <option key={item.id} value={item.id}>{item.name_ar} — {item.unit}</option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <Input
+                                  value={line.description}
+                                  onChange={(e) =>
+                                    handleUpdateRow(line.id, "description", e.target.value)
+                                  }
+                                  placeholder={`وصف البند رقم ${index + 1}...`}
+                                  className="h-8 text-xs font-bold rounded-lg"
+                                />
+                              )}
+                            </div>
+                          </td>
+                          <td className="p-1.5 min-w-[210px]">
+                            {line.line_type === "inventory" ? (
+                              <select
+                                value={line.warehouse_id || ""}
+                                onChange={(e) =>
+                                  setDraftLines((prev) =>
+                                    prev.map((draftLine) =>
+                                      draftLine.id === line.id
+                                        ? { ...draftLine, warehouse_id: e.target.value }
+                                        : draftLine,
+                                    ),
+                                  )
+                                }
+                                className="w-full h-8 px-2 rounded-lg border border-input bg-background text-xs font-bold"
+                              >
+                                <option value="">اختر المخزن...</option>
+                                {warehouses.map((warehouse) => (
+                                  <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>
+                                ))}
+                              </select>
+                            ) : (
+                              <AccountSearchSelect
+                                value={line.account_code || activeCustody.expense_account_code || "31010165"}
+                                onChange={(code) => handleUpdateRow(line.id, "account_code", code)}
+                                accounts={expenseAccounts}
+                                level4Only={true}
+                                compact={true}
+                                ariaLabel={`حساب المصروف للسطر ${index + 1}`}
+                                placeholder="اختر حساب المصروف..."
+                              />
+                            )}
                           </td>
                           <td className="p-1.5">
                             <Input
@@ -745,6 +1222,15 @@ export function EmployeeCustodiesPanel({
                               }
                               className="h-8 text-xs rounded-lg"
                             />
+                          </td>
+                          <td className="p-2 text-center">
+                            {line.line_type === "inventory" ? (
+                              <span className="inline-flex min-w-12 justify-center rounded-md bg-emerald-500/10 px-2 py-1 text-[11px] font-black text-emerald-700 dark:text-emerald-300">
+                                {line.unit || "—"}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
                           </td>
                           <td className="p-1.5">
                             <Input
@@ -1016,7 +1502,7 @@ export function EmployeeCustodiesPanel({
                       : `إجمالي المشتريات مطابق تماماً لقيمة العهدة (0.00 ${settlingCustody.currency}) — سيتم إقفال العهدة دون أي حركة نقدية إضافية.`}
                 </p>
                 <p className="text-[11px] opacity-85">
-                  سيتم ترحيل كل بند مشتريات إلى الحساب المحدد في سطره، مع استخدام الحساب الافتراضي التالي فقط للبنود القديمة غير المحدد لها حساب: {settlementExpenseAccountCode}. وستظل حركة تسوية الخزينة والفرق ضمن قيد متزن واحد.
+                  البنود العادية تُرحّل إلى حساب المصروف المحدد، أما الأصناف المخزنية فتُرحّل إلى حساب أصل المخزون بعد إصدار سند الاستلام. تُضاف الكميات مرة واحدة فقط، ويظل قيد تسوية العهدة متزنًا.
                 </p>
               </div>
 
@@ -1034,6 +1520,47 @@ export function EmployeeCustodiesPanel({
                   placeholder="ابحث برقم أو اسم حساب المصروف..."
                 />
               </div>
+
+              {(settlingCustody.purchase_lines || []).some((line) => line.line_type === "inventory") && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-black text-foreground">استلام الأصناف المخزنية من مشتريات العهدة</div>
+                      <p className="text-[11px] text-muted-foreground">
+                        {settlingCustody.inventory_receipt_reference
+                          ? `تم إصدار سند الاستلام #${settlingCustody.inventory_receipt_reference} وتسجيل الكميات.`
+                          : "سيتم إنشاء سند استلام مخزني وزيادة الكميات عند الضغط على زر الإصدار أو اعتماد التسوية."}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleIssueCustodyPurchaseDocument}
+                      disabled={isReceivingCustodyStock || Boolean(settlingCustody.inventory_receipt_document_id)}
+                      className="h-8 rounded-lg text-xs font-black"
+                    >
+                      {isReceivingCustodyStock
+                        ? "جارٍ تسجيل الاستلام..."
+                        : settlingCustody.inventory_receipt_reference
+                          ? "تم إصدار سند الاستلام"
+                          : "إصدار سند مشتريات مخزني"}
+                    </Button>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-black text-foreground">حساب أصل المخزون</label>
+                    <AccountSearchSelect
+                      value={settlementInventoryAccountCode}
+                      onChange={setSettlementInventoryAccountCode}
+                      accounts={inventoryAssetAccounts}
+                      level4Only={true}
+                      compact={true}
+                      ariaLabel="حساب أصل المخزون لتسوية العهدة"
+                      placeholder="اختر حساب أصل المخزون..."
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Settlement Treasury Selector */}
               {settlingAbsDiff > 0.005 && (
@@ -1084,10 +1611,11 @@ export function EmployeeCustodiesPanel({
               <Button
                 type="button"
                 onClick={handleApproveAndSettleCustody}
+                disabled={isReceivingCustodyStock}
                 className="gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs"
               >
                 <Printer className="w-4 h-4" />
-                <span>موافقة وتسوية العهدة وطباعة المستند</span>
+                <span>{isReceivingCustodyStock ? "جارٍ اعتماد الاستلام والتسوية..." : "موافقة وتسوية العهدة وطباعة المستند"}</span>
               </Button>
             </div>
           </div>

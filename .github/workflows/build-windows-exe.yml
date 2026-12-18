@@ -51,6 +51,22 @@ jobs:
       - name: Package Windows Setup and Portable EXE
         run: node installer/build-windows-exe.mjs --skip-build
 
+      - name: Create app-only update bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $bundlePath = "release/Restocash-ERP-App-$version.zip"
+          if (Test-Path -LiteralPath $bundlePath) {
+            Remove-Item -LiteralPath $bundlePath -Force
+          }
+          Compress-Archive -LiteralPath @("dist", "public", "package.json") -DestinationPath $bundlePath -CompressionLevel Optimal
+          $bundle = Get-Item -LiteralPath $bundlePath
+          if ($bundle.Length -lt 131072) {
+            throw "App-only update bundle is unexpectedly small ($($bundle.Length) bytes)."
+          }
+          Write-Host "Created $($bundle.FullName) ($($bundle.Length) bytes)."
+
       - name: Upload Windows EXE artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -58,6 +74,7 @@ jobs:
           path: |
             release/*.exe
             release/*.blockmap
+            release/Restocash-ERP-App-*.zip
           if-no-files-found: error
           retention-days: 90
 
@@ -76,3 +93,4 @@ jobs:
           files: |
             release/*.exe
             release/*.blockmap
+            release/Restocash-ERP-App-*.zip
