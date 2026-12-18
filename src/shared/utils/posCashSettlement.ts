@@ -8,6 +8,8 @@ export interface PosCashSettlementInput {
   tenderedUsd?: number;
   tenderedSsp?: number;
   changeCurrency: PosCashCurrency;
+  /** Amount manually entered in changeCurrency; null/undefined keeps the full change in that currency. */
+  changeAmount?: number | null;
 }
 
 export interface PosCashSettlementResult {
@@ -22,8 +24,11 @@ export interface PosCashSettlementResult {
   remainingSsp: number;
   isSufficient: boolean;
   changeCurrency: PosCashCurrency;
+  changeDueUsd: number;
   changeUsd: number;
   changeSsp: number;
+  isChangeValid: boolean;
+  changeExcessUsd: number;
   netUsd: number;
   netSsp: number;
   hasCrossCurrencyChange: boolean;
@@ -93,15 +98,41 @@ export function calculatePosCashSettlement(
     : Math.max(0, Math.round((totalUsd - totalTenderedUsd) * sspRate));
 
   const overpaymentUsd = isSufficient && rawDiffUsd > toleranceUsd ? rawDiffUsd : 0;
-  const changeUsd = changeCurrency === "USD" ? round2(overpaymentUsd) : 0;
-  const changeSsp =
-    changeCurrency === "SSP" ? Math.round(overpaymentUsd * sspRate) : 0;
+  const changeDueUsd = round2(overpaymentUsd);
+  const hasManualChangeAmount = input.changeAmount !== undefined && input.changeAmount !== null;
+  const manualChangeAmount = Math.max(0, Number(input.changeAmount) || 0);
+  let changeUsd = 0;
+  let changeSsp = 0;
+  let isChangeValid = true;
+  let changeExcessUsd = 0;
+
+  if (overpaymentUsd > 0 && hasManualChangeAmount) {
+    if (changeCurrency === "USD") {
+      changeUsd = round2(manualChangeAmount);
+      changeExcessUsd = round2(Math.max(0, changeUsd - changeDueUsd));
+      isChangeValid = changeExcessUsd <= toleranceUsd;
+      const remainingChangeUsd = Math.max(0, changeDueUsd - changeUsd);
+      changeSsp = Math.round(remainingChangeUsd * sspRate);
+    } else {
+      changeSsp = Math.round(manualChangeAmount);
+      const remainingChangeUsd = changeDueUsd - changeSsp / sspRate;
+      changeExcessUsd = round2(Math.max(0, -remainingChangeUsd));
+      isChangeValid = changeExcessUsd <= toleranceUsd;
+      changeUsd = round2(Math.max(0, remainingChangeUsd));
+    }
+  } else if (overpaymentUsd > 0) {
+    // Backward-compatible default: return the complete amount in the preferred currency.
+    changeUsd = changeCurrency === "USD" ? changeDueUsd : 0;
+    changeSsp = changeCurrency === "SSP" ? Math.round(overpaymentUsd * sspRate) : 0;
+  }
 
   const netUsd = round2(receivedUsd - changeUsd);
   const netSsp = Math.round(receivedSsp - changeSsp);
 
   const hasCrossCurrencyChange =
-    (mode === "USD" && changeSsp > 0) || (mode === "SSP" && changeUsd > 0);
+    (mode === "USD" && changeSsp > 0) ||
+    (mode === "SSP" && changeUsd > 0) ||
+    (changeUsd > 0 && changeSsp > 0);
   const isSplit = mode === "SPLIT" || (receivedUsd > 0 && receivedSsp > 0);
   const primaryCurrency: PosCashCurrency = mode === "SSP" ? "SSP" : "USD";
 
@@ -124,12 +155,13 @@ export function calculatePosCashSettlement(
     partsEn.push(`Cash Paid: ${receivedSsp.toLocaleString("en-US")} SSP`);
   }
 
+  if (changeUsd > 0) {
+    partsAr.push(`الباقي للعميل: $${changeUsd.toFixed(2)} USD`);
+    partsEn.push(`Change Returned: $${changeUsd.toFixed(2)} USD`);
+  }
   if (changeSsp > 0) {
     partsAr.push(`الباقي للعميل: ${changeSsp.toLocaleString("en-US")} SSP`);
     partsEn.push(`Change Returned: ${changeSsp.toLocaleString("en-US")} SSP`);
-  } else if (changeUsd > 0) {
-    partsAr.push(`الباقي للعميل: $${changeUsd.toFixed(2)} USD`);
-    partsEn.push(`Change Returned: $${changeUsd.toFixed(2)} USD`);
   }
 
   if (hasCrossCurrencyChange || isSplit) {
@@ -154,8 +186,11 @@ export function calculatePosCashSettlement(
     remainingSsp,
     isSufficient,
     changeCurrency,
+    changeDueUsd,
     changeUsd,
     changeSsp,
+    isChangeValid,
+    changeExcessUsd,
     netUsd,
     netSsp,
     hasCrossCurrencyChange,
