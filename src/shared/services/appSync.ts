@@ -1941,7 +1941,11 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
   }
 
   if (!isNavigatorOnline()) {
-    setPendingOfflineChanges(true);
+    // Offline status alone is not a data change. Preserve an existing pending marker,
+    // and create one only when this device actually has local edits queued.
+    if (hasLocalUnsyncedMutation || hasPendingOfflineChanges()) {
+      setPendingOfflineChanges(true);
+    }
     emitSyncStatusChanged();
     return {
       ok: false,
@@ -2296,7 +2300,10 @@ export function createAppSync(queryClient: QueryClient) {
     });
   };
   const onOffline = () => {
-    setPendingOfflineChanges(true);
+    // Simply losing connectivity must not make a stale snapshot look like a local edit.
+    if (hasLocalUnsyncedMutation || hasPendingOfflineChanges()) {
+      setPendingOfflineChanges(true);
+    }
     emitSyncStatusChanged();
   };
 
