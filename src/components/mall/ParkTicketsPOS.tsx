@@ -1161,7 +1161,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
               <PosMultiCurrencyCashPanel
                 lang="ar"
                 accent="teal"
-                totalUsd={Number(subtotalUsd.toFixed(2))}
+                totalUsd={Number(totalAfterDiscountUsd.toFixed(2))}
                 sspRate={effectiveSspRate}
                 shiftBaseRate={shiftSspRate}
                 canEditExchangeRate={canEditExchangeRate}
