@@ -207,11 +207,29 @@ function LedgerPage() {
     return new Set(current.map((e) => e.id));
   });
 
-  // Calculate unpersisted/unsaved entries
+  // A posted voucher saves its linked journal in the same local ERP snapshot. Do not
+  // ask users to save that journal again from the separate ledger toolbar.
+  const autoPostedVoucherJournalKeys = useMemo(() => {
+    const keys = new Set<string>();
+    (erpState?.vouchers || []).forEach((voucher: any) => {
+      if (!voucher || voucher.deleted || voucher.reverted) return;
+      if (String(voucher.status || "").toLowerCase() !== "approved") return;
+      if (voucher.journal_entry_id) keys.add(String(voucher.journal_entry_id));
+      if (voucher.journal_reference) keys.add(String(voucher.journal_reference));
+    });
+    return keys;
+  }, [erpState?.vouchers]);
+
+  // Only manual journal entries remain in the ledger's explicit-save queue.
   const unsavedEntries = useMemo(() => {
     const current = erpState?.journalEntries || [];
-    return current.filter((e) => !savedEntryIds.has(e.id));
-  }, [erpState?.journalEntries, savedEntryIds]);
+    return current.filter(
+      (entry) =>
+        !savedEntryIds.has(entry.id) &&
+        !autoPostedVoucherJournalKeys.has(String(entry.id)) &&
+        !autoPostedVoucherJournalKeys.has(String(entry.reference || "")),
+    );
+  }, [erpState?.journalEntries, savedEntryIds, autoPostedVoucherJournalKeys]);
 
   const hasUnsavedChanges = unsavedEntries.length > 0;
 
@@ -314,7 +332,19 @@ function LedgerPage() {
   const handleDiscardAndExit = () => {
     // Revert in-memory entries back to saved snapshot
     const current = erpStore.getState().journalEntries || [];
-    const reverted = current.filter((e) => savedEntryIds.has(e.id));
+    const committedVoucherJournalKeys = new Set<string>();
+    (erpStore.getState().vouchers || []).forEach((voucher: any) => {
+      if (!voucher || voucher.deleted || voucher.reverted) return;
+      if (String(voucher.status || "").toLowerCase() !== "approved") return;
+      if (voucher.journal_entry_id) committedVoucherJournalKeys.add(String(voucher.journal_entry_id));
+      if (voucher.journal_reference) committedVoucherJournalKeys.add(String(voucher.journal_reference));
+    });
+    const reverted = current.filter(
+      (entry) =>
+        savedEntryIds.has(entry.id) ||
+        committedVoucherJournalKeys.has(String(entry.id)) ||
+        committedVoucherJournalKeys.has(String(entry.reference || "")),
+    );
     erpStore.state.journalEntries = reverted;
     erpStore.recalculateAccountBalances();
     erpStore.saveState();
