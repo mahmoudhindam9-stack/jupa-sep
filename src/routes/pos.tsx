@@ -273,6 +273,7 @@ function Index() {
   const [tenderedUsdInput, setTenderedUsdInput] = useState<string>("");
   const [tenderedSspInput, setTenderedSspInput] = useState<string>("");
   const [cashChangeCurrency, setCashChangeCurrency] = useState<PosCashCurrency>("SSP");
+  const [cashChangeAmountInput, setCashChangeAmountInput] = useState<string | null>(null);
 
   const effectiveCurrency: "USD" | "SSP" = cashMode === "SSP" ? "SSP" : "USD";
 
@@ -808,6 +809,7 @@ function Index() {
             : "USD";
     setCashMode(initMode);
     setCashChangeCurrency("SSP");
+    setCashChangeAmountInput(null);
     setCheckoutSspRate(
       lockedOrderRate && lockedOrderRate > 1 ? Number(lockedOrderRate) : shiftSspRate,
     );
@@ -830,8 +832,10 @@ function Index() {
         tenderedUsd: parseFloat(tenderedUsdInput) || 0,
         tenderedSsp: parseFloat(tenderedSspInput) || 0,
         changeCurrency: cashChangeCurrency,
+        changeAmount:
+          cashChangeAmountInput === null ? undefined : Number.parseFloat(cashChangeAmountInput) || 0,
       }),
-    [total, effectiveSspRate, cashMode, tenderedUsdInput, tenderedSspInput, cashChangeCurrency],
+    [total, effectiveSspRate, cashMode, tenderedUsdInput, tenderedSspInput, cashChangeCurrency, cashChangeAmountInput],
   );
 
   const filteredItems = useMemo(() => {
@@ -1031,6 +1035,13 @@ function Index() {
           lang === "ar"
             ? `المبلغ المدفوع غير كافٍ! المتبقي: $${cashSettlement.remainingUsd.toFixed(2)} USD / ${cashSettlement.remainingSsp.toLocaleString("en-US")} SSP`
             : `Insufficient cash tendered! Remaining: $${cashSettlement.remainingUsd.toFixed(2)} USD`,
+        );
+      }
+      if (!cashSettlement.isChangeValid) {
+        throw new Error(
+          lang === "ar"
+            ? `مبلغ الباقي المراد إرجاعه يتجاوز المستحق بمقدار $${cashSettlement.changeExcessUsd.toFixed(2)}. صحح قيمتي الباقي.`
+            : `Change returned exceeds the amount due by $${cashSettlement.changeExcessUsd.toFixed(2)}.`,
         );
       }
 
@@ -2171,7 +2182,11 @@ function Index() {
                   tenderedSspInput={tenderedSspInput}
                   onTenderedSspChange={setTenderedSspInput}
                   changeCurrency={cashChangeCurrency}
-                  onChangeCurrencyChange={setCashChangeCurrency}
+                  changeAmountInput={cashChangeAmountInput}
+                  onChangeAmountInput={(nextCurrency, value) => {
+                    setCashChangeCurrency(nextCurrency);
+                    setCashChangeAmountInput(value);
+                  }}
                   settlement={cashSettlement}
                   testIdPrefix="restaurant"
                 />
@@ -2271,7 +2286,8 @@ function Index() {
                     disabled={
                       placeOrder.isPending ||
                       (orderType === "dine_in" && !selectedTable) ||
-                      !cashSettlement.isSufficient
+                      !cashSettlement.isSufficient ||
+                      !cashSettlement.isChangeValid
                     }
                     onClick={() => placeOrder.mutate()}
                     className="w-full py-3 rounded-xl text-primary-foreground font-bold text-sm disabled:opacity-60 flex items-center justify-center gap-2 shadow-lg cursor-pointer"
