@@ -1305,7 +1305,11 @@ export async function pushGlobalErpStateToSupabase(
       return { ok: true, conflict: false, skipped: true };
     }
 
-    const nowIso = new Date().toISOString();
+    const priorRevisionMs = lastRemoteGlobalUpdatedAt
+      ? Date.parse(lastRemoteGlobalUpdatedAt)
+      : 0;
+    const revisionMs = Math.max(Date.now(), Number.isFinite(priorRevisionMs) ? priorRevisionMs + 1 : 0);
+    const nowIso = new Date(revisionMs).toISOString();
     const row = {
       id: GLOBAL_ERP_STATE_ROW_ID,
       state: payload,
