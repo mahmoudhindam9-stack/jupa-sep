@@ -3424,6 +3424,99 @@ export class ERPStore {
     this.saveState();
     this.notify();
   }
+  transferBetweenTreasuriesWithExchange(
+    sourceTreasuryId: string,
+    targetTreasuryId: string,
+    sourceAmount: number,
+    sourceCurrency: string,
+    targetCurrency: string,
+    targetPerSourceRate: number,
+    note?: string,
+    createdBy?: string,
+  ) {
+    const source = this.state.treasuries.find((t) => t.id === sourceTreasuryId && !t.deleted);
+    const target = this.state.treasuries.find((t) => t.id === targetTreasuryId && !t.deleted);
+    if (!source || !target) throw new Error("اختر خزينة مصدر وخزينة مستلمة فعالتين.");
+    if (source.id === target.id) throw new Error("لا يمكن التحويل إلى الخزينة نفسها.");
+
+    const fromCurrency = String(sourceCurrency || "").trim().toUpperCase();
+    const toCurrency = String(targetCurrency || "").trim().toUpperCase();
+    const amount = Number(Number(sourceAmount).toFixed(2));
+    const rate = Number(targetPerSourceRate);
+    if (!fromCurrency || !toCurrency || !Number.isFinite(amount) || amount <= 0) {
+      throw new Error("أدخل مبلغاً وعملتين صحيحتين للتحويل.");
+    }
+    if (!Number.isFinite(rate) || rate <= 0) throw new Error("سعر الصرف يجب أن يكون أكبر من الصفر.");
+    if (fromCurrency === toCurrency && Math.abs(rate - 1) > 0.0000001) {
+      throw new Error("عند التحويل بالعملة نفسها يجب أن يكون سعر الصرف 1.");
+    }
+
+    const sourceContainer =
+      source.currency === "MULTI"
+        ? (source.containers || []).find((container) => String(container.currency).toUpperCase() === fromCurrency)
+        : undefined;
+    const targetContainer =
+      target.currency === "MULTI"
+        ? (target.containers || []).find((container) => String(container.currency).toUpperCase() === toCurrency)
+        : undefined;
+    if (source.currency === "MULTI" ? !sourceContainer : String(source.currency).toUpperCase() !== fromCurrency) {
+      throw new Error(`الخزينة المصدر لا تحتفظ بعملة ${fromCurrency}.`);
+    }
+    if (target.currency === "MULTI" ? !targetContainer : String(target.currency).toUpperCase() !== toCurrency) {
+      throw new Error(`الخزينة المستلمة لا تحتفظ بعملة ${toCurrency}.`);
+    }
+
+    const availableSourceBalance = Number(
+      source.currency === "MULTI" ? sourceContainer?.balance || 0 : source.balance || 0,
+    );
+    if (availableSourceBalance + 0.000001 < amount) {
+      throw new Error(`رصيد ${source.name_ar} غير كافٍ. المتاح ${availableSourceBalance.toLocaleString()} ${fromCurrency}.`);
+    }
+
+    const targetAmount = Number((amount * rate).toFixed(2));
+    if (!Number.isFinite(targetAmount) || targetAmount <= 0) {
+      throw new Error("المبلغ الناتج بعد التحويل غير صالح.");
+    }
+    const sourceUnitsPerUsd = fromCurrency === "USD" ? 1 : Number(this.getExchangeRate(fromCurrency) || 0);
+    if (!Number.isFinite(sourceUnitsPerUsd) || sourceUnitsPerUsd <= 0) {
+      throw new Error(`سعر ${fromCurrency} إلى الدولار غير مضبوط في إعدادات العملات.`);
+    }
+    // Derive the target rate from the rounded target amount to keep both journal sides balanced.
+    const targetUnitsPerUsd = Number(((targetAmount * sourceUnitsPerUsd) / amount).toFixed(8));
+    if (!Number.isFinite(targetUnitsPerUsd) || targetUnitsPerUsd <= 0) {
+      throw new Error("تعذر احتساب سعر الصرف المحاسبي للتحويل.");
+    }
+
+    const reference = `FX-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const transferNote = String(note || "").trim() || `تحويل سريع من ${source.name_ar} إلى ${target.name_ar}`;
+    const sourceNote = `${transferNote} — صادر: ${amount.toLocaleString()} ${fromCurrency}`;
+    const targetNote = `${transferNote} — وارد: ${targetAmount.toLocaleString()} ${toCurrency}`;
+
+    this.addTreasuryTransaction(source.id, "transfer_out", amount, fromCurrency, sourceNote, reference, "cash", sourceContainer?.id, true);
+    this.addTreasuryTransaction(target.id, "transfer_in", targetAmount, toCurrency, targetNote, reference, "cash", targetContainer?.id, true);
+    if (createdBy) {
+      for (const tx of this.state.treasuryTransactions.filter((item) => item.related_entity_id === reference)) {
+        (tx as any).created_by = createdBy;
+      }
+    }
+
+    const sourceAccountCode = source.account_code || (source.type === "bank" ? "13020140" : "13010100");
+    const targetAccountCode = target.account_code || (target.type === "bank" ? "13020140" : "13010100");
+    this.addJournalEntry(
+      `تحويل عملة بين الخزائن: ${source.name_ar} إلى ${target.name_ar} (${fromCurrency} / ${toCurrency})`,
+      [
+        { account_code: targetAccountCode, debit: targetAmount, credit: 0, currency: toCurrency, rate: targetUnitsPerUsd, description: targetNote },
+        { account_code: sourceAccountCode, debit: 0, credit: amount, currency: fromCurrency, rate: sourceUnitsPerUsd, description: sourceNote },
+      ],
+      reference,
+      fromCurrency,
+    );
+    this.recalculateAccountBalances();
+    this.saveState();
+    this.notify();
+    return { reference, sourceAmount: amount, targetAmount, sourceCurrency: fromCurrency, targetCurrency: toCurrency };
+  }
+
   setTreasuryOpenStatus(treasuryId, isOpen) {
     const tr = this.state.treasuries.find((t) => t.id === treasuryId);
     if (tr) {
@@ -6794,7 +6887,7 @@ export class ERPStore {
       const splitSum = Number(
         normalizedSplitLines.reduce((sum, line) => sum + Number(line.amount || 0), 0).toFixed(2),
       );
-      if (Math.abs(splitSum - splitTarget) > 0.01) {
+      if (Math.round(splitSum * 100) !== Math.round(splitTarget * 100)) {
         throw new Error(
           `مجموع مبالغ البنود (${splitSum}) لا يساوي إجمالي قيمة السند (${splitTarget}).`,
         );
@@ -6977,15 +7070,29 @@ export class ERPStore {
           // Compound Journal Entry for Partial Payment / Credit Purchase or Credit Sale
           const compoundLines: any[] = [];
           if (type === "payment") {
-            compoundLines.push({
-              account_code: finalAccountCode,
-              debit: invoiceTotal,
-              credit: 0,
-              cost_center: costCenter,
-              currency: chosenCurrency,
-              rate,
-              description: `إجمالي فاتورة ${category} #${referenceNumber}`,
-            });
+            if (normalizedSplitLines.length > 0) {
+              normalizedSplitLines.forEach((sLine) => {
+                compoundLines.push({
+                  account_code: sLine.account_code || finalAccountCode,
+                  debit: sLine.amount,
+                  credit: 0,
+                  cost_center: costCenter,
+                  currency: chosenCurrency,
+                  rate,
+                  description: sLine.description || `${sLine.category || category} - فاتورة #${referenceNumber}`,
+                });
+              });
+            } else {
+              compoundLines.push({
+                account_code: finalAccountCode,
+                debit: invoiceTotal,
+                credit: 0,
+                cost_center: costCenter,
+                currency: chosenCurrency,
+                rate,
+                description: `إجمالي فاتورة ${category} #${referenceNumber}`,
+              });
+            }
             if (paidAmount > 0) {
               compoundLines.push({
                 account_code: treasuryAccCode,
@@ -7025,15 +7132,29 @@ export class ERPStore {
               rate,
               description: `المتبقي آجل على حساب ${resolvedCustomerName || resolvedSupplierName || "العميل"}`,
             });
-            compoundLines.push({
-              account_code: finalAccountCode,
-              debit: 0,
-              credit: invoiceTotal,
-              cost_center: costCenter,
-              currency: chosenCurrency,
-              rate,
-              description: `إجمالي إيراد / مبيعات ${category} #${referenceNumber}`,
-            });
+            if (normalizedSplitLines.length > 0) {
+              normalizedSplitLines.forEach((sLine) => {
+                compoundLines.push({
+                  account_code: sLine.account_code || finalAccountCode,
+                  debit: 0,
+                  credit: sLine.amount,
+                  cost_center: costCenter,
+                  currency: chosenCurrency,
+                  rate,
+                  description: sLine.description || `${sLine.category || category} - إيراد #${referenceNumber}`,
+                });
+              });
+            } else {
+              compoundLines.push({
+                account_code: finalAccountCode,
+                debit: 0,
+                credit: invoiceTotal,
+                cost_center: costCenter,
+                currency: chosenCurrency,
+                rate,
+                description: `إجمالي إيراد / مبيعات ${category} #${referenceNumber}`,
+              });
+            }
           }
 
           generatedJournalEntry = this.addJournalEntry(
@@ -7554,7 +7675,7 @@ export class ERPStore {
           .reduce((sum, line) => sum + Number(line.amount || 0), 0)
           .toFixed(2),
       );
-      if (Math.abs(nextSplitSum - nextSplitTarget) > 0.01) {
+      if (Math.round(nextSplitSum * 100) !== Math.round(nextSplitTarget * 100)) {
         if (oldTreasury) {
           if (voucher.type === "receipt") oldTreasury.balance += Number(voucher.amount || 0);
           else oldTreasury.balance -= Number(voucher.amount || 0);

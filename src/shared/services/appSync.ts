@@ -335,6 +335,8 @@ export function buildCompactErpPayload() {
     _updatedAt: state._updatedAt || Date.now(),
     production_golive_reset_2026_12_06: Boolean(state.production_golive_reset_2026_12_06),
     productionResetEpoch: Number(state.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH),
+    treasuryCleanupEpoch: Number(state.treasuryCleanupEpoch || 0),
+    treasuryCleanupAt: state.treasuryCleanupAt || null,
     pre_dec4_cleanup_2026_12_04: Boolean(state.pre_dec4_cleanup_2026_12_04),
     ordersClearedBeforeTs,
     cancelledOrderIds,
@@ -1103,6 +1105,11 @@ export function applyIncomingErpPayload(
         current.production_golive_reset_2026_12_06 || incoming.production_golive_reset_2026_12_06,
       ),
       productionResetEpoch: Math.max(localResetEpoch, incomingResetEpoch),
+      treasuryCleanupEpoch: Math.max(Number(current.treasuryCleanupEpoch || 0), Number(incoming.treasuryCleanupEpoch || 0)),
+      treasuryCleanupAt:
+        Number(incoming.treasuryCleanupEpoch || 0) >= Number(current.treasuryCleanupEpoch || 0)
+          ? incoming.treasuryCleanupAt || current.treasuryCleanupAt || null
+          : current.treasuryCleanupAt || null,
       pre_dec4_cleanup_2026_12_04: Boolean(
         current.pre_dec4_cleanup_2026_12_04 || incoming.pre_dec4_cleanup_2026_12_04,
       ),
@@ -2528,12 +2535,13 @@ export function createAppSync(queryClient: QueryClient) {
     }
   }, 1500);
 
-  // Calmed fallback cloud check (every 2 minutes; Realtime WebSockets handle instant <100ms updates)
+  // Short safety poll keeps desktop EXE and browser copies converged if an embedded
+  // browser or desktop network stack suspends its Realtime websocket.
   const cloudInterval = window.setInterval(() => {
     if (document.visibilityState === "visible" && isNavigatorOnline()) {
       void syncNowWithCloud();
     }
-  }, 120_000);
+  }, 30_000);
 
   // While Realtime is degraded, keep cloud copies converging without waiting for the 2-minute safety poll.
   const degradedCloudInterval = window.setInterval(() => {
@@ -2547,7 +2555,7 @@ export function createAppSync(queryClient: QueryClient) {
         console.warn("[AppSync] Degraded-mode cloud sync failed:", error);
       });
     }
-  }, 20_000);
+  }, 10_000);
 
   // Live Offline LAN sync: keep all phones/PCs connected to the local LAN server synchronized every 3s
   const lanSyncInterval = window.setInterval(() => {

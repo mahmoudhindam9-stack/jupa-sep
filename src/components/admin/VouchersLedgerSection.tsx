@@ -24,6 +24,7 @@ import {
   Search,
   ArrowUpRight,
   ArrowDownLeft,
+  ArrowLeftRight,
   CheckCircle2,
   XCircle,
   Clock,
@@ -338,6 +339,14 @@ export function VouchersLedgerSection({
     setDateTo(initialDateTo);
   }, [initialDateTo]);
   const [showDeleted, setShowDeleted] = useState<boolean>(false);
+  const [quickTransferOpen, setQuickTransferOpen] = useState(false);
+  const [quickTransferSourceId, setQuickTransferSourceId] = useState("");
+  const [quickTransferTargetId, setQuickTransferTargetId] = useState("");
+  const [quickTransferSourceCurrency, setQuickTransferSourceCurrency] = useState("USD");
+  const [quickTransferTargetCurrency, setQuickTransferTargetCurrency] = useState("SSP");
+  const [quickTransferAmount, setQuickTransferAmount] = useState("");
+  const [quickTransferRate, setQuickTransferRate] = useState("7700");
+  const [quickTransferNote, setQuickTransferNote] = useState("");
 
   // Unified Document Modal State (Create & Edit)
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -1873,7 +1882,7 @@ export function VouchersLedgerSection({
           return false;
         }
       }
-      if (Math.abs(splitLinesSum - computedInvoiceTotal) > 0.01) {
+      if (Math.round(splitLinesSum * 100) !== Math.round(computedInvoiceTotal * 100)) {
         toast.error(
           `مجموع مبالغ البنود (${splitLinesSum.toLocaleString()}) يجب أن يساوي إجمالي قيمة السند (${computedInvoiceTotal.toLocaleString()})`,
         );
@@ -2698,6 +2707,14 @@ export function VouchersLedgerSection({
               <ViewModeToggle mode={viewMode} onChange={setViewMode} />
               <button
                 type="button"
+                onClick={() => setQuickTransferOpen((open) => !open)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs font-black text-sky-800 hover:bg-sky-500/15 dark:text-sky-300"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+                تحويل سريع بين الخزائن
+              </button>
+              <button
+                type="button"
                 onClick={() => handleOpenCreateModal("receipt")}
                 className="btn-uniform-save px-3.5 py-2 rounded-xl font-black text-xs flex items-center gap-1.5 shadow-xs transition-all cursor-pointer"
               >
@@ -2740,6 +2757,93 @@ export function VouchersLedgerSection({
               </button>
             </div>
           </div>
+
+          {quickTransferOpen && (
+            <div className="rounded-2xl border border-sky-500/30 bg-sky-500/5 p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-sm font-black text-foreground">تحويل سريع بين الخزائن والعملات</div>
+                  <div className="text-[11px] text-muted-foreground">حركتان مترابطتان وقيد محاسبي واحد بسعر الصرف المحدد.</div>
+                </div>
+                <button type="button" onClick={() => setQuickTransferOpen(false)} className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted" aria-label="إغلاق التحويل السريع">×</button>
+              </div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
+                <div className="space-y-1 lg:col-span-2">
+                  <label className="text-[11px] font-bold text-foreground">من خزينة</label>
+                  <select value={quickTransferSourceId} onChange={(event) => {
+                    const nextId = event.target.value;
+                    setQuickTransferSourceId(nextId);
+                    const nextTreasury = treasuries.find((item) => item.id === nextId);
+                    const nextCurrency = nextTreasury?.currency && nextTreasury.currency !== "MULTI" ? nextTreasury.currency : quickTransferSourceCurrency;
+                    setQuickTransferSourceCurrency(nextCurrency);
+                    const fromRate = nextCurrency === "USD" ? 1 : Number(exchangeRates[nextCurrency] || 1);
+                    const toRate = quickTransferTargetCurrency === "USD" ? 1 : Number(exchangeRates[quickTransferTargetCurrency] || 1);
+                    setQuickTransferRate(String(Number((toRate / fromRate).toFixed(8))));
+                  }} className="w-full h-9 rounded-xl border border-input bg-background px-2 text-xs font-bold">
+                    <option value="">اختر الخزينة المصدر</option>
+                    {treasuries.filter((item) => !item.deleted && item.is_open !== false).map((item) => <option key={item.id} value={item.id}>{item.name_ar} ({item.currency})</option>)}
+                  </select>
+                </div>
+                <div className="space-y-1 lg:col-span-2">
+                  <label className="text-[11px] font-bold text-foreground">إلى خزينة</label>
+                  <select value={quickTransferTargetId} onChange={(event) => {
+                    const nextId = event.target.value;
+                    setQuickTransferTargetId(nextId);
+                    const nextTreasury = treasuries.find((item) => item.id === nextId);
+                    const nextCurrency = nextTreasury?.currency && nextTreasury.currency !== "MULTI" ? nextTreasury.currency : quickTransferTargetCurrency;
+                    setQuickTransferTargetCurrency(nextCurrency);
+                    const fromRate = quickTransferSourceCurrency === "USD" ? 1 : Number(exchangeRates[quickTransferSourceCurrency] || 1);
+                    const toRate = nextCurrency === "USD" ? 1 : Number(exchangeRates[nextCurrency] || 1);
+                    setQuickTransferRate(String(Number((toRate / fromRate).toFixed(8))));
+                  }} className="w-full h-9 rounded-xl border border-input bg-background px-2 text-xs font-bold">
+                    <option value="">اختر الخزينة المستلمة</option>
+                    {treasuries.filter((item) => !item.deleted && item.is_open !== false).map((item) => <option key={item.id} value={item.id}>{item.name_ar} ({item.currency})</option>)}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-foreground">مبلغ التحويل</label>
+                  <input type="number" min="0.01" step="0.01" dir="ltr" value={quickTransferAmount} onChange={(event) => setQuickTransferAmount(event.target.value)} className="w-full h-9 rounded-xl border border-input bg-background px-2 text-left font-mono text-xs font-black" placeholder="0.00" />
+                  <div className="text-[10px] text-muted-foreground">{quickTransferSourceCurrency}</div>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold text-foreground">سعر الصرف</label>
+                  <input type="number" min="0.00000001" step="any" dir="ltr" value={quickTransferRate} onChange={(event) => setQuickTransferRate(event.target.value)} className="w-full h-9 rounded-xl border border-input bg-background px-2 text-left font-mono text-xs font-black" />
+                  <div className="text-[10px] text-muted-foreground">كل 1 {quickTransferSourceCurrency} = {quickTransferRate || "0"} {quickTransferTargetCurrency}</div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-black text-sky-800 dark:text-sky-300">
+                  المبلغ المستلم المتوقع: {(Number(quickTransferAmount || 0) * Number(quickTransferRate || 0)).toLocaleString("en-US", { maximumFractionDigits: 2 })} {quickTransferTargetCurrency}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input value={quickTransferNote} onChange={(event) => setQuickTransferNote(event.target.value)} placeholder="بيان التحويل (اختياري)" className="h-9 min-w-48 rounded-xl border border-input bg-background px-2 text-xs" />
+                  <button type="button" onClick={() => {
+                    const amount = Number(quickTransferAmount);
+                    const rate = Number(quickTransferRate);
+                    if (!quickTransferSourceId || !quickTransferTargetId || quickTransferSourceId === quickTransferTargetId || amount <= 0 || rate <= 0) {
+                      toast.error("حدد خزينة مصدر وأخرى مستلمة وأدخل مبلغاً وسعر صرف صحيحين.");
+                      return;
+                    }
+                    try {
+                      const result = erpStore.transferBetweenTreasuriesWithExchange(
+                        quickTransferSourceId, quickTransferTargetId, amount,
+                        quickTransferSourceCurrency, quickTransferTargetCurrency, rate,
+                        quickTransferNote, erpStore.getState().currentUser || "admin",
+                      );
+                      loadData();
+                      toast.success(`تم التحويل ${result.reference}: ${result.sourceAmount.toLocaleString()} ${result.sourceCurrency} ← ${result.targetAmount.toLocaleString()} ${result.targetCurrency}`);
+                      setQuickTransferAmount("");
+                      setQuickTransferNote("");
+                    } catch (error: any) {
+                      toast.error(error?.message || "تعذر تنفيذ التحويل.");
+                    }
+                  }} className="h-9 rounded-xl bg-sky-700 px-4 text-xs font-black text-white hover:bg-sky-800">
+                    تنفيذ التحويل
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Compact KPI Summary Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

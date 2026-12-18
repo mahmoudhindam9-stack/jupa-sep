@@ -16,6 +16,15 @@ import {
   isOrderWaived,
 } from "@/components/treasury/CashierTreasuryModals";
 
+const escapePrintHtml = (value: unknown) =>
+  String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character] || character);
+
 interface RestaurantCashierTreasuryModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -269,6 +278,7 @@ export function RestaurantCashierTreasuryModal({
               <th>رقم الطلب</th>
               <th>الوقت</th>
               <th>طريقة الدفع</th>
+              <th>بيان الأصناف</th>
               <th>المبلغ</th>
               <th>الحالة</th>
             </tr>
@@ -282,12 +292,20 @@ export function RestaurantCashierTreasuryModal({
                   exchangeRates,
                   erpState.treasuryTransactions,
                 );
+                const orderItems = Array.isArray(o.items) ? o.items : Array.isArray(o.order_items) ? o.order_items : [];
+                const itemsStatement = orderItems.map((item: any) => {
+                  const itemName = item?.name_ar || item?.name || item?.item_name || item?.product_name || "صنف";
+                  const quantity = Number(item?.quantity ?? item?.qty ?? 1);
+                  const lineTotal = Number(item?.total ?? item?.subtotal ?? quantity * Number(item?.unit_price ?? item?.price ?? 0));
+                  return `<div>${escapePrintHtml(itemName)} × ${quantity.toLocaleString()} — ${lineTotal.toLocaleString()} ${escapePrintHtml(curr)}</div>`;
+                }).join("") || "—";
                 return `<tr>
-                  <td>#${o.order_number || o.id}</td>
+                  <td>#${escapePrintHtml(o.order_number || o.id)}</td>
                   <td>${o.created_at ? new Date(o.created_at).toLocaleTimeString("ar-EG") : "-"}</td>
                   <td>${o.payment_method === "card" ? "بطاقة بنكية" : o.payment_method === "wallet" ? "محفظة إلكترونية" : "نقدي"}</td>
-                  <td>${Number(amt || 0).toLocaleString()} ${curr}</td>
-                  <td>${o.status === "cancelled" ? "مرتجع" : isOrderWaived(o) ? "ويف / معفاة (0.00)" : "مكتمل"}</td>
+                  <td style="font-size:10px;line-height:1.5">${itemsStatement}</td>
+                  <td>${Number(amt || 0).toLocaleString()} ${escapePrintHtml(curr)}</td>
+                  <td>${o.status === "cancelled" || o.status === "refunded" ? "مرتجع" : isOrderWaived(o) ? "ويف / معفاة (0.00)" : "مكتمل"}</td>
                 </tr>`;
               })
               .join("")}
@@ -422,6 +440,7 @@ export function RestaurantCashierTreasuryModal({
                     const isCancelled =
                       order.status === "cancelled" || order.status === "refunded";
                     const isWaived = isOrderWaived(order);
+                    const orderItems = Array.isArray(order.items) ? order.items : Array.isArray(order.order_items) ? order.order_items : [];
                     const orderCurr = getOrderCurrency(order, erpState.treasuryTransactions);
                     const orderAmt = getOrderOriginalAmount(
                       order,
@@ -432,7 +451,7 @@ export function RestaurantCashierTreasuryModal({
                     return (
                       <div
                         key={order.id}
-                        className="px-4 py-3 flex items-center justify-between hover:bg-muted/40 transition text-xs"
+                        className="px-4 py-3 flex flex-wrap items-center justify-between gap-y-2 hover:bg-muted/40 transition text-xs"
                       >
                         <div className="flex items-center gap-2.5 flex-wrap">
                           <span className="font-mono font-black text-primary">
@@ -512,6 +531,28 @@ export function RestaurantCashierTreasuryModal({
                             </>
                           )}
                         </div>
+                        {orderItems.length > 0 && (
+                          <div className="w-full basis-full rounded-xl border border-border/70 bg-muted/20 px-3 py-2">
+                            <div className="mb-1 text-[10px] font-black text-muted-foreground">بيان الطلب والأصناف</div>
+                            <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-2">
+                              {orderItems.map((item: any, index: number) => {
+                                const itemName = item?.name_ar || item?.name || item?.item_name || item?.product_name || "صنف";
+                                const quantity = Number(item?.quantity ?? item?.qty ?? 1);
+                                const unitPrice = Number(item?.unit_price ?? item?.price ?? 0);
+                                const lineTotal = Number(item?.total ?? item?.subtotal ?? quantity * unitPrice);
+                                return (
+                                  <div key={item?.id || item?.menu_item_id || index} className="flex items-center justify-between gap-2 text-[10px]">
+                                    <span className="min-w-0 truncate font-bold text-foreground">{itemName} × {quantity.toLocaleString()}</span>
+                                    <span className="shrink-0 font-mono font-black text-muted-foreground">
+                                      {lineTotal.toLocaleString()} {orderCurr}
+                                      {unitPrice > 0 && <span className="ms-1 font-normal">({unitPrice.toLocaleString()} للوحدة)</span>}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })

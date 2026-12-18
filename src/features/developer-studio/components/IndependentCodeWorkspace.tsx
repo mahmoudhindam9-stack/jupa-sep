@@ -59,7 +59,6 @@ export function IndependentCodeWorkspace({ onBackToVisual }: { onBackToVisual: (
   const [output,setOutput]=useState("جاهز. اتصل بمستودع GitHub لفتح ملفات المشروع.");
   const [prompt,setPrompt]=useState("");
   const [aiAnswer,setAiAnswer]=useState("");
-  const [aiSuggestion,setAiSuggestion]=useState("");
   const [isThinking,setIsThinking]=useState(false);
   const [runs,setRuns]=useState<RunInfo[]>([]);
   const [tab,setTab]=useState<"code"|"ai"|"git"|"tests">("code");
@@ -149,7 +148,7 @@ export function IndependentCodeWorkspace({ onBackToVisual }: { onBackToVisual: (
   const askAi=async()=>{
     const message=prompt.trim();if(!message)return;
     if(!activeFile){setError("افتح ملفًا أولًا حتى يستطيع المساعد فهم سياقه واقتراح تعديل آمن.");return;}
-    setError("");setIsThinking(true);setAiSuggestion("");setAiAnswer("");
+    setError("");setIsThinking(true);setAiAnswer("");
     try{
       const {data}=await supabase.auth.getSession();
       const accessToken=data.session?.access_token;
@@ -169,8 +168,14 @@ export function IndependentCodeWorkspace({ onBackToVisual }: { onBackToVisual: (
       });
       const result=await response.json().catch(()=>({}));
       if(!response.ok)throw new Error(result.error||"تعذر تشغيل مساعد الذكاء الاصطناعي.");
-      setAiAnswer(result.message||"انتهى التحليل.");
-      if(typeof result.updatedContent==="string")setAiSuggestion(result.updatedContent);
+      const explanation = result.message || "انتهى التحليل.";
+      if(typeof result.updatedContent==="string" && activeFile){
+        setOpenFiles(current=>current.map(file=>file.path===activeFile.path?{...file,content:result.updatedContent}:file));
+        setAiAnswer(explanation+"\n\nتم تطبيق التعديل مباشرة على الملف المفتوح. راجع التغييرات في المحرر، ثم احفظ Commit عندما تكون جاهزًا.");
+        setTab("code");
+      }else{
+        setAiAnswer(explanation);
+      }
       setPrompt("");
     }catch(cause:any){setError(friendlyError(cause));}
     finally{setIsThinking(false);}
@@ -265,16 +270,13 @@ export function IndependentCodeWorkspace({ onBackToVisual }: { onBackToVisual: (
                   </button>)}
                 </div>
                 {activeFile?<Textarea value={activeFile.content} onChange={e=>updateActive(e.target.value)} spellCheck={false} dir="ltr" className="min-h-0 flex-1 resize-none rounded-none border-0 bg-[#0d1625] p-4 font-mono text-[12px] leading-6 text-slate-100 focus-visible:ring-0" placeholder="Code..." />:<div className="flex min-h-0 flex-1 items-center justify-center text-sm text-muted-foreground">اختر ملفًا من مستكشف المشروع لبدء التحرير.</div>}
-                {aiSuggestion&&activeFile&&<div className="shrink-0 border-t bg-emerald-500/5 p-3">
-                  <div className="mb-2 flex items-center justify-between gap-2"><b className="text-xs">اقتراح AI جاهز للمراجعة</b><div className="flex gap-1"><Button type="button" size="sm" onClick={()=>{updateActive(aiSuggestion);setAiSuggestion("");setTab("code");}} className="h-7 gap-1 text-[10px]"><Check className="h-3 w-3"/>تطبيق على المحرر</Button><Button type="button" variant="ghost" size="sm" onClick={()=>setAiSuggestion("")} className="h-7 text-[10px]">رفض</Button></div></div>
-                  <pre className="max-h-28 overflow-auto whitespace-pre-wrap text-left text-[10px]" dir="ltr">{aiSuggestion.slice(0,5000)}</pre>
-                </div>}
+
               </div>
             )}
 
             {tab==="ai"&&<div className="min-h-0 flex-1 overflow-auto p-4">
               <div className="mx-auto max-w-3xl space-y-3">
-                <div className="rounded-xl border bg-card p-4"><div className="mb-2 flex items-center gap-2 font-black"><Sparkles className="h-4 w-4 text-primary"/>Gemini Code Agent</div><p className="text-xs leading-6 text-muted-foreground">يفهم محتوى الملف المفتوح، يشرح الأخطاء ويقترح نسخة كاملة معدلة. لن تتغير الملفات إلا بعد ضغطك على «تطبيق على المحرر»، ولن تُرفع إلى GitHub إلا بحفظ commit صريح.</p></div>
+                <div className="rounded-xl border bg-card p-4"><div className="mb-2 flex items-center gap-2 font-black"><Sparkles className="h-4 w-4 text-primary"/>Gemini Code Agent</div><p className="text-xs leading-6 text-muted-foreground">يحلل الملف المفتوح ويطبق النسخة المعدلة مباشرة داخل المحرر. لا يتم رفع أي تغيير إلى GitHub إلا عند حفظ Commit صريح، ويمكنك مراجعة التعديل قبل ذلك.</p></div>
                 <Textarea value={prompt} onChange={e=>setPrompt(e.target.value)} rows={5} placeholder="مثال: افحص الملف، اكتشف الأخطاء، أصلحها مع الحفاظ على السلوك الحالي، واشرح التعديلات..." />
                 <div className="flex justify-end"><Button type="button" disabled={isThinking||!prompt.trim()||!activeFile} onClick={()=>void askAi()} className="gap-2">{isThinking?<Loader2 className="h-4 w-4 animate-spin"/>:<Bot className="h-4 w-4"/>}تحليل واقتراح تعديل</Button></div>
                 {aiAnswer&&<div className="rounded-xl border bg-card p-4 text-xs leading-7 whitespace-pre-wrap">{aiAnswer}</div>}

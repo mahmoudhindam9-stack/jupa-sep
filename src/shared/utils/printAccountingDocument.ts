@@ -82,8 +82,10 @@ export function printAccountingDocument(options: {
   const pageOrientation = options.landscape ? "landscape" : "portrait";
 
   const htmlContent = `<!doctype html><html lang="ar"><head><meta charset="utf-8"/><title>${escapeHtml(options.title)}</title><style>
-  @page{size:A4 ${pageOrientation};margin:12mm}
-  body{font-family:Tahoma,Arial,sans-serif;color:#000000;margin:0;padding:16px;background:#ffffff;direction:rtl;text-align:right;filter:grayscale(100%)}
+  @page{size:A4 ${pageOrientation};margin:8mm}
+  *{box-sizing:border-box}
+  html,body{width:100%;min-height:0;margin:0;padding:0;background:#ffffff;color:#000000}
+  body{font-family:Tahoma,Arial,sans-serif;direction:rtl;text-align:right;filter:grayscale(100%)}
   h1{font-size:20px;margin:0 0 4px;color:#000000;text-align:center}
   .sub{color:#000000;font-size:12px;margin-bottom:14px;text-align:center}
   .meta{display:flex;justify-content:space-between;font-size:12px;margin-bottom:12px;border-bottom:2px solid #000000;padding-bottom:8px;font-weight:bold}
@@ -249,14 +251,14 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
   <style>
     @page {
       size: A4 portrait;
-      margin: 12mm;
+      margin: 8mm;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0 !important;
       padding: 0 !important;
       width: 100%;
-      min-height: 270mm;
+      min-height: 0;
       background: #ffffff;
       color: #000000;
       font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
@@ -266,17 +268,16 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     }
     .half-a4-top-slot {
       position: relative;
-      top: 0;
-      left: 0;
       width: 100%;
-      min-height: 270mm;
+      min-height: 281mm;
       padding: 0;
       margin: 0;
+      break-inside: avoid;
       page-break-inside: avoid;
     }
     .voucher-sheet {
       width: 100%;
-      min-height: 272mm;
+      min-height: 281mm;
       border: 2px solid #000000;
       border-radius: 8px;
       padding: 16px 20px;
