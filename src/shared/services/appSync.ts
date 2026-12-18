@@ -1247,7 +1247,10 @@ export function applyIncomingErpPayload(
     }
 
     if (options?.persistToCloudIfAuthenticated) {
-      void pushGlobalErpStateToSupabase();
+      void syncNowWithCloud().catch((error) => {
+        console.warn("[AppSync] Queued protected sync after remote merge failed:", error);
+        setPendingOfflineChanges(true);
+      });
     }
 
     return true;
@@ -1587,6 +1590,11 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
       return { executed: false };
     }
 
+    if (options?.force && !hasConfirmedRemoteSnapshot) {
+      const confirmed = await pullGlobalErpStateFromSupabase({ force: true });
+      if (!confirmed.ok) return { executed: false };
+    }
+
     if (!options?.force) {
       const localState = erpStore.getState() as any;
       const hasLocalOperationalData =
@@ -1600,7 +1608,7 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
           (localState?.employees?.length || 0) > 1 ||
           (localState?.users?.length || 0) > 1);
 
-      const [{ data: markerRow }, { data: globalRow }] = await Promise.all([
+      const [markerResult, globalResult, legacyResult] = await Promise.all([
         (supabase as any)
           .from("erp_store_state")
           .select("id, state")
@@ -1611,21 +1619,28 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
           .select("id, state")
           .eq("id", GLOBAL_ERP_STATE_ROW_ID)
           .maybeSingle(),
+        (supabase as any)
+          .from("erp_store_state")
+          .select("id, state")
+          .eq("id", "default")
+          .maybeSingle(),
       ]);
 
-      const remoteState = globalRow?.state;
-      const hasRemoteGoLiveOrData =
-        Boolean(remoteState?.production_golive_reset_2026_12_06) ||
-        (remoteState?.vouchers?.length || 0) > 0 ||
-        (remoteState?.employeeCustodies?.length || 0) > 0 ||
-        (remoteState?.reservations?.length || 0) > 0 ||
-        (remoteState?.restaurantShifts?.length || 0) > 0 ||
-        (remoteState?.parkShifts?.length || 0) > 0;
+      if (markerResult.error || globalResult.error || legacyResult.error) {
+        // A failed cloud read must never be mistaken for an empty/new database.
+        return { executed: false };
+      }
+
+      const markerRow = markerResult.data;
+      const cloudStateRow = globalResult.data || legacyResult.data;
+      const hasConfirmedCloudSnapshot = Boolean(
+        cloudStateRow?.state && typeof cloudStateRow.state === "object",
+      );
 
       if (
         markerRow?.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
         hasLocalOperationalData ||
-        hasRemoteGoLiveOrData ||
+        hasConfirmedCloudSnapshot ||
         Boolean(localState?.production_golive_reset_2026_12_06)
       ) {
         cloudGoLiveResetChecked = true;
@@ -1641,7 +1656,9 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
                   executed_at: nowIso,
                   executed_by: session.user.id,
                   productionResetEpoch:
-                    localState?.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH,
+                    cloudStateRow?.state?.productionResetEpoch ||
+                    localState?.productionResetEpoch ||
+                    PRODUCTION_GOLIVE_RESET_EPOCH,
                   primaryEmployeeId: MAHMOUD_HENDAM_EMPLOYEE_ID,
                   linkedUserId: session.user.id,
                 },
@@ -1658,8 +1675,10 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
     }
 
     const primaryProfile = await resolveAndLinkSingleCloudUser(session.user.id);
+    const stateBeforeReset = JSON.parse(JSON.stringify(erpStore.getState()));
 
-    // 1. Apply clean local Go-Live reset with fresh epoch & linked user
+    // Only a confirmed empty cloud reaches this first-run reset path. The resulting
+    // reset snapshot must pass the same compare-and-swap barrier as every other write.
     const resetResult = erpStore.applyProductionGoLiveReset({
       save: true,
       linkedUser: primaryProfile
@@ -1674,7 +1693,25 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
         : null,
     });
 
-    // 2. Clean live transactional tables in Supabase (best-effort per table under authenticated RLS)
+    const protectedWrite = await pushGlobalErpStateToSupabase({ force: true });
+    if (!protectedWrite.ok) {
+      // Restore the prior local snapshot; do not delete operational SQL rows or stamp
+      // a marker when the protected global snapshot write did not succeed.
+      erpStore.state = stateBeforeReset;
+      try {
+        window.localStorage.setItem("erp_store_state", JSON.stringify(stateBeforeReset));
+      } catch {
+        // IndexedDB backup remains available.
+      }
+      await erpStore.saveToIDB?.(stateBeforeReset);
+      erpStore.notify();
+      const latest = await pullGlobalErpStateFromSupabase({ force: true });
+      if (latest.ok) setPendingOfflineChanges(true);
+      return { executed: false };
+    }
+
+    // Global reset snapshot is committed against the exact cloud revision. Only now
+    // clean the legacy transactional tables and stamp the one-time marker.
     const NIL_UUID = "00000000-0000-0000-0000-000000000000";
     await Promise.allSettled([
       supabase.from("orders").delete().neq("id", NIL_UUID),
@@ -1683,19 +1720,9 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
       supabase.from("tables").update({ status: "available" } as any).neq("id", NIL_UUID),
     ]);
 
-    // 3. Push clean Go-Live ERP state & users directory snapshot to Supabase and stamp one-time marker
     const cleanPayload = buildCompactErpPayload();
     const nowIso = new Date().toISOString();
     await Promise.allSettled([
-      (supabase as any).from("erp_store_state").upsert(
-        {
-          id: GLOBAL_ERP_STATE_ROW_ID,
-          state: cleanPayload,
-          updated_at: nowIso,
-          updated_by: session.user.id,
-        },
-        { onConflict: "id" },
-      ),
       (supabase as any).from("erp_store_state").delete().eq("id", "default"),
       (supabase as any).from("erp_store_state").upsert(
         {
@@ -1787,7 +1814,32 @@ export async function executeCloudPreDec4Cleanup(options?: {
 
     let cloudPurged = false;
     if (session?.user?.id) {
-      // 2. Delete ALL directory-sync bloat rows & pre-cutoff rows from Supabase
+      // 2. Commit the purged snapshot using the same revision guard. If another device
+      // changes the cloud while cleanup is running, re-read and merge before retrying.
+      let protectedWrite: GlobalPushResult | null = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        protectedWrite = await pushGlobalErpStateToSupabase({ force: true });
+        if (protectedWrite.ok) break;
+        if (!protectedWrite.conflict) break;
+
+        const refreshed = await pullGlobalErpStateFromSupabase({ force: true });
+        if (!refreshed.ok) break;
+        erpStore.purgeOperationsBeforeDate(cutoffDate, { save: true });
+      }
+
+      if (!protectedWrite?.ok) {
+        setPendingOfflineChanges(true);
+        emitSyncStatusChanged();
+        return {
+          executed: false,
+          cutoffDate,
+          localRemoved: localSummary.totalRemoved,
+          cloudPurged: false,
+        };
+      }
+
+      // The shared ERP snapshot is now safely committed. Apply the legacy SQL cleanup
+      // and marker only after that confirmation.
       const results = await Promise.allSettled([
         supabase
           .from("shift_audit_logs")
@@ -1810,19 +1862,9 @@ export async function executeCloudPreDec4Cleanup(options?: {
         (r) => r.status === "fulfilled" && !(r.value as any)?.error,
       );
 
-      // 3. Push clean compact ERP state, remove duplicate `default` row, and stamp cleanup marker
       const cleanPayload = buildCompactErpPayload();
       const nowIso = new Date().toISOString();
       await Promise.allSettled([
-        (supabase as any).from("erp_store_state").upsert(
-          {
-            id: GLOBAL_ERP_STATE_ROW_ID,
-            state: cleanPayload,
-            updated_at: nowIso,
-            updated_by: session.user.id,
-          },
-          { onConflict: "id" },
-        ),
         (supabase as any).from("erp_store_state").delete().eq("id", "default"),
         (supabase as any).from("erp_store_state").upsert(
           {
@@ -1845,9 +1887,6 @@ export async function executeCloudPreDec4Cleanup(options?: {
           erpStore.getState().userPermissions,
         ),
       ]);
-      lastPushedGlobalFingerprint = computePayloadFingerprint(cleanPayload);
-      lastRemoteGlobalUpdatedAt = nowIso;
-      hasLocalUnsyncedMutation = false;
 
       await sendRealtimeBroadcast("erp_sync", cleanPayload);
     }
@@ -2162,28 +2201,20 @@ export function createAppSync(queryClient: QueryClient) {
         emitSyncStatusChanged();
         return;
       }
-      const payload = buildCompactErpPayload();
-      const fingerprint = computePayloadFingerprint(payload);
-      if (fingerprint === lastPushedGlobalFingerprint) {
-        hasLocalUnsyncedMutation = false;
-        setPendingOfflineChanges(false);
-        emitSyncStatusChanged();
-        return;
-      }
-      const ok = await pushGlobalErpStateToSupabase();
-      if (!ok) {
-        // Missing/expired auth or a rejected DB write must remain visibly pending.
+      // Every automatic local write must use the same pull -> merge -> revision-guarded
+      // push path as a manual sync. Never upload a standalone local snapshot here.
+      const result = await syncNowWithCloud();
+      if (!result.ok) {
         setPendingOfflineChanges(true);
         emitSyncStatusChanged();
+        if ((result as any).syncing && isNavigatorOnline()) {
+          pushDebounceTimer = window.setTimeout(() => {
+            pushDebounceTimer = null;
+            scheduleCloudAndRealtimePush();
+          }, 1200);
+        }
         return;
       }
-
-      await pushUsersDirectorySnapshotToSupabase(
-        erpStore.getUsers(),
-        erpStore.getState().userPermissions,
-      ).catch(() => false);
-      await sendRealtimeBroadcast("erp_sync", payload);
-      setPendingOfflineChanges(false);
       lastSyncAtIso = new Date().toISOString();
       emitSyncStatusChanged();
     }, 800);
