@@ -12428,6 +12428,9 @@ export class ERPStore {
     transaction_date?: string;
     transaction_time?: string;
     notes?: string;
+    discount_usd?: number;
+    discount_type?: "percent" | "fixed";
+    discount_value?: number;
     cash_settlement?: PosCashSettlementResult;
   }) {
     if (!saleData.items || saleData.items.length === 0) {
@@ -12442,6 +12445,10 @@ export class ERPStore {
       (sum, item) => sum + item.price_usd * item.quantity,
       0,
     );
+    const discountUsd = Number(
+      Math.min(subtotalUsd, Math.max(0, Number(saleData.discount_usd || 0))).toFixed(2),
+    );
+    const netTotalUsd = Number(Math.max(0, subtotalUsd - discountUsd).toFixed(2));
     const settlement = saleData.cash_settlement;
     const rawCurr = settlement ? settlement.primaryCurrency : saleData.currency || "USD";
     const curr: "USD" | "SSP" = rawCurr === "SSP" ? "SSP" : "USD";
@@ -12455,7 +12462,7 @@ export class ERPStore {
     const rate = curr === "USD" ? (settlement ? resolvedSspRate : 1) : resolvedSspRate;
 
     const totalPaidInCurrency =
-      curr === "SSP" ? Math.round(subtotalUsd * resolvedSspRate) : Number(subtotalUsd.toFixed(2));
+      curr === "SSP" ? Math.round(netTotalUsd * resolvedSspRate) : Number(netTotalUsd.toFixed(2));
 
     let customerName = "";
     if (saleData.payment_method === "credit") {
@@ -12540,7 +12547,10 @@ export class ERPStore {
       shift_number: shift.shift_number,
       items: saleData.items,
       subtotal_usd: subtotalUsd,
-      total_usd: subtotalUsd,
+      discount_usd: discountUsd,
+      discount_type: saleData.discount_type,
+      discount_value: Number(saleData.discount_value || 0),
+      total_usd: netTotalUsd,
       currency: curr,
       exchange_rate: rate, // Exact rate for this specific transaction!
       total_paid_in_currency: totalPaidInCurrency,
@@ -12568,7 +12578,7 @@ export class ERPStore {
       month: parseInt(txDate.split("-")[1], 10),
       category: "garden_ticket",
       description: `تذاكر دخول الحديقة - ${txNum} (${methodArMap[saleData.payment_method]}) - Rate (المعامل): ${resolvedSspRate}`,
-      amount: subtotalUsd,
+      amount: netTotalUsd,
       date: txDate,
       receipt_number: txNum,
       notes: combinedNotes,
