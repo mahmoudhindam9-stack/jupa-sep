@@ -96,6 +96,8 @@ export interface InventoryDocumentItem {
 export interface InventoryDocument {
   id: string;
   doc_number: string;
+  /** Stable source link used to prevent duplicate receipts from the same employee custody. */
+  source_custody_id?: string;
   type:
     | "goods_receipt"
     | "goods_issue"
@@ -1068,6 +1070,11 @@ export interface EmployeeCustodyPurchaseLine {
   id: string;
   line_number: number;
   description: string;
+  /** Expense rows retain the historical behavior; inventory rows become stock receipts. */
+  line_type?: "expense" | "inventory";
+  inventory_id?: string;
+  warehouse_id?: string;
+  unit?: string;
   account_code?: string;
   quantity: number;
   unit_price: number;
@@ -1114,6 +1121,9 @@ export interface EmployeeCustody {
   settlement_notes?: string;
   settlement_journal_id?: string;
   settlement_journal_reference?: string;
+  inventory_receipt_document_id?: string;
+  inventory_receipt_reference?: string;
+  inventory_received_at?: string;
   settled_at?: string;
   settled_by?: string;
   notes?: string;
