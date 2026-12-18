@@ -8,6 +8,7 @@ import {
   recordEmployeeDailyDiscountUsage,
   EMPLOYEE_DAILY_DISCOUNT_STORAGE_KEY,
 } from "../utils/posDiscount";
+import { calculatePosCashSettlement } from "../utils/posCashSettlement";
 import { printerService } from "./printerService";
 
 function setupManagerUser() {
@@ -247,6 +248,14 @@ describe("Multi-item split vouchers, POS discounts & employee 50% daily item dis
       require_exchange_rate: true,
     });
 
+    const cashSettlement = calculatePosCashSettlement({
+      totalUsd: 10,
+      sspRate: 4500,
+      mode: "SSP",
+      tenderedSsp: 50000,
+      changeCurrency: "SSP",
+    });
+
     const sale = erpStore.processParkTicketSale({
       items: [{ ticket_id: "t-1", name_ar: "تذكرة ألعاب كاملة", price_usd: 20, quantity: 1 }],
       currency: "SSP",
@@ -261,28 +270,7 @@ describe("Multi-item split vouchers, POS discounts & employee 50% daily item dis
       employee_discount_usd: 10,
       employee_discount_item_id: "t-1",
       employee_discount_item_name: "تذكرة ألعاب كاملة",
-      cash_settlement: {
-        totalUsd: 10,
-        totalSsp: 45000,
-        sspRate: 4500,
-        mode: "SSP",
-        primaryCurrency: "SSP",
-        receivedUsd: 0,
-        receivedSsp: 50000,
-        paidEquivUsd: 11.11,
-        remainingUsd: 0,
-        remainingSsp: 0,
-        changeUsd: 0,
-        changeSsp: 5000,
-        changeEquivUsd: 1.11,
-        netUsdToUsdWallet: 0,
-        netSspToSspWallet: 45000,
-        isSufficient: true,
-        isChangeValid: true,
-        changeExcessUsd: 0,
-        summaryNoteAr: "المدفوع: 50,000 SSP | الباقي: 5,000 SSP",
-        summaryNoteEn: "Paid: 50,000 SSP | Change: 5,000 SSP",
-      },
+      cash_settlement: cashSettlement,
     });
 
     expect(sale.transaction.employee_name).toBe("سارة محمد");
