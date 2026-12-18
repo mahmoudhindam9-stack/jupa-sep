@@ -1,0 +1,250 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { database, mockFrom, mockGetSession } = vi.hoisted(() => {
+  const database: {
+    row: any;
+    writes: Array<{ action: string; filters: Record<string, any>; values?: any }>;
+  } = {
+    row: null,
+    writes: [],
+  };
+
+  const from = vi.fn((table: string) => {
+    let action = "select";
+    let values: any = null;
+    const filters: Record<string, any> = {};
+    const builder: any = {};
+
+    builder.select = vi.fn(() => builder);
+    builder.eq = vi.fn((column: string, value: any) => {
+      filters[column] = value;
+      return builder;
+    });
+    builder.is = vi.fn((column: string, value: any) => {
+      filters[column] = value;
+      return builder;
+    });
+    builder.update = vi.fn((nextValues: any) => {
+      action = "update";
+      values = nextValues;
+      return builder;
+    });
+    builder.insert = vi.fn((nextValues: any) => {
+      action = "insert";
+      values = nextValues;
+      return builder;
+    });
+    builder.upsert = vi.fn((nextValues: any) => {
+      action = "upsert";
+      values = nextValues;
+      return builder;
+    });
+    builder.delete = vi.fn(() => {
+      action = "delete";
+      return builder;
+    });
+    builder.maybeSingle = vi.fn(async () => {
+      if (table !== "erp_store_state") return { data: null, error: null };
+
+      if (action === "select") {
+        const row = database.row && database.row.id === filters.id ? database.row : null;
+        return { data: row ? structuredClone(row) : null, error: null };
+      }
+
+      database.writes.push({ action, filters: { ...filters }, values: structuredClone(values) });
+      if (action === "insert") {
+        if (database.row) {
+          return { data: null, error: { code: "23505", message: "duplicate key" } };
+        }
+        database.row = structuredClone(values);
+        return {
+          data: { id: database.row.id, updated_at: database.row.updated_at },
+          error: null,
+        };
+      }
+
+      if (action === "update") {
+        if (!database.row || database.row.id !== filters.id) {
+          return { data: null, error: null };
+        }
+        for (const [column, expected] of Object.entries(filters)) {
+          if ((database.row as any)[column] !== expected) {
+            return { data: null, error: null };
+          }
+        }
+        database.row = { ...database.row, ...structuredClone(values) };
+        return {
+          data: { id: database.row.id, updated_at: database.row.updated_at },
+          error: null,
+        };
+      }
+
+      return { data: null, error: null };
+    });
+
+    return builder;
+  });
+
+  return {
+    database,
+    mockFrom: from,
+    mockGetSession: vi.fn(),
+  };
+});
+
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    auth: {
+      getSession: (...args: unknown[]) => mockGetSession(...args),
+    },
+    from: (...args: unknown[]) => mockFrom(...args),
+    channel: vi.fn(() => ({
+      on: vi.fn().mockReturnThis(),
+      subscribe: vi.fn(() => ({})),
+      send: vi.fn(() => Promise.resolve("ok")),
+    })),
+    removeChannel: vi.fn(() => Promise.resolve()),
+  },
+}));
+
+import {
+  pullGlobalErpStateFromSupabase,
+  pushGlobalErpStateToSupabase,
+  resetCloudSyncCaches,
+} from "./appSync";
+import { erpStore } from "./erpStore";
+
+describe("global ERP snapshot conflict safety", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetCloudSyncCaches();
+    mockGetSession.mockReset();
+    mockGetSession.mockResolvedValue({
+      data: { session: { user: { id: "user-cloud-1" } } },
+    });
+    database.writes = [];
+
+    const fresh = erpStore.getDefaultState() as any;
+    fresh._updatedAt = Date.now() - 10_000;
+    fresh.treasuries = [];
+    fresh.vouchers = [];
+    fresh.deletedEntities = {};
+    erpStore.state = fresh;
+  });
+
+  it("refuses an empty/stale device upload until a full cloud snapshot has been confirmed", async () => {
+    database.row = {
+      id: "global_erp_state",
+      updated_at: "2026-12-18T08:00:00.000Z",
+      state: {
+        _updatedAt: Date.now() - 5_000,
+        productionResetEpoch: Number((erpStore.getState() as any).productionResetEpoch || 0),
+        deletedEntities: {},
+        treasuries: [{ id: "treasury-from-cloud", name_ar: "Cloud USD", balance: 90 }],
+        vouchers: [
+          {
+            id: "voucher-from-cloud",
+            type: "receipt",
+            amount: 90,
+            currency: "USD",
+            created_at: "2026-12-18T08:00:00.000Z",
+          },
+        ],
+      },
+    };
+
+    // This is the old-device startup case: no cloud read has happened yet.
+    const blocked = await pushGlobalErpStateToSupabase({ force: true });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.reason).toBe("cloud-snapshot-not-confirmed");
+    expect(database.writes).toHaveLength(0);
+
+    const pulled = await pullGlobalErpStateFromSupabase({ force: true });
+    expect(pulled.ok).toBe(true);
+    expect(pulled.applied).toBe(true);
+    expect(erpStore.getState().treasuries.some((item: any) => item.id === "treasury-from-cloud")).toBe(
+      true,
+    );
+    expect(erpStore.getState().vouchers.some((item: any) => item.id === "voucher-from-cloud")).toBe(
+      true,
+    );
+  });
+
+  it("rejects a stale revision, pulls the concurrent update, and saves the merged result", async () => {
+    database.row = {
+      id: "global_erp_state",
+      updated_at: "2026-12-18T08:00:00.000Z",
+      state: {
+        _updatedAt: Date.now() - 5_000,
+        productionResetEpoch: Number((erpStore.getState() as any).productionResetEpoch || 0),
+        deletedEntities: {},
+        treasuries: [{ id: "treasury-from-cloud", name_ar: "Cloud USD", balance: 90 }],
+        vouchers: [
+          {
+            id: "voucher-from-cloud",
+            type: "receipt",
+            amount: 90,
+            currency: "USD",
+            created_at: "2026-12-18T08:00:00.000Z",
+          },
+        ],
+      },
+    };
+
+    await pullGlobalErpStateFromSupabase({ force: true });
+
+    // A valid local offline record is added after the initial cloud read.
+    erpStore.state.vouchers.push({
+      id: "voucher-created-offline",
+      type: "receipt",
+      amount: 25,
+      currency: "USD",
+      created_at: "2026-12-18T08:30:00.000Z",
+    } as any);
+
+    // Device A changes the cloud after this device's initial pull.
+    database.row = {
+      ...database.row,
+      updated_at: "2026-12-18T09:00:00.000Z",
+      state: {
+        ...database.row.state,
+        _updatedAt: Date.now(),
+        vouchers: [
+          ...database.row.state.vouchers,
+          {
+            id: "voucher-created-on-device-a",
+            type: "receipt",
+            amount: 40,
+            currency: "USD",
+            created_at: "2026-12-18T09:00:00.000Z",
+          },
+        ],
+      },
+    };
+
+    const staleWrite = await pushGlobalErpStateToSupabase({ force: true });
+    expect(staleWrite.ok).toBe(false);
+    expect(staleWrite.conflict).toBe(true);
+    expect(database.row.state.vouchers.some((item: any) => item.id === "voucher-created-on-device-a")).toBe(
+      true,
+    );
+
+    // The device must pull/merge the newer cloud revision before retrying.
+    const refreshed = await pullGlobalErpStateFromSupabase({ force: true });
+    expect(refreshed.ok).toBe(true);
+    const mergedVoucherIds = (erpStore.getState().vouchers || []).map((item: any) => item.id);
+    expect(mergedVoucherIds).toContain("voucher-from-cloud");
+    expect(mergedVoucherIds).toContain("voucher-created-offline");
+    expect(mergedVoucherIds).toContain("voucher-created-on-device-a");
+
+    const protectedRetry = await pushGlobalErpStateToSupabase({ force: true });
+    expect(protectedRetry.ok).toBe(true);
+    const finalCloudIds = (database.row.state.vouchers || []).map((item: any) => item.id);
+    expect(finalCloudIds).toContain("voucher-from-cloud");
+    expect(finalCloudIds).toContain("voucher-created-offline");
+    expect(finalCloudIds).toContain("voucher-created-on-device-a");
+    expect(database.row.state.treasuries.some((item: any) => item.id === "treasury-from-cloud")).toBe(
+      true,
+    );
+  });
+});
