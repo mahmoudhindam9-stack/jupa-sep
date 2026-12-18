@@ -702,11 +702,16 @@ export function VouchersLedgerSection({
     );
     if (candidates.length === 0) return undefined;
 
+    const currentBranchId = erpStore.getState().currentBranchId;
+    const branchCandidates = candidates.filter((treasury) => treasury.branch_id === currentBranchId);
+    const branchCanonical = branchCandidates.find(
+      (treasury) => treasury.account_code === preferredCodes[curr],
+    );
+    if (branchCanonical) return branchCanonical;
+
     const canonical = candidates.find((treasury) => treasury.account_code === preferredCodes[curr]);
     if (canonical) return canonical;
 
-    const currentBranchId = erpStore.getState().currentBranchId;
-    const branchCandidates = candidates.filter((treasury) => treasury.branch_id === currentBranchId);
     const pool = branchCandidates.length > 0 ? branchCandidates : candidates;
     const preferredName = curr === "USD" ? "دولار" : curr === "SSP" ? "سوداني" : "مصري";
     const genericCashTreasury = pool.find((treasury) => {
