@@ -1283,7 +1283,9 @@ function HRPage() {
           Math.abs(Number(voucher.paid_amount ?? voucher.amount ?? 0) - loanAmount) < 0.005 &&
           (voucher.employee_id === emp.id ||
             voucher.employee_name === emp.name ||
-            String(voucher.beneficiary || "").trim() === String(emp.name || "").trim()) &&
+            String(voucher.beneficiary || "").trim() === String(emp.name || "").trim() ||
+            String(voucher.description || "").includes(emp.name) ||
+            String(voucher.notes || "").includes(emp.name)) &&
           !voucher.is_custody &&
           voucher.account_code !== "31010110" &&
           voucher.category !== "رواتب وأجور الموظفين",
