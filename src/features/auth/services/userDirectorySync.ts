@@ -77,7 +77,7 @@ function directoryRecordTimestamp(record: any): number {
   return Number.isFinite(value) ? value : 0;
 }
 
-function mergeDirectoryRecordsById<T extends Record<string, any>>(
+function mergeDirectoryRecordsById<T extends { id: string }>(
   localRecords: T[] = [],
   remoteRecords: T[] = [],
 ): T[] {
