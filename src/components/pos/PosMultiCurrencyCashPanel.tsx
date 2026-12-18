@@ -72,7 +72,6 @@ export function PosMultiCurrencyCashPanel({
     } else if (nextMode === "SSP") {
       onTenderedUsdChange("");
       onTenderedSspChange(String(Math.round(totalUsd * sspRate)));
-      onChangeCurrencyChange("SSP");
     } else {
       // Split mode: preserve entered USD if any, auto-fill remaining in SSP
       const currentUsd = Math.max(0, parseFloat(tenderedUsdInput) || 0);
@@ -83,7 +82,6 @@ export function PosMultiCurrencyCashPanel({
         onTenderedUsdChange(halfUsd > 0 ? String(halfUsd) : "");
         onTenderedSspChange(String(computeSplitComplement(totalUsd, sspRate, "USD", halfUsd)));
       }
-      onChangeCurrencyChange("SSP");
     }
   };
 
