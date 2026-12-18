@@ -11,6 +11,7 @@ import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { erpStore, SystemUser, ROOT_DEFAULT_ADMIN, type UserPermission } from "@/shared/services/erpStore";
 import { authService } from "@/features/auth/services/authService";
+import { verifyOfflineUserPassword } from "@/features/auth/services/offlineLogin";
 import {
   DEFAULT_NEW_USER_PASSWORD,
   FORCE_PASSWORD_RESET_SESSION_KEY,
@@ -745,30 +746,14 @@ function LoginPage() {
       const directoryUsers = localLoginUsers();
       const foundUser = findMatchingLocalUser(normalizedUsername, directoryUsers);
 
-      const storedPassword = String(foundUser?.password || "").trim();
-      const isDefaultAdminRecord =
-        Boolean(foundUser) &&
-        (String(foundUser?.username || "").trim().toLowerCase() === "admin" ||
-          String(foundUser?.username || "").trim().toLowerCase() === "mahmoud.admin" ||
-          String(foundUser?.role || "").trim().toLowerCase() === "super_admin") &&
-        (storedPassword === "Admin@12345" || storedPassword === "Admin@123");
-
-      const canUseInitialTemporaryPasswordOffline =
-        Boolean(foundUser) &&
-        !storedPassword &&
-        isDefaultTemporaryPassword(normalizedPassword) &&
-        (foundUser?.must_change_password === true ||
-          (!foundUser?.password_changed_at &&
-            !hasCompletedPersonalPasswordChange(String(foundUser?.username || ""))));
-
-      const passwordMatches =
-        Boolean(foundUser) &&
-        ((Boolean(storedPassword) &&
-          (storedPassword === password ||
-            normalizeDigits(storedPassword) === normalizedPassword ||
-            (isDefaultAdminRecord &&
-              (normalizedPassword === "Admin@123" || normalizedPassword === "Admin@12345")))) ||
-          canUseInitialTemporaryPasswordOffline);
+      const passwordMatches = verifyOfflineUserPassword(
+        foundUser,
+        normalizedPassword,
+        Boolean(
+          foundUser?.username &&
+            hasCompletedPersonalPasswordChange(String(foundUser.username)),
+        ),
+      );
 
       if (foundUser && passwordMatches) {
         const activeUsername = String(foundUser.username).trim().toLowerCase();
@@ -779,34 +764,39 @@ function LoginPage() {
             ? activeUsername
             : `${activeUsername}@restocash.com`);
 
-        // Clear any lingering Supabase Auth session that belongs to a different user so permissions never leak across logins
+        // Offline sign-in is fully local: do not call Supabase Auth or wait for a network timeout.
+        // Online, clear a lingering Auth session belonging to a different local user.
         invalidateAuthSessionCache("local_login_switch");
-        try {
-          const {
-            data: { session: existingCloudSession },
-          } = await Promise.race([
-            supabase.auth.getSession(),
-            new Promise<{ data: { session: null } }>((resolve) =>
-              setTimeout(() => resolve({ data: { session: null } }), 300),
-            ),
-          ]);
-          if (existingCloudSession?.user?.id) {
-            const sessionEmail = String(existingCloudSession.user.email || "").trim().toLowerCase();
-            const sessionUname = String(
-              existingCloudSession.user.user_metadata?.username || sessionEmail.split("@")[0] || "",
-            )
-              .trim()
-              .toLowerCase();
-            const sameIdentity =
-              sessionEmail === activeEmail.toLowerCase() ||
-              sessionUname === activeUsername ||
-              String(existingCloudSession.user.id) === String(foundUser.id);
-            if (!sameIdentity) {
-              await supabase.auth.signOut().catch(() => undefined);
+        const isBrowserOffline =
+          typeof navigator !== "undefined" && navigator.onLine === false;
+        if (!isBrowserOffline) {
+          try {
+            const {
+              data: { session: existingCloudSession },
+            } = await Promise.race([
+              supabase.auth.getSession(),
+              new Promise<{ data: { session: null } }>((resolve) =>
+                setTimeout(() => resolve({ data: { session: null } }), 300),
+              ),
+            ]);
+            if (existingCloudSession?.user?.id) {
+              const sessionEmail = String(existingCloudSession.user.email || "").trim().toLowerCase();
+              const sessionUname = String(
+                existingCloudSession.user.user_metadata?.username || sessionEmail.split("@")[0] || "",
+              )
+                .trim()
+                .toLowerCase();
+              const sameIdentity =
+                sessionEmail === activeEmail.toLowerCase() ||
+                sessionUname === activeUsername ||
+                String(existingCloudSession.user.id) === String(foundUser.id);
+              if (!sameIdentity) {
+                await supabase.auth.signOut().catch(() => undefined);
+              }
             }
+          } catch {
+            // Hosted Auth can be unavailable; the verified local session remains active.
           }
-        } catch {
-          // offline or timeout — proceed locally
         }
 
         localStorage.removeItem("restocash_auth_user");
@@ -939,6 +929,21 @@ function LoginPage() {
           lang === "en"
             ? "Incorrect password. Please check the password you entered and try again."
             : "كلمة المرور غير صحيحة. يرجى التأكد من كلمة المرور والمحاولة مرة أخرى.",
+        );
+        return;
+      }
+
+      // An offline device cannot validate a user it has never cached. Fail locally instead
+      // of waiting on a Supabase Auth request that cannot succeed without a connection.
+      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        setError(
+          foundUser
+            ? (lang === "en"
+                ? "Incorrect password. This device can verify only the password already saved for this user."
+                : "كلمة المرور غير صحيحة. هذا الجهاز يتحقق فقط من كلمة المرور المحفوظة محليًا لهذا المستخدم.")
+            : (lang === "en"
+                ? "This user is not cached on this device yet. Connect once to sync the Users directory, then offline login will be available."
+                : "هذا الحساب غير محفوظ على هذا الجهاز حتى الآن. اتصل بالإنترنت مرة واحدة لمزامنة دليل المستخدمين، وبعدها سيعمل تسجيل الدخول دون اتصال.")
         );
         return;
       }
