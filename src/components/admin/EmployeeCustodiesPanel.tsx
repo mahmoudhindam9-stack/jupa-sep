@@ -529,22 +529,36 @@ export function EmployeeCustodiesPanel({
     }
 
     const stockItems = await inventoryService.getInventory();
+    const receivedByInventory = new Map<string, { quantity: number; totalCost: number; lastPrice: number }>();
     for (const line of stockLines) {
-      const item = stockItems.find((entry) => entry.id === line.inventory_id);
+      const inventoryId = String(line.inventory_id || "");
+      if (!inventoryId) continue;
+      const current = receivedByInventory.get(inventoryId) || {
+        quantity: 0,
+        totalCost: 0,
+        lastPrice: 0,
+      };
+      const quantity = Number(line.quantity || 0);
+      const unitPrice = Number(line.unit_price || 0);
+      current.quantity += quantity;
+      current.totalCost += quantity * unitPrice;
+      current.lastPrice = unitPrice;
+      receivedByInventory.set(inventoryId, current);
+    }
+    for (const [inventoryId, receipt] of receivedByInventory) {
+      const item = stockItems.find((entry) => entry.id === inventoryId);
       if (!item) continue;
       const ext = erpStore.getExtendedItem(item.id);
       const previousAverage = Number(ext.average_cost || item.cost || 0);
-      const previousQuantity = Math.max(0, Number(item.quantity || 0) - Number(line.quantity || 0));
-      const receivedQuantity = Number(line.quantity || 0);
-      const unitPrice = Number(line.unit_price || 0);
+      const previousQuantity = Math.max(0, Number(item.quantity || 0) - receipt.quantity);
       const newAverage =
-        previousQuantity + receivedQuantity > 0
-          ? (previousQuantity * previousAverage + receivedQuantity * unitPrice) /
-            (previousQuantity + receivedQuantity)
-          : unitPrice;
+        previousQuantity + receipt.quantity > 0
+          ? (previousQuantity * previousAverage + receipt.totalCost) /
+            (previousQuantity + receipt.quantity)
+          : receipt.lastPrice;
       erpStore.saveExtendedItem(item.id, {
         average_cost: Number(newAverage.toFixed(4)),
-        last_purchase_price: unitPrice,
+        last_purchase_price: receipt.lastPrice,
       });
     }
 
