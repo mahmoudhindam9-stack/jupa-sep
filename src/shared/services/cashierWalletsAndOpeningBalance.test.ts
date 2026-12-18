@@ -225,24 +225,26 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
       "SSP",
       undefined,
       undefined,
-      {
-        netUsd: 0,
-        netSsp: 30000,
-        exchangeRate: 3000,
-        tenderedUsd: 0,
+      calculatePosCashSettlement({
+        totalUsd: 10,
+        sspRate: 3000,
+        mode: "SSP",
         tenderedSsp: 30000,
-        changeUsd: 0,
-        changeSsp: 0,
-      },
+        changeCurrency: "SSP",
+      }),
     );
 
     expect(erpStore.getRestaurantOperationalTreasuries().find((w) => w.currency === "USD")?.balance).toBe(190);
     expect(erpStore.getRestaurantOperationalTreasuries().find((w) => w.currency === "SSP")?.balance).toBe(105000);
 
-    const closedShift = erpStore.closeRestaurantShift(shift.id, {
-      expected_amount: 50,
-      actual_received_amount: 50,
-    });
+    const closedShift = erpStore.closeRestaurantShift(
+      shift.id,
+      "إقفال ومطابقة الوردية",
+      {
+        expected_amount: 50,
+        actual_received_amount: 50,
+      },
+    );
     expect(closedShift.status).toBe("closed");
 
     // Operational wallets reset to 0

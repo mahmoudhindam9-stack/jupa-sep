@@ -46,6 +46,9 @@ let isRealtimeSubscribed = false;
 let hasCloudSession = false;
 let lastPushedGlobalFingerprint = "";
 let lastRemoteGlobalUpdatedAt = "";
+let remoteGlobalRowExists: boolean | null = null;
+let hasConfirmedRemoteSnapshot = false;
+let lastCloudSessionUserId = "";
 let lastLinkedProfileUserId = "";
 let lastFocusCloudSyncAt = 0;
 let hasLocalUnsyncedMutation = false;
@@ -62,6 +65,9 @@ function computePayloadFingerprint(payload: Record<string, any>): string {
 export function resetCloudSyncCaches(): void {
   lastPushedGlobalFingerprint = "";
   lastRemoteGlobalUpdatedAt = "";
+  remoteGlobalRowExists = null;
+  hasConfirmedRemoteSnapshot = false;
+  lastCloudSessionUserId = "";
   lastLinkedProfileUserId = "";
   hasLocalUnsyncedMutation = false;
 }
@@ -417,9 +423,12 @@ export function applyIncomingErpPayload(
     const isAuthoritativeResetOverride = incomingResetEpoch > localResetEpoch;
     const localStateUpdatedAt = Number(current._updatedAt || 0);
     const remoteStateUpdatedAt = Number(incoming._updatedAt || 0);
+    // Being offline is not proof of a local edit: on reconnect, a stale offline
+    // snapshot must not win ties over the newer cloud state. Prefer local only when
+    // the local snapshot itself is newer or this client has a real unsynced mutation.
     const preferLocalOnTie =
       !isAuthoritativeResetOverride &&
-      (localStateUpdatedAt >= remoteStateUpdatedAt || hasPendingOfflineChanges());
+      (localStateUpdatedAt > remoteStateUpdatedAt || hasLocalUnsyncedMutation);
 
     // 0. Apply pending-order clear watermark & cancelled/paid tombstones FIRST so cleared orders NEVER resurrect
     tableOrdersStore.applyRemoteClearedBeforeTs(
@@ -1241,7 +1250,10 @@ export function applyIncomingErpPayload(
     }
 
     if (options?.persistToCloudIfAuthenticated) {
-      void pushGlobalErpStateToSupabase();
+      void syncNowWithCloud().catch((error) => {
+        console.warn("[AppSync] Queued protected sync after remote merge failed:", error);
+        setPendingOfflineChanges(true);
+      });
     }
 
     return true;
@@ -1253,55 +1265,160 @@ export function applyIncomingErpPayload(
   }
 }
 
-async function pushGlobalErpStateToSupabase(options?: { force?: boolean }): Promise<boolean> {
+type GlobalPullResult = {
+  ok: boolean;
+  applied: boolean;
+  exists: boolean;
+  updatedAt: string | null;
+  reason?: string;
+};
+
+type GlobalPushResult = {
+  ok: boolean;
+  conflict: boolean;
+  skipped?: boolean;
+  reason?: string;
+};
+
+export async function pushGlobalErpStateToSupabase(
+  options?: { force?: boolean },
+): Promise<GlobalPushResult> {
   try {
     const {
       data: { session },
     } = await supabase.auth.getSession();
     hasCloudSession = Boolean(session?.user?.id);
-    if (!session?.user?.id) return false;
+    if (!session?.user?.id) {
+      return { ok: false, conflict: false, reason: "missing-session" };
+    }
+
+    // A device may never write a global snapshot until it has successfully read the current
+    // cloud revision (or confirmed that no global row exists). This blocks empty/stale startup
+    // snapshots from replacing a populated database.
+    if (!hasConfirmedRemoteSnapshot || remoteGlobalRowExists === null) {
+      return { ok: false, conflict: false, reason: "cloud-snapshot-not-confirmed" };
+    }
+    if (lastCloudSessionUserId && lastCloudSessionUserId !== session.user.id) {
+      return { ok: false, conflict: false, reason: "cloud-session-changed" };
+    }
 
     const payload = buildCompactErpPayload();
     const fingerprint = computePayloadFingerprint(payload);
     if (!options?.force && fingerprint === lastPushedGlobalFingerprint && !hasLocalUnsyncedMutation) {
-      return false;
+      return { ok: true, conflict: false, skipped: true };
     }
 
-    const nowIso = new Date().toISOString();
-    const { error } = await (supabase as any).from("erp_store_state").upsert(
-      {
-        id: GLOBAL_ERP_STATE_ROW_ID,
-        state: payload,
-        updated_at: nowIso,
-        updated_by: session.user.id,
-      },
-      { onConflict: "id" },
-    );
-    if (error) {
-      console.warn("[AppSync] Cloud ERP state upload failed:", error.message || error.code || "Unknown Supabase error");
-      return false;
+    const priorRevisionMs = lastRemoteGlobalUpdatedAt
+      ? Date.parse(lastRemoteGlobalUpdatedAt)
+      : 0;
+    const revisionMs = Math.max(Date.now(), Number.isFinite(priorRevisionMs) ? priorRevisionMs + 1 : 0);
+    const nowIso = new Date(revisionMs).toISOString();
+    const row = {
+      id: GLOBAL_ERP_STATE_ROW_ID,
+      state: payload,
+      updated_at: nowIso,
+      updated_by: session.user.id,
+    };
+
+    if (remoteGlobalRowExists) {
+      let updateQuery = (supabase as any)
+        .from("erp_store_state")
+        .update({
+          state: row.state,
+          updated_at: row.updated_at,
+          updated_by: row.updated_by,
+        })
+        .eq("id", GLOBAL_ERP_STATE_ROW_ID);
+
+      // Compare-and-swap: the update can only succeed against the exact revision we pulled.
+      updateQuery = lastRemoteGlobalUpdatedAt
+        ? updateQuery.eq("updated_at", lastRemoteGlobalUpdatedAt)
+        : updateQuery.is("updated_at", null);
+
+      const { data, error } = await updateQuery.select("id, updated_at").maybeSingle();
+      if (error) {
+        console.warn("[AppSync] Conditional cloud ERP update failed:", error.message || error.code || "Unknown Supabase error");
+        return {
+          ok: false,
+          conflict: error.code === "23505" || error.code === "PGRST116",
+          reason: error.message || "conditional-update-failed",
+        };
+      }
+      if (!data?.id) {
+        // Another device wrote after our pull. Do not retry with this stale payload.
+        return { ok: false, conflict: true, reason: "cloud-revision-changed" };
+      }
+      lastRemoteGlobalUpdatedAt = String(data.updated_at || nowIso);
+    } else {
+      // If no global row existed when we pulled, INSERT rather than UPSERT. A concurrent
+      // first writer wins; the loser must pull and merge before trying again.
+      const { data, error } = await (supabase as any)
+        .from("erp_store_state")
+        .insert(row)
+        .select("id, updated_at")
+        .maybeSingle();
+      if (error) {
+        const conflict = error.code === "23505";
+        return {
+          ok: false,
+          conflict,
+          reason: error.message || "initial-insert-failed",
+        };
+      }
+      if (!data?.id) {
+        return { ok: false, conflict: true, reason: "initial-insert-not-confirmed" };
+      }
+      lastRemoteGlobalUpdatedAt = String(data.updated_at || nowIso);
     }
+
+    remoteGlobalRowExists = true;
+    hasConfirmedRemoteSnapshot = true;
     lastPushedGlobalFingerprint = fingerprint;
-    lastRemoteGlobalUpdatedAt = nowIso;
-    hasLocalUnsyncedMutation = false;
-    return true;
-  } catch {
-    return false;
+
+    // Keep edits made while the network request was in flight queued for the next protected sync.
+    const currentFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+    hasLocalUnsyncedMutation = currentFingerprint !== fingerprint;
+    if (hasLocalUnsyncedMutation) {
+      setPendingOfflineChanges(true);
+    }
+    return { ok: true, conflict: false };
+  } catch (error: any) {
+    return {
+      ok: false,
+      conflict: false,
+      reason: String(error?.message || "cloud-write-exception"),
+    };
   }
 }
 
-async function pullGlobalErpStateFromSupabase(options?: { force?: boolean }): Promise<boolean> {
+export async function pullGlobalErpStateFromSupabase(
+  options?: { force?: boolean },
+): Promise<GlobalPullResult> {
   try {
-    // Lightweight metadata check first (~120 bytes) to avoid re-downloading multi-MB JSONB when unchanged
-    if (!options?.force && lastRemoteGlobalUpdatedAt) {
+    // The metadata shortcut is valid only after this client has confirmed a full cloud read.
+    if (
+      !options?.force &&
+      hasConfirmedRemoteSnapshot &&
+      remoteGlobalRowExists &&
+      lastRemoteGlobalUpdatedAt
+    ) {
       const { data: metaRow, error: metaErr } = await (supabase as any)
         .from("erp_store_state")
         .select("id, updated_at")
         .eq("id", GLOBAL_ERP_STATE_ROW_ID)
         .maybeSingle();
 
-      if (!metaErr && metaRow?.updated_at && metaRow.updated_at === lastRemoteGlobalUpdatedAt) {
-        return false;
+      if (
+        !metaErr &&
+        metaRow?.id === GLOBAL_ERP_STATE_ROW_ID &&
+        String(metaRow.updated_at || "") === lastRemoteGlobalUpdatedAt
+      ) {
+        return {
+          ok: true,
+          applied: false,
+          exists: true,
+          updatedAt: lastRemoteGlobalUpdatedAt,
+        };
       }
     }
 
@@ -1311,32 +1428,69 @@ async function pullGlobalErpStateFromSupabase(options?: { force?: boolean }): Pr
       .eq("id", GLOBAL_ERP_STATE_ROW_ID)
       .maybeSingle();
 
+    if (error) {
+      hasConfirmedRemoteSnapshot = false;
+      remoteGlobalRowExists = null;
+      return { ok: false, applied: false, exists: false, updatedAt: null, reason: error.message || "cloud-read-failed" };
+    }
+
     let resolvedRow = globalRow;
-    if (!error && !resolvedRow) {
-      // Legacy fallback only when global_erp_state does not exist yet
-      const { data: fallbackRow } = await (supabase as any)
+    if (!resolvedRow) {
+      // Legacy fallback only when global_erp_state does not exist yet.
+      const { data: fallbackRow, error: fallbackError } = await (supabase as any)
         .from("erp_store_state")
         .select("id, state, updated_at")
         .eq("id", "default")
         .maybeSingle();
+      if (fallbackError) {
+        hasConfirmedRemoteSnapshot = false;
+        remoteGlobalRowExists = null;
+        return { ok: false, applied: false, exists: false, updatedAt: null, reason: fallbackError.message || "legacy-cloud-read-failed" };
+      }
       resolvedRow = fallbackRow;
     }
 
-    if (error || !resolvedRow?.state || typeof resolvedRow.state !== "object") {
-      return false;
+    if (!resolvedRow) {
+      // A genuinely empty cloud is different from a failed read. Record the confirmed absence;
+      // the next writer may INSERT once, but never UPSERT over an unknown row.
+      remoteGlobalRowExists = false;
+      lastRemoteGlobalUpdatedAt = "";
+      hasConfirmedRemoteSnapshot = true;
+      return { ok: true, applied: false, exists: false, updatedAt: null };
     }
 
-    if (resolvedRow.updated_at) {
-      lastRemoteGlobalUpdatedAt = String(resolvedRow.updated_at);
+    if (!resolvedRow.state || typeof resolvedRow.state !== "object") {
+      hasConfirmedRemoteSnapshot = false;
+      remoteGlobalRowExists = null;
+      return { ok: false, applied: false, exists: true, updatedAt: null, reason: "invalid-cloud-state" };
     }
 
+    const revision = resolvedRow.updated_at ? String(resolvedRow.updated_at) : "";
     const applied = applyIncomingErpPayload(resolvedRow.state);
+    // A false return can mean a deliberately rejected stale pre-reset payload. The read itself
+    // still succeeded and its revision is safe for compare-and-swap.
+    remoteGlobalRowExists = resolvedRow.id === GLOBAL_ERP_STATE_ROW_ID;
+    lastRemoteGlobalUpdatedAt = revision;
+    hasConfirmedRemoteSnapshot = true;
     if (applied && !hasLocalUnsyncedMutation) {
       lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
     }
-    return applied;
-  } catch {
-    return false;
+    return {
+      ok: true,
+      applied,
+      exists: remoteGlobalRowExists,
+      updatedAt: revision || null,
+    };
+  } catch (error: any) {
+    hasConfirmedRemoteSnapshot = false;
+    remoteGlobalRowExists = null;
+    return {
+      ok: false,
+      applied: false,
+      exists: false,
+      updatedAt: null,
+      reason: String(error?.message || "cloud-read-exception"),
+    };
   }
 }
 
@@ -1443,6 +1597,11 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
       return { executed: false };
     }
 
+    if (options?.force && !hasConfirmedRemoteSnapshot) {
+      const confirmed = await pullGlobalErpStateFromSupabase({ force: true });
+      if (!confirmed.ok) return { executed: false };
+    }
+
     if (!options?.force) {
       const localState = erpStore.getState() as any;
       const hasLocalOperationalData =
@@ -1456,7 +1615,7 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
           (localState?.employees?.length || 0) > 1 ||
           (localState?.users?.length || 0) > 1);
 
-      const [{ data: markerRow }, { data: globalRow }] = await Promise.all([
+      const [markerResult, globalResult, legacyResult] = await Promise.all([
         (supabase as any)
           .from("erp_store_state")
           .select("id, state")
@@ -1467,21 +1626,28 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
           .select("id, state")
           .eq("id", GLOBAL_ERP_STATE_ROW_ID)
           .maybeSingle(),
+        (supabase as any)
+          .from("erp_store_state")
+          .select("id, state")
+          .eq("id", "default")
+          .maybeSingle(),
       ]);
 
-      const remoteState = globalRow?.state;
-      const hasRemoteGoLiveOrData =
-        Boolean(remoteState?.production_golive_reset_2026_12_06) ||
-        (remoteState?.vouchers?.length || 0) > 0 ||
-        (remoteState?.employeeCustodies?.length || 0) > 0 ||
-        (remoteState?.reservations?.length || 0) > 0 ||
-        (remoteState?.restaurantShifts?.length || 0) > 0 ||
-        (remoteState?.parkShifts?.length || 0) > 0;
+      if (markerResult.error || globalResult.error || legacyResult.error) {
+        // A failed cloud read must never be mistaken for an empty/new database.
+        return { executed: false };
+      }
+
+      const markerRow = markerResult.data;
+      const cloudStateRow = globalResult.data || legacyResult.data;
+      const hasConfirmedCloudSnapshot = Boolean(
+        cloudStateRow?.state && typeof cloudStateRow.state === "object",
+      );
 
       if (
         markerRow?.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
         hasLocalOperationalData ||
-        hasRemoteGoLiveOrData ||
+        hasConfirmedCloudSnapshot ||
         Boolean(localState?.production_golive_reset_2026_12_06)
       ) {
         cloudGoLiveResetChecked = true;
@@ -1497,7 +1663,9 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
                   executed_at: nowIso,
                   executed_by: session.user.id,
                   productionResetEpoch:
-                    localState?.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH,
+                    cloudStateRow?.state?.productionResetEpoch ||
+                    localState?.productionResetEpoch ||
+                    PRODUCTION_GOLIVE_RESET_EPOCH,
                   primaryEmployeeId: MAHMOUD_HENDAM_EMPLOYEE_ID,
                   linkedUserId: session.user.id,
                 },
@@ -1514,8 +1682,10 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
     }
 
     const primaryProfile = await resolveAndLinkSingleCloudUser(session.user.id);
+    const stateBeforeReset = JSON.parse(JSON.stringify(erpStore.getState()));
 
-    // 1. Apply clean local Go-Live reset with fresh epoch & linked user
+    // Only a confirmed empty cloud reaches this first-run reset path. The resulting
+    // reset snapshot must pass the same compare-and-swap barrier as every other write.
     const resetResult = erpStore.applyProductionGoLiveReset({
       save: true,
       linkedUser: primaryProfile
@@ -1530,7 +1700,25 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
         : null,
     });
 
-    // 2. Clean live transactional tables in Supabase (best-effort per table under authenticated RLS)
+    const protectedWrite = await pushGlobalErpStateToSupabase({ force: true });
+    if (!protectedWrite.ok) {
+      // Restore the prior local snapshot; do not delete operational SQL rows or stamp
+      // a marker when the protected global snapshot write did not succeed.
+      erpStore.state = stateBeforeReset;
+      try {
+        window.localStorage.setItem("erp_store_state", JSON.stringify(stateBeforeReset));
+      } catch {
+        // IndexedDB backup remains available.
+      }
+      await erpStore.saveToIDB?.(stateBeforeReset);
+      erpStore.notify();
+      const latest = await pullGlobalErpStateFromSupabase({ force: true });
+      if (latest.ok) setPendingOfflineChanges(true);
+      return { executed: false };
+    }
+
+    // Global reset snapshot is committed against the exact cloud revision. Only now
+    // clean the legacy transactional tables and stamp the one-time marker.
     const NIL_UUID = "00000000-0000-0000-0000-000000000000";
     await Promise.allSettled([
       supabase.from("orders").delete().neq("id", NIL_UUID),
@@ -1539,19 +1727,9 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
       supabase.from("tables").update({ status: "available" } as any).neq("id", NIL_UUID),
     ]);
 
-    // 3. Push clean Go-Live ERP state & users directory snapshot to Supabase and stamp one-time marker
     const cleanPayload = buildCompactErpPayload();
     const nowIso = new Date().toISOString();
     await Promise.allSettled([
-      (supabase as any).from("erp_store_state").upsert(
-        {
-          id: GLOBAL_ERP_STATE_ROW_ID,
-          state: cleanPayload,
-          updated_at: nowIso,
-          updated_by: session.user.id,
-        },
-        { onConflict: "id" },
-      ),
       (supabase as any).from("erp_store_state").delete().eq("id", "default"),
       (supabase as any).from("erp_store_state").upsert(
         {
@@ -1643,7 +1821,32 @@ export async function executeCloudPreDec4Cleanup(options?: {
 
     let cloudPurged = false;
     if (session?.user?.id) {
-      // 2. Delete ALL directory-sync bloat rows & pre-cutoff rows from Supabase
+      // 2. Commit the purged snapshot using the same revision guard. If another device
+      // changes the cloud while cleanup is running, re-read and merge before retrying.
+      let protectedWrite: GlobalPushResult | null = null;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        protectedWrite = await pushGlobalErpStateToSupabase({ force: true });
+        if (protectedWrite.ok) break;
+        if (!protectedWrite.conflict) break;
+
+        const refreshed = await pullGlobalErpStateFromSupabase({ force: true });
+        if (!refreshed.ok) break;
+        erpStore.purgeOperationsBeforeDate(cutoffDate, { save: true });
+      }
+
+      if (!protectedWrite?.ok) {
+        setPendingOfflineChanges(true);
+        emitSyncStatusChanged();
+        return {
+          executed: false,
+          cutoffDate,
+          localRemoved: localSummary.totalRemoved,
+          cloudPurged: false,
+        };
+      }
+
+      // The shared ERP snapshot is now safely committed. Apply the legacy SQL cleanup
+      // and marker only after that confirmation.
       const results = await Promise.allSettled([
         supabase
           .from("shift_audit_logs")
@@ -1666,19 +1869,9 @@ export async function executeCloudPreDec4Cleanup(options?: {
         (r) => r.status === "fulfilled" && !(r.value as any)?.error,
       );
 
-      // 3. Push clean compact ERP state, remove duplicate `default` row, and stamp cleanup marker
       const cleanPayload = buildCompactErpPayload();
       const nowIso = new Date().toISOString();
       await Promise.allSettled([
-        (supabase as any).from("erp_store_state").upsert(
-          {
-            id: GLOBAL_ERP_STATE_ROW_ID,
-            state: cleanPayload,
-            updated_at: nowIso,
-            updated_by: session.user.id,
-          },
-          { onConflict: "id" },
-        ),
         (supabase as any).from("erp_store_state").delete().eq("id", "default"),
         (supabase as any).from("erp_store_state").upsert(
           {
@@ -1701,9 +1894,6 @@ export async function executeCloudPreDec4Cleanup(options?: {
           erpStore.getState().userPermissions,
         ),
       ]);
-      lastPushedGlobalFingerprint = computePayloadFingerprint(cleanPayload);
-      lastRemoteGlobalUpdatedAt = nowIso;
-      hasLocalUnsyncedMutation = false;
 
       await sendRealtimeBroadcast("erp_sync", cleanPayload);
     }
@@ -1736,8 +1926,12 @@ export async function executeCloudPreDec4Cleanup(options?: {
  */
 export async function syncNowWithCloud(options?: { manual?: boolean }) {
   if (isSyncingNow && !options?.manual) {
+    // A concurrent edit remains queued; never report it as synchronized just because
+    // another request is currently running.
+    setPendingOfflineChanges(true);
     return {
-      ok: true,
+      ok: false,
+      syncing: true,
       mode: getAppSyncStatus().mode,
       usersCount: erpStore.getUsers().length,
       employeesCount: (erpStore.getState().employees || []).length,
@@ -1747,7 +1941,11 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
   }
 
   if (!isNavigatorOnline()) {
-    setPendingOfflineChanges(true);
+    // Offline status alone is not a data change. Preserve an existing pending marker,
+    // and create one only when this device actually has local edits queued.
+    if (hasLocalUnsyncedMutation || hasPendingOfflineChanges()) {
+      setPendingOfflineChanges(true);
+    }
     emitSyncStatusChanged();
     return {
       ok: false,
@@ -1770,16 +1968,14 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
 
     // Never treat a local-only session as a successful cloud sync. Keep queued edits intact
     // until the user signs into the same Supabase account used by the other app instances.
-    if (!hasCloudSession) {
+    if (!hasCloudSession || !session?.user?.id) {
       const hasLocalChangesWaiting = hasLocalUnsyncedMutation || hasPendingOfflineChanges();
-      if (hasLocalChangesWaiting) {
-        setPendingOfflineChanges(true);
-      }
+      if (hasLocalChangesWaiting) setPendingOfflineChanges(true);
       emitSyncStatusChanged();
       return {
         ok: false,
         requiresAuthentication: true,
-        message: "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة لإكمال المزامنة (تم حذف البيانات قبل 16 ديسمبر محلياً).",
+        message: "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة لإكمال المزامنة.",
         mode: "local" as const,
         usersCount: erpStore.getUsers().length,
         employeesCount: (erpStore.getState().employees || []).length,
@@ -1788,34 +1984,67 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       };
     }
 
-    // 0. Ensure one-time Go-Live cloud cleanup & pre-4/12 test-data/shift_logs cleanup are applied once per cloud DB
-    if (hasCloudSession && (!cloudGoLiveResetChecked || options?.manual)) {
+    // Reset only the remote revision cache when the authenticated account changes.
+    // Local pending work is deliberately retained and merged with the newly-read cloud copy.
+    if (lastCloudSessionUserId && lastCloudSessionUserId !== session.user.id) {
+      lastPushedGlobalFingerprint = "";
+      lastRemoteGlobalUpdatedAt = "";
+      remoteGlobalRowExists = null;
+      hasConfirmedRemoteSnapshot = false;
+      lastLinkedProfileUserId = "";
+    }
+    lastCloudSessionUserId = session.user.id;
+
+    // CRITICAL SAFETY BARRIER:
+    // Always read and merge the authoritative cloud snapshot BEFORE any automatic cleanup,
+    // local-directory upload, maintenance task, or global ERP write. If the read fails,
+    // fail closed and leave all local edits queued.
+    const initialPull = await pullGlobalErpStateFromSupabase({
+      force: Boolean(options?.manual) || !hasConfirmedRemoteSnapshot,
+    });
+    if (!initialPull.ok) {
+      setPendingOfflineChanges(true);
+      emitSyncStatusChanged();
+      return {
+        ok: false,
+        syncFailed: true,
+        message: "تعذر قراءة أحدث نسخة من قاعدة البيانات. لم نرفع أي بيانات من هذا الجهاز حتى لا نستبدل البيانات الموجودة.",
+        mode: getAppSyncStatus().mode,
+        usersCount: erpStore.getUsers().length,
+        employeesCount: (erpStore.getState().employees || []).length,
+        syncedPendingUsers: 0,
+        timestamp: lastSyncAtIso || new Date().toISOString(),
+      };
+    }
+    const didPull = initialPull.applied;
+
+    // 0. One-time cleanup runs only after the current cloud snapshot has been merged locally.
+    if (!cloudGoLiveResetChecked || options?.manual) {
       await executeCloudGoLiveReset({ force: false });
     }
-    if (hasCloudSession && !cloudPreDec4CleanupChecked) {
+    if (!cloudPreDec4CleanupChecked) {
       await executeCloudPreDec4Cleanup({ cutoffDate: "2026-12-04", force: false });
     }
-    if (hasCloudSession && !cloudRealStocktakeSyncChecked) {
+    if (!cloudRealStocktakeSyncChecked) {
       await ensureRealStocktakeSyncedToSupabase().catch(() => false);
       cloudRealStocktakeSyncChecked = true;
     }
-    if (hasCloudSession && !cloudRealMenuSyncChecked) {
+    if (!cloudRealMenuSyncChecked) {
       await ensureRealMenuSyncedToSupabase().catch(() => false);
       cloudRealMenuSyncChecked = true;
     }
 
-    // 1. Flush any pending user mutations
+    // 1. Flush pending user changes only after the cloud snapshot is known.
     const pendingSummary = await syncPendingUserChanges().catch(() => ({
       syncedCount: 0,
       remainingCount: 0,
     }));
 
-    // 2. Sync Users Directory & HR Employees with Supabase (deduplicated: skip repeated profile queries)
+    // 2. Reconcile Users Directory & HR Employees from their cloud-backed source.
     if (options?.manual || !lastLinkedProfileUserId || hasPendingOfflineChanges()) {
       await syncUsersDirectoryWithDatabase().catch(() => null);
     }
     if (
-      hasCloudSession &&
       session?.user?.id &&
       (options?.manual || lastLinkedProfileUserId !== session.user.id)
     ) {
@@ -1823,22 +2052,40 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       lastLinkedProfileUserId = session.user.id;
     }
 
-    // 3. Lightweight check + Pull & conditional Push on `public.erp_store_state`
-    const didPull = await pullGlobalErpStateFromSupabase({ force: Boolean(options?.manual) });
+    // 3. Conditional full-state write. On a revision conflict, pull/merge the latest
+    // cloud state and retry; never retry the same stale snapshot.
     const shouldPush =
       Boolean(options?.manual) || hasLocalUnsyncedMutation || hasPendingOfflineChanges();
-    const pushedState = shouldPush
-      ? await pushGlobalErpStateToSupabase({ force: Boolean(options?.manual) })
-      : false;
+    let pushedState = false;
+    let lastPushFailure: GlobalPushResult | null = null;
+
+    if (shouldPush) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const pushResult = await pushGlobalErpStateToSupabase({
+          force: Boolean(options?.manual),
+        });
+        lastPushFailure = pushResult;
+        if (pushResult.ok) {
+          pushedState = true;
+          break;
+        }
+        if (!pushResult.conflict) break;
+
+        const refreshed = await pullGlobalErpStateFromSupabase({ force: true });
+        if (!refreshed.ok) break;
+      }
+    }
 
     if (shouldPush && !pushedState) {
-      // Do not drop the offline marker or broadcast uncommitted data when the DB rejects a write.
       setPendingOfflineChanges(true);
       emitSyncStatusChanged();
       return {
         ok: false,
         syncFailed: true,
-        message: "تعذر حفظ التغييرات في قاعدة البيانات. احتفظنا بها محليًا وسنعيد المحاولة عند عودة الاتصال.",
+        conflict: Boolean(lastPushFailure?.conflict),
+        message: lastPushFailure?.conflict
+          ? "تغيرت قاعدة البيانات أثناء المزامنة. احتفظنا بالتعديلات محليًا ولم نستبدل النسخة الأحدث."
+          : "تعذر تأكيد حفظ التغييرات في قاعدة البيانات. احتفظنا بها محليًا وسنعيد المحاولة.",
         mode: getAppSyncStatus().mode,
         usersCount: erpStore.getUsers().length,
         employeesCount: (erpStore.getState().employees || []).length,
@@ -1854,7 +2101,7 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       ).catch(() => false);
     }
 
-    // Broadcast only after the primary ERP snapshot has been committed to Supabase.
+    // Broadcast only after the protected global snapshot write succeeds.
     if (pushedState) {
       const compactPayload = buildCompactErpPayload();
       await sendRealtimeBroadcast("erp_sync", compactPayload);
@@ -1864,7 +2111,12 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       await sendRealtimeBroadcast("sync_request", { reason: "manual_version_button" });
     }
 
-    if (pushedState || !shouldPush) {
+    if (pushedState) {
+      const currentFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+      const moreLocalWorkRemains =
+        hasLocalUnsyncedMutation || currentFingerprint !== lastPushedGlobalFingerprint;
+      setPendingOfflineChanges(moreLocalWorkRemains);
+    } else if (!shouldPush) {
       setPendingOfflineChanges(false);
     }
 
@@ -1960,28 +2212,20 @@ export function createAppSync(queryClient: QueryClient) {
         emitSyncStatusChanged();
         return;
       }
-      const payload = buildCompactErpPayload();
-      const fingerprint = computePayloadFingerprint(payload);
-      if (fingerprint === lastPushedGlobalFingerprint) {
-        hasLocalUnsyncedMutation = false;
-        setPendingOfflineChanges(false);
-        emitSyncStatusChanged();
-        return;
-      }
-      const ok = await pushGlobalErpStateToSupabase();
-      if (!ok) {
-        // Missing/expired auth or a rejected DB write must remain visibly pending.
+      // Every automatic local write must use the same pull -> merge -> revision-guarded
+      // push path as a manual sync. Never upload a standalone local snapshot here.
+      const result = await syncNowWithCloud();
+      if (!result.ok) {
         setPendingOfflineChanges(true);
         emitSyncStatusChanged();
+        if ((result as any).syncing && isNavigatorOnline()) {
+          pushDebounceTimer = window.setTimeout(() => {
+            pushDebounceTimer = null;
+            scheduleCloudAndRealtimePush();
+          }, 1200);
+        }
         return;
       }
-
-      await pushUsersDirectorySnapshotToSupabase(
-        erpStore.getUsers(),
-        erpStore.getState().userPermissions,
-      ).catch(() => false);
-      await sendRealtimeBroadcast("erp_sync", payload);
-      setPendingOfflineChanges(false);
       lastSyncAtIso = new Date().toISOString();
       emitSyncStatusChanged();
     }, 800);
@@ -2056,7 +2300,10 @@ export function createAppSync(queryClient: QueryClient) {
     });
   };
   const onOffline = () => {
-    setPendingOfflineChanges(true);
+    // Simply losing connectivity must not make a stale snapshot look like a local edit.
+    if (hasLocalUnsyncedMutation || hasPendingOfflineChanges()) {
+      setPendingOfflineChanges(true);
+    }
     emitSyncStatusChanged();
   };
 

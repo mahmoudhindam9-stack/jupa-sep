@@ -31,10 +31,10 @@ jobs:
           else
             npm install --no-audit --no-fund
           fi
-      - name: Managed-user, Studio, and Scanner integrity tests
-        run: npm test -- --run src/features/auth/services/managedUserValidation.test.ts src/features/developer-studio/__tests__/studioIntegrity.test.ts src/shared/services/documentScannerService.test.ts
-      - name: Cloud sync authentication and offline-retention tests
-        run: npm test -- --run src/shared/services/appSyncAuthentication.test.ts
+      - name: Managed-user, Studio, Scanner, and offline-login integrity tests
+        run: npm test -- --run src/features/auth/services/managedUserValidation.test.ts src/features/auth/services/offlineLogin.test.ts src/features/developer-studio/__tests__/studioIntegrity.test.ts src/shared/services/documentScannerService.test.ts
+      - name: Cloud sync authentication, conflict safety, and offline-retention tests
+        run: npm test -- --run src/shared/services/appSyncAuthentication.test.ts src/shared/services/appSyncConflictSafety.test.ts
       - name: Voucher auto-save and treasury idempotency regression test
         run: npm test -- --run src/shared/services/voucherAutoSave.test.ts
       - name: Restaurant and park cashier discount regression tests

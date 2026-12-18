@@ -52,86 +52,7 @@ export function resetUsersDirectoryPushCache(): void {
   lastPushedUsersDirectoryFingerprint = "";
 }
 
-export async function pushUsersDirectorySnapshotToSupabase(
-  customUsers?: SystemUser[],
-  customPermissions?: Record<string, any>,
-  options?: { force?: boolean },
-): Promise<boolean> {
-  try {
-    const deletedUsernames = readDeletedUsernames();
-    const deletedSet = new Set(deletedUsernames);
-    const currentUsers = (customUsers || erpStore.getUsers()).filter(
-      (u) =>
-        Boolean(u?.id && u?.username) &&
-        !deletedSet.has(String(u.username || "").trim().toLowerCase()),
-    );
-    // User-directory audit snapshots must never contain passwords or credential material.
-    const safeUsers = currentUsers.map((user) => {
-      const {
-        password: _password,
-        password_hash: _passwordHash,
-        hashed_password: _hashedPassword,
-        access_token: _accessToken,
-        refresh_token: _refreshToken,
-        ...safeUser
-      } = user as any;
-      return safeUser;
-    });
-    const state = erpStore.getState();
-    const userPermissions = customPermissions || state.userPermissions || {};
-    const permissionTiers = erpStore.getPermissionTiers();
-    const deletedPermissionTierIds = (state as any).deletedPermissionTierIds || [];
-    const coreSnapshotPayload = {
-      users: safeUsers,
-      userPermissions,
-      permissionTiers,
-      deletedPermissionTierIds,
-      deletedUsernames,
-      employees: state.employees || [],
-      deletedEmployeeIds: (state as any).deletedEmployeeIds || [],
-      productionResetEpoch: Number((state as any).productionResetEpoch || 0),
-      production_golive_reset_2026_12_06: Boolean((state as any).production_golive_reset_2026_12_06),
-    };
-
-    const fingerprint = JSON.stringify(coreSnapshotPayload);
-    if (!options?.force && fingerprint === lastPushedUsersDirectoryFingerprint) {
-      return true;
-    }
-
-    const snapshotMetadata = {
-      ...coreSnapshotPayload,
-      updatedAt: Date.now(),
-    };
-
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(
-        new CustomEvent("restocash-users-directory-broadcast", { detail: snapshotMetadata }),
-      );
-    }
-
-    // Store exclusively in single-row `erp_store_state` (id: "users_directory_v1") via upsert.
-    // NEVER append rows to `shift_audit_logs`, which previously caused unbounded Supabase storage bloat.
-    const stateRes = await (supabase as any).from("erp_store_state").upsert(
-      {
-        id: "users_directory_v1",
-        state: snapshotMetadata,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "id" },
-    );
-
-    if (stateRes?.error) {
-      return false;
-    }
-    lastPushedUsersDirectoryFingerprint = fingerprint;
-    return true;
-  } catch (err) {
-    console.warn("[UserSync] Exception pushing users snapshot to Supabase:", err);
-    return false;
-  }
-}
-
-export async function pullUsersDirectorySnapshotFromSupabase(): Promise<{
+type UsersDirectorySnapshot = {
   users: SystemUser[];
   userPermissions: Record<string, any>;
   permissionTiers?: any[];
@@ -142,7 +63,231 @@ export async function pullUsersDirectorySnapshotFromSupabase(): Promise<{
   productionResetEpoch?: number;
   production_golive_reset_2026_12_06?: boolean;
   updatedAt: number;
-} | null> {
+};
+
+type UsersDirectoryReadResult = {
+  ok: boolean;
+  snapshot: UsersDirectorySnapshot | null;
+  updatedAt?: string | null;
+};
+
+function directoryRecordTimestamp(record: any): number {
+  const raw = record?.updated_at || record?.password_changed_at || record?.created_at || 0;
+  const value = typeof raw === "number" ? raw : Date.parse(String(raw || ""));
+  return Number.isFinite(value) ? value : 0;
+}
+
+function mergeDirectoryRecordsById<T extends { id: string }>(
+  localRecords: T[] = [],
+  remoteRecords: T[] = [],
+): T[] {
+  const records = new Map<string, T>();
+  for (const item of remoteRecords) {
+    const id = String(item?.id || "").trim();
+    if (id) records.set(id, item);
+  }
+  for (const item of localRecords) {
+    const id = String(item?.id || "").trim();
+    if (!id) continue;
+    const remote = records.get(id);
+    if (!remote || directoryRecordTimestamp(item) > directoryRecordTimestamp(remote)) {
+      records.set(id, { ...remote, ...item });
+    } else {
+      records.set(id, { ...item, ...remote });
+    }
+  }
+  return Array.from(records.values());
+}
+
+export async function pushUsersDirectorySnapshotToSupabase(
+  customUsers?: SystemUser[],
+  customPermissions?: Record<string, any>,
+  options?: { force?: boolean },
+): Promise<boolean> {
+  try {
+    // Read first. A failed read is NOT evidence that the directory is empty.
+    const currentRowResult = await (supabase as any)
+      .from("erp_store_state")
+      .select("id, state, updated_at")
+      .eq("id", "users_directory_v1")
+      .maybeSingle();
+
+    if (currentRowResult?.error) {
+      console.warn("[UserSync] Refusing to push users snapshot after cloud read failure:", currentRowResult.error.message);
+      return false;
+    }
+
+    const remoteSnapshot = currentRowResult?.data?.state;
+    const remoteUsers = Array.isArray(remoteSnapshot?.users) ? remoteSnapshot.users : [];
+    const state = erpStore.getState();
+    const deletedUsernames = Array.from(
+      new Set([
+        ...readDeletedUsernames(),
+        ...(Array.isArray(remoteSnapshot?.deletedUsernames)
+          ? remoteSnapshot.deletedUsernames.map((u: any) => String(u || "").trim().toLowerCase())
+          : []),
+      ]),
+    ).filter(Boolean);
+    const deletedSet = new Set(deletedUsernames);
+
+    // User-directory audit snapshots must never contain passwords or credential material.
+    const localUsers = (customUsers || erpStore.getUsers())
+      .filter(
+        (u) =>
+          Boolean(u?.id && u?.username) &&
+          !deletedSet.has(String(u.username || "").trim().toLowerCase()),
+      )
+      .map((user) => {
+        const {
+          password: _password,
+          password_hash: _passwordHash,
+          hashed_password: _hashedPassword,
+          access_token: _accessToken,
+          refresh_token: _refreshToken,
+          ...safeUser
+        } = user as any;
+        return safeUser as SystemUser;
+      });
+
+    // Do not create a new, empty directory row from a blank/unauthenticated device.
+    if (!currentRowResult?.data?.id && localUsers.length === 0 && remoteUsers.length === 0) {
+      return false;
+    }
+
+    // Union by username. Existing cloud users absent from this device are preserved.
+    // A local profile only replaces the cloud profile when its own update timestamp is newer.
+    const usersByName = new Map<string, SystemUser>();
+    for (const remote of remoteUsers) {
+      const username = normalizeUsername(remote?.username);
+      if (username && !deletedSet.has(username)) usersByName.set(username, { ...remote, username });
+    }
+    for (const local of localUsers) {
+      const username = normalizeUsername(local?.username);
+      if (!username || deletedSet.has(username)) continue;
+      const remote = usersByName.get(username);
+      if (!remote || directoryRecordTimestamp(local) > directoryRecordTimestamp(remote)) {
+        usersByName.set(username, { ...remote, ...local, username });
+      } else {
+        usersByName.set(username, { ...local, ...remote, username });
+      }
+    }
+
+    const localPermissions = customPermissions || state.userPermissions || {};
+    const remotePermissions = remoteSnapshot?.userPermissions || {};
+    const userPermissions: Record<string, any> = {
+      ...localPermissions,
+      ...remotePermissions,
+    };
+    for (const user of usersByName.values()) {
+      const username = normalizeUsername(user.username);
+      if (username && user.permissions && Object.keys(user.permissions).length > 0) {
+        userPermissions[username] = { ...(userPermissions[username] || {}), ...user.permissions };
+      }
+    }
+
+    const localDeletedTierIds = (state as any).deletedPermissionTierIds || [];
+    const deletedPermissionTierIds = Array.from(
+      new Set([
+        ...localDeletedTierIds,
+        ...(Array.isArray(remoteSnapshot?.deletedPermissionTierIds)
+          ? remoteSnapshot.deletedPermissionTierIds
+          : []),
+      ]),
+    );
+    const localTiers = erpStore.getPermissionTiers();
+    const remoteTiers = Array.isArray(remoteSnapshot?.permissionTiers)
+      ? remoteSnapshot.permissionTiers
+      : [];
+    const permissionTiers = mergeDirectoryRecordsById(localTiers, remoteTiers).filter(
+      (tier: any) => !deletedPermissionTierIds.includes(String(tier.id)),
+    );
+
+    const coreSnapshotPayload = {
+      users: Array.from(usersByName.values()),
+      userPermissions,
+      permissionTiers,
+      deletedPermissionTierIds,
+      deletedUsernames,
+      employees: mergeDirectoryRecordsById(
+        state.employees || [],
+        Array.isArray(remoteSnapshot?.employees) ? remoteSnapshot.employees : [],
+      ),
+      deletedEmployeeIds: Array.from(
+        new Set([
+          ...((state as any).deletedEmployeeIds || []),
+          ...(Array.isArray(remoteSnapshot?.deletedEmployeeIds)
+            ? remoteSnapshot.deletedEmployeeIds
+            : []),
+        ]),
+      ),
+      productionResetEpoch: Math.max(
+        Number((state as any).productionResetEpoch || 0),
+        Number(remoteSnapshot?.productionResetEpoch || 0),
+      ),
+      production_golive_reset_2026_12_06: Boolean(
+        (state as any).production_golive_reset_2026_12_06 ||
+          remoteSnapshot?.production_golive_reset_2026_12_06,
+      ),
+    };
+
+    const fingerprint = JSON.stringify(coreSnapshotPayload);
+    if (!options?.force && fingerprint === lastPushedUsersDirectoryFingerprint) {
+      return true;
+    }
+
+    const priorRevisionMs = currentRowResult?.data?.updated_at
+      ? Date.parse(String(currentRowResult.data.updated_at))
+      : 0;
+    const revisionMs = Math.max(Date.now(), Number.isFinite(priorRevisionMs) ? priorRevisionMs + 1 : 0);
+    const nowIso = new Date(revisionMs).toISOString();
+    const snapshotMetadata = {
+      ...coreSnapshotPayload,
+      updatedAt: Date.now(),
+    };
+    const row = {
+      id: "users_directory_v1",
+      state: snapshotMetadata,
+      updated_at: nowIso,
+    };
+
+    let writeResult: any;
+    if (currentRowResult?.data?.id) {
+      let updateQuery = (supabase as any)
+        .from("erp_store_state")
+        .update({ state: row.state, updated_at: row.updated_at })
+        .eq("id", "users_directory_v1");
+      updateQuery = currentRowResult.data.updated_at
+        ? updateQuery.eq("updated_at", String(currentRowResult.data.updated_at))
+        : updateQuery.is("updated_at", null);
+      writeResult = await updateQuery.select("id, updated_at").maybeSingle();
+    } else {
+      writeResult = await (supabase as any)
+        .from("erp_store_state")
+        .insert(row)
+        .select("id, updated_at")
+        .maybeSingle();
+    }
+
+    if (writeResult?.error || !writeResult?.data?.id) {
+      // A concurrent device changed/created the row. Keep local changes pending; the
+      // next sync will pull the new revision and merge before trying again.
+      return false;
+    }
+
+    lastPushedUsersDirectoryFingerprint = fingerprint;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent("restocash-users-directory-broadcast", { detail: snapshotMetadata }),
+      );
+    }
+    return true;
+  } catch (err) {
+    console.warn("[UserSync] Exception pushing users snapshot to Supabase:", err);
+    return false;
+  }
+}
+
+export async function pullUsersDirectorySnapshotFromSupabase(): Promise<UsersDirectoryReadResult> {
   try {
     const stateRes = await (supabase as any)
       .from("erp_store_state")
@@ -150,16 +295,16 @@ export async function pullUsersDirectorySnapshotFromSupabase(): Promise<{
       .eq("id", "users_directory_v1")
       .maybeSingle();
 
-    let meta: any = null;
-    let rowCreatedAt: string | undefined;
-
-    if (!stateRes?.error && stateRes?.data?.state && Array.isArray(stateRes.data.state.users)) {
-      meta = stateRes.data.state;
-      rowCreatedAt = stateRes.data.updated_at;
+    if (stateRes?.error) {
+      return { ok: false, snapshot: null };
+    }
+    if (!stateRes?.data) {
+      return { ok: true, snapshot: null, updatedAt: null };
     }
 
-    if (!meta || !Array.isArray(meta.users)) {
-      return null;
+    const meta = stateRes.data.state;
+    if (!meta || typeof meta !== "object" || !Array.isArray(meta.users)) {
+      return { ok: false, snapshot: null, updatedAt: String(stateRes.data.updated_at || "") };
     }
 
     const remoteDeleted = Array.isArray(meta.deletedUsernames)
@@ -175,7 +320,7 @@ export async function pullUsersDirectorySnapshotFromSupabase(): Promise<{
       }
     }
 
-    return {
+    const snapshot: UsersDirectorySnapshot = {
       users: meta.users.map((user: any) => {
         const {
           password: _password,
@@ -198,11 +343,16 @@ export async function pullUsersDirectorySnapshotFromSupabase(): Promise<{
       productionResetEpoch:
         meta.productionResetEpoch !== undefined ? Number(meta.productionResetEpoch) : undefined,
       production_golive_reset_2026_12_06: Boolean(meta.production_golive_reset_2026_12_06),
-      updatedAt: Number(meta.updatedAt || (rowCreatedAt ? Date.parse(rowCreatedAt) : Date.now())),
+      updatedAt: Number(meta.updatedAt || (stateRes.data.updated_at ? Date.parse(stateRes.data.updated_at) : Date.now())),
+    };
+    return {
+      ok: true,
+      snapshot,
+      updatedAt: String(stateRes.data.updated_at || ""),
     };
   } catch (err) {
     console.warn("[UserSync] Exception pulling users snapshot from Supabase:", err);
-    return null;
+    return { ok: false, snapshot: null };
   }
 }
 
@@ -964,21 +1114,35 @@ export async function syncUsersDirectoryWithDatabase(): Promise<{
     await syncPendingUserChanges();
 
     // 2. Fetch both the global directory snapshot and any authenticated profiles
-    const [snapshot, authUser] = await Promise.all([
+    const [snapshotRead, authUser] = await Promise.all([
       pullUsersDirectorySnapshotFromSupabase(),
       authService.getCurrentUser().catch(() => null),
     ]);
 
+    // Do not interpret a failed read as an empty directory. An empty local device
+    // must never seed/replace the shared Users directory when Supabase was unreachable.
+    if (!snapshotRead.ok) {
+      return { connected: false, users: erpStore.getUsers(), authUser };
+    }
+    const snapshot = snapshotRead.snapshot;
+
     let profileUsers: SystemUser[] = [];
+    let profilesReadOk = !authUser?.id;
     if (authUser?.id) {
       try {
         const profiles = (await authService.getUsers()) as any[];
+        profilesReadOk = true;
         profileUsers = (profiles || [])
           .filter((p) => Boolean(p?.id && p?.username))
           .map(profileToUser);
-      } catch {
-        // ignore if profiles query fails
+      } catch (error) {
+        profilesReadOk = false;
+        console.warn("[UserSync] Profile directory read failed; retaining cached users.", error);
       }
+    }
+
+    if (!profilesReadOk && !snapshot) {
+      return { connected: false, users: erpStore.getUsers(), authUser };
     }
 
     const deletedSet = new Set([

@@ -12,7 +12,10 @@ describe("Mall Accounts Restoration & Vouchers Sync", () => {
 
   it("ensures all 51 Mall shop accounts and Mall rent revenue accounts exist in Chart of Accounts without orphans", () => {
     const accounts = erpStore.getState().accounts;
-    const accountMap = new Map(accounts.map((a) => [a.code, a]));
+    const accountMap = new Map<
+      string,
+      (typeof accounts)[number]
+    >(accounts.map((account) => [account.code, account] as const));
 
     // Revenue hierarchy
     for (const code of ["4", "410", "41020", "41020100", "430", "43010", "43010100", "43020", "43020100"]) {
