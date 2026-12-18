@@ -195,7 +195,10 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
     expect(sale.transaction.discount_usd).toBe(3);
     expect(sale.transaction.total_usd).toBe(17);
     expect(sale.transaction.total_paid_in_currency).toBe(17);
-    expect(erpStore.getState().mallGardenRevenues[0].amount).toBe(17);
+    const gardenRevenue = erpStore
+      .getState()
+      .mallGardenRevenues.find((revenue) => revenue.receipt_number === sale.transaction.tx_number);
+    expect(gardenRevenue?.amount).toBe(17);
   });
 
   it("generates Full A4 page voucher print HTML for receipt and payment vouchers", () => {
