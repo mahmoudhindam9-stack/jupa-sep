@@ -43,6 +43,58 @@ describe("POS Multi-Currency Cash Settlement (USD/SSP Split & Cross-Currency Cha
     expect(res.hasCrossCurrencyChange).toBe(false);
   });
 
+  it("allows entering USD change and calculates the remaining SSP change automatically", () => {
+    const res = calculatePosCashSettlement({
+      totalUsd: 12,
+      sspRate: 3000,
+      mode: "USD",
+      tenderedUsd: 20,
+      changeCurrency: "USD",
+      changeAmount: 2.5,
+    });
+
+    expect(res.changeDueUsd).toBe(8);
+    expect(res.changeUsd).toBe(2.5);
+    expect(res.changeSsp).toBe(16500);
+    expect(res.isChangeValid).toBe(true);
+    expect(res.hasCrossCurrencyChange).toBe(true);
+    expect(res.netUsd).toBe(17.5);
+    expect(res.netSsp).toBe(-16500);
+    expect(res.netUsd + res.netSsp / 3000).toBe(12);
+  });
+
+  it("allows entering SSP change and calculates the remaining USD change automatically", () => {
+    const res = calculatePosCashSettlement({
+      totalUsd: 12,
+      sspRate: 3000,
+      mode: "USD",
+      tenderedUsd: 20,
+      changeCurrency: "SSP",
+      changeAmount: 15000,
+    });
+
+    expect(res.changeUsd).toBe(3);
+    expect(res.changeSsp).toBe(15000);
+    expect(res.isChangeValid).toBe(true);
+    expect(res.netUsd + res.netSsp / 3000).toBe(12);
+  });
+
+  it("blocks change amounts greater than the actual amount due", () => {
+    const res = calculatePosCashSettlement({
+      totalUsd: 12,
+      sspRate: 3000,
+      mode: "USD",
+      tenderedUsd: 20,
+      changeCurrency: "USD",
+      changeAmount: 8.25,
+    });
+
+    expect(res.isSufficient).toBe(true);
+    expect(res.isChangeValid).toBe(false);
+    expect(res.changeExcessUsd).toBe(0.25);
+    expect(res.changeSsp).toBe(0);
+  });
+
   it("calculates split USD + SSP cash payment accurately (exact, overpaid, and insufficient)", () => {
     expect(computeSplitComplement(15, 3000, "USD", 10)).toBe(15000);
     expect(computeSplitComplement(15, 3000, "SSP", 15000)).toBe(10);

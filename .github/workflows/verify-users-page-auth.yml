@@ -39,6 +39,8 @@ jobs:
         run: npm test -- --run src/shared/services/voucherAutoSave.test.ts
       - name: Restaurant and park cashier discount regression tests
         run: npm test -- --run src/shared/services/shiftCurrencyAndHalfA4Print.test.ts
+      - name: POS mixed-currency change and dual-drawer regression tests
+        run: npm test -- --run src/shared/services/posCashSettlementAndCleanup.test.ts
       - name: Production build (generates the latest TanStack route tree)
         run: npm run build
       - name: TypeScript typecheck
