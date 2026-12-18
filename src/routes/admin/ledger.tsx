@@ -207,11 +207,19 @@ function LedgerPage() {
     return new Set(current.map((e) => e.id));
   });
 
-  // Calculate unpersisted/unsaved entries
+  // Voucher-linked journals are committed with their voucher and treasury movement.
+  const voucherJournalEntryIds = useMemo(
+    () => new Set((erpState?.vouchers || []).map((voucher: any) => String(voucher.journal_entry_id || "")).filter(Boolean)),
+    [erpState?.vouchers],
+  );
+
+  // Only manually-created journal entries remain in the separate save queue.
   const unsavedEntries = useMemo(() => {
     const current = erpState?.journalEntries || [];
-    return current.filter((e) => !savedEntryIds.has(e.id));
-  }, [erpState?.journalEntries, savedEntryIds]);
+    return current.filter(
+      (entry) => !savedEntryIds.has(entry.id) && !voucherJournalEntryIds.has(String(entry.id)),
+    );
+  }, [erpState?.journalEntries, savedEntryIds, voucherJournalEntryIds]);
 
   const hasUnsavedChanges = unsavedEntries.length > 0;
 
