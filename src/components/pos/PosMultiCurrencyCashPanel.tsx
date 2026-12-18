@@ -24,7 +24,8 @@ interface PosMultiCurrencyCashPanelProps {
   tenderedSspInput: string;
   onTenderedSspChange: (val: string) => void;
   changeCurrency: PosCashCurrency;
-  onChangeCurrencyChange: (next: PosCashCurrency) => void;
+  changeAmountInput: string | null;
+  onChangeAmountInput: (currency: PosCashCurrency, value: string) => void;
   settlement: PosCashSettlementResult;
   testIdPrefix?: string;
 }
@@ -44,7 +45,8 @@ export function PosMultiCurrencyCashPanel({
   tenderedSspInput,
   onTenderedSspChange,
   changeCurrency,
-  onChangeCurrencyChange,
+  changeAmountInput,
+  onChangeAmountInput,
   settlement,
   testIdPrefix = "pos",
 }: PosMultiCurrencyCashPanelProps) {
@@ -315,41 +317,57 @@ export function PosMultiCurrencyCashPanel({
           )}
         </div>
 
-        {/* Change Currency Selector (Always visible so USD payer can choose SSP change!) */}
+        {/* Dual-currency change: edit either currency and calculate the complement automatically. */}
         <div className="pt-2 border-t border-border/50 space-y-2">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="space-y-1">
             <Label className="text-xs font-black">
-              {isAr ? "عملة إرجاع الباقي للعميل:" : "Return Change In:"}
+              {isAr ? "الباقي للعميل — أدخل المبلغ في أي عملة:" : "Change to Customer — Enter either currency:"}
             </Label>
-            <div
-              className="inline-flex items-center gap-1 rounded-xl bg-background p-0.5 border border-border"
-              data-testid={`${testIdPrefix}-change-currency-switcher`}
-            >
-              <button
-                type="button"
-                data-testid={`${testIdPrefix}-change-ssp-btn`}
-                onClick={() => onChangeCurrencyChange("SSP")}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
-                  changeCurrency === "SSP"
-                    ? "bg-amber-600 text-white shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {isAr ? "سوداني (SSP)" : "SSP"}
-              </button>
-              <button
-                type="button"
-                data-testid={`${testIdPrefix}-change-usd-btn`}
-                onClick={() => onChangeCurrencyChange("USD")}
-                className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition cursor-pointer ${
-                  changeCurrency === "USD"
-                    ? "bg-emerald-600 text-white shadow-xs"
-                    : "text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {isAr ? "دولار (USD $)" : "USD ($)"}
-              </button>
+            <p className="text-[10px] text-muted-foreground font-semibold">
+              {isAr
+                ? "اكتب المبلغ بالدولار أو SSP، وسيُحسب المبلغ المكمل في الخانة الأخرى تلقائيًا بمعامل الوردية."
+                : "Enter USD or SSP; the other field automatically calculates the remaining change at the active shift rate."}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div className="space-y-1">
+              <Label className="text-[11px] font-black text-emerald-700 dark:text-emerald-400">USD ($)</Label>
+              <Input
+                data-testid={`${testIdPrefix}-change-usd-input`}
+                type="number"
+                min="0"
+                step="0.01"
+                dir="ltr"
+                value={changeCurrency === "USD" && changeAmountInput !== null
+                  ? changeAmountInput
+                  : settlement.changeUsd.toFixed(2)}
+                onChange={(e) => onChangeAmountInput("USD", e.target.value)}
+                className="h-9 rounded-xl font-mono font-black text-sm text-center bg-background"
+              />
             </div>
+            <div className="space-y-1">
+              <Label className="text-[11px] font-black text-teal-700 dark:text-teal-400">SSP</Label>
+              <Input
+                data-testid={`${testIdPrefix}-change-ssp-input`}
+                type="number"
+                min="0"
+                step="1"
+                dir="ltr"
+                value={changeCurrency === "SSP" && changeAmountInput !== null
+                  ? changeAmountInput
+                  : String(settlement.changeSsp)}
+                onChange={(e) => onChangeAmountInput("SSP", e.target.value)}
+                className="h-9 rounded-xl font-mono font-black text-sm text-center bg-background"
+              />
+            </div>
+          </div>
+
+          <div className="text-[10px] font-bold text-muted-foreground flex items-center justify-between gap-2">
+            <span>{isAr ? "إجمالي قيمة الباقي المتاح:" : "Total change available:"}</span>
+            <span className="font-mono" dir="ltr">
+              ${settlement.changeDueUsd.toFixed(2)} USD = {Math.round(settlement.changeDueUsd * sspRate).toLocaleString("en-US")} SSP
+            </span>
           </div>
 
           {/* Live Settlement Status Box */}
@@ -360,8 +378,16 @@ export function PosMultiCurrencyCashPanel({
                 <span>{isAr ? "المتبقي غير المسدد:" : "Remaining Due:"}</span>
               </span>
               <span className="font-mono" dir="ltr">
-                ${settlement.remainingUsd.toFixed(2)} USD /{" "}
-                {settlement.remainingSsp.toLocaleString("en-US")} SSP
+                ${settlement.remainingUsd.toFixed(2)} USD / {settlement.remainingSsp.toLocaleString("en-US")} SSP
+              </span>
+            </div>
+          ) : !settlement.isChangeValid ? (
+            <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-black flex items-center gap-2">
+              <AlertCircle size={14} className="shrink-0" />
+              <span>
+                {isAr
+                  ? `مبلغ الباقي المدخل أكبر من المستحق بمقدار $${settlement.changeExcessUsd.toFixed(2)}. راجع القيمتين.`
+                  : `Entered change exceeds the amount due by $${settlement.changeExcessUsd.toFixed(2)}. Adjust the amounts.`}
               </span>
             </div>
           ) : settlement.changeSsp > 0 || settlement.changeUsd > 0 ? (
@@ -370,23 +396,16 @@ export function PosMultiCurrencyCashPanel({
               className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-900 dark:text-amber-200 space-y-1"
             >
               <div className="flex items-center justify-between gap-2 text-xs font-black">
-                <span>
-                  {isAr
-                    ? `الباقي للعميل (${changeCurrency === "SSP" ? "جنيه سوداني" : "دولار"}):`
-                    : `Change to Customer (${changeCurrency}):`}
-                </span>
-                <span className="text-base font-mono font-black" dir="ltr">
-                  {changeCurrency === "SSP"
-                    ? `${settlement.changeSsp.toLocaleString("en-US")} SSP`
-                    : `$${settlement.changeUsd.toFixed(2)} USD`}
+                <span>{isAr ? "إجمالي الباقي المرتجع:" : "Change returned:"}</span>
+                <span className="text-sm font-mono font-black text-right" dir="ltr">
+                  ${settlement.changeUsd.toFixed(2)} USD + {settlement.changeSsp.toLocaleString("en-US")} SSP
                 </span>
               </div>
               {settlement.hasCrossCurrencyChange && (
                 <div className="text-[10px] font-bold text-amber-800 dark:text-amber-300 flex items-center justify-between">
-                  <span>{isAr ? "أثر الدرج:" : "Drawer Impact:"}</span>
+                  <span>{isAr ? "صافي تأثير الدرج:" : "Net drawer impact:"}</span>
                   <span className="font-mono" dir="ltr">
-                    {settlement.netUsd >= 0 ? "+" : ""}${settlement.netUsd.toFixed(2)} USD |{" "}
-                    {settlement.netSsp >= 0 ? "+" : ""}
+                    {settlement.netUsd >= 0 ? "+" : ""}${settlement.netUsd.toFixed(2)} USD | {settlement.netSsp >= 0 ? "+" : ""}
                     {settlement.netSsp.toLocaleString("en-US")} SSP
                   </span>
                 </div>
