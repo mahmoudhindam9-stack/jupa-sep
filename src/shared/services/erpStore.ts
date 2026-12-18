@@ -8327,7 +8327,7 @@ export class ERPStore {
     this.notify();
     return loan;
   }
-  syncVoucherEmployeeLoan(voucherId, employeeId, amount, currency, repaymentMonths, notes, existingLoanId) {
+  syncVoucherEmployeeLoan(voucherId, employeeId, amount, currency, repaymentMonths, notes, existingLoanId?: string) {
     if (!Array.isArray(this.state.loans)) this.state.loans = [];
     const voucher = (this.state.vouchers || []).find((item) => item.id === voucherId);
     if (!voucher || voucher.type !== "payment" || voucher.deleted || voucher.reverted) {
