@@ -330,6 +330,15 @@ describe("Employee Custody (صرف وتسوية عهد الموظفين)", () =>
       ],
     });
 
+    const storedStockLine = erpStore
+      .getEmployeeCustodies()
+      .find((entry) => entry.id === custody.id)
+      ?.purchase_lines?.[0];
+    expect(storedStockLine?.line_type).toBe("inventory");
+    expect(storedStockLine?.inventory_id).toBe("inventory-custody-stock-test");
+    expect(storedStockLine?.warehouse_id).toBe("warehouse-main-test");
+    expect(storedStockLine?.unit).toBe("زجاجة");
+
     const stockReceiptPayload = {
       type: "goods_receipt",
       date: new Date().toISOString(),
