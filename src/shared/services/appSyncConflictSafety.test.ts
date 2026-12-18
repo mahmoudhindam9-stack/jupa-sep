@@ -252,15 +252,16 @@ describe("global ERP snapshot conflict safety", () => {
     const fresh = erpStore.getDefaultState() as any;
     fresh._updatedAt = Date.now() - 20_000;
     fresh.productionResetEpoch = Number(fresh.productionResetEpoch || 0);
-    fresh.treasuries = [
+    fresh.vouchers = [
       {
-        id: "treasury-same-id",
-        name_ar: "Old local copy",
-        balance: 20,
+        id: "voucher-same-id",
+        type: "receipt",
+        description: "Old local copy",
+        amount: 20,
+        currency: "USD",
         created_at: sharedCreatedAt,
       },
     ];
-    fresh.vouchers = [];
     fresh.deletedEntities = {};
     erpStore.state = fresh;
 
@@ -273,23 +274,24 @@ describe("global ERP snapshot conflict safety", () => {
         _updatedAt: Date.now() - 5_000,
         productionResetEpoch: Number(fresh.productionResetEpoch || 0),
         deletedEntities: {},
-        treasuries: [
+        vouchers: [
           {
-            id: "treasury-same-id",
-            name_ar: "New cloud copy",
-            balance: 90,
+            id: "voucher-same-id",
+            type: "receipt",
+            description: "New cloud copy",
+            amount: 90,
+            currency: "USD",
             created_at: sharedCreatedAt,
           },
         ],
-        vouchers: [],
       },
     };
 
     const pulled = await pullGlobalErpStateFromSupabase({ force: true });
     expect(pulled.ok).toBe(true);
-    const merged = erpStore.getState().treasuries.find((item: any) => item.id === "treasury-same-id");
-    expect(merged?.balance).toBe(90);
-    expect(merged?.name_ar).toBe("New cloud copy");
+    const merged = erpStore.getState().vouchers.find((item: any) => item.id === "voucher-same-id");
+    expect(merged?.amount).toBe(90);
+    expect(merged?.description).toBe("New cloud copy");
   });
 
 });
