@@ -974,29 +974,120 @@ export function EmployeeCustodiesPanel({
                       <span>كشف المشتريات (أسطر مرقمة كفاتورة بعملة {activeCustody.currency})</span>
                     </h4>
                     <p className="text-[11px] text-muted-foreground">
-                      أدخل كل بند أو فاتورة مشتريات في سطر مستقل، وسيتم حساب الإجمالي والفرق تلقائياً
+                      أضف المصروفات أو الأصناف المخزنية؛ وستُضاف كميات المخزون عند إصدار سند الاستلام أو اعتماد التسوية.
                     </p>
                   </div>
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={handleAddRow}
-                    className="gap-1.5 h-8 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>إضافة سطر مشتريات</span>
-                  </Button>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={handleAddRow}
+                      className="gap-1.5 h-8 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>سطر مصروف</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleAddInventoryRow}
+                      className="gap-1.5 h-8 rounded-xl text-xs font-black"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>صنف مخزني</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setShowNewInventoryItem((value) => !value)}
+                      className="gap-1.5 h-8 rounded-xl text-xs font-black"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>إضافة صنف جديد</span>
+                    </Button>
+                  </div>
                 </div>
+
+                {showNewInventoryItem && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-3">
+                    <div className="text-xs font-black text-foreground">تعريف صنف مخزني جديد</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-muted-foreground">اسم الصنف</label>
+                        <Input
+                          value={newInventoryItemForm.name_ar}
+                          onChange={(e) =>
+                            setNewInventoryItemForm((prev) => ({ ...prev, name_ar: e.target.value }))
+                          }
+                          placeholder="مثال: زيت طهي"
+                          className="h-9 text-xs rounded-lg"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-muted-foreground">وحدة القياس</label>
+                        <select
+                          value={newInventoryItemForm.unit}
+                          onChange={(e) =>
+                            setNewInventoryItemForm((prev) => ({ ...prev, unit: e.target.value }))
+                          }
+                          className="w-full h-9 px-2 rounded-lg border border-input bg-background text-xs font-bold"
+                        >
+                          {["كيلو", "جرام", "لتر", "مل", "زجاجة", "قطعة", "عبوة", "كرتونة", "كيس", "جالون", "صندوق", "حبة", "متر", "رول", "طبق", "زوج", "ربطة"].map((unit) => (
+                            <option key={unit} value={unit}>{unit}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-bold text-muted-foreground">المخزن المستلم</label>
+                        <select
+                          value={newInventoryItemForm.warehouse_id}
+                          onChange={(e) =>
+                            setNewInventoryItemForm((prev) => ({ ...prev, warehouse_id: e.target.value }))
+                          }
+                          className="w-full h-9 px-2 rounded-lg border border-input bg-background text-xs font-bold"
+                        >
+                          <option value="">اختر المخزن...</option>
+                          {warehouses.map((warehouse) => (
+                            <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 justify-end">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowNewInventoryItem(false)}
+                        className="h-8 rounded-lg text-xs"
+                      >
+                        إلغاء
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={handleCreateInventoryItem}
+                        disabled={creatingInventoryItem}
+                        className="h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"
+                      >
+                        {creatingInventoryItem ? "جارٍ الحفظ..." : "حفظ الصنف وإضافته للمشتريات"}
+                      </Button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="overflow-x-auto rounded-xl border border-border">
                   <table className="w-full text-xs border-collapse">
                     <thead>
                       <tr className="bg-muted/60 text-muted-foreground border-b border-border">
                         <th className="p-2 text-center font-black w-10">#</th>
-                        <th className="p-2 text-right font-black min-w-[200px]">البيان / الصنف أو المصروف</th>
-                        <th className="p-2 text-right font-black min-w-[230px]">الحساب المحاسبي</th>
+                        <th className="p-2 text-right font-black min-w-[230px]">نوع البند / الصنف أو المصروف</th>
+                        <th className="p-2 text-right font-black min-w-[210px]">الحساب أو المخزن</th>
                         <th className="p-2 text-center font-black w-28">رقم الفاتورة</th>
                         <th className="p-2 text-center font-black w-32">التاريخ</th>
+                        <th className="p-2 text-center font-black w-20">الوحدة</th>
                         <th className="p-2 text-center font-black w-20">الكمية</th>
                         <th className="p-2 text-center font-black w-28">
                           السعر ({activeCustody.currency})
@@ -1013,26 +1104,72 @@ export function EmployeeCustodiesPanel({
                           <td className="p-2 text-center font-mono font-black text-muted-foreground">
                             {index + 1}
                           </td>
-                          <td className="p-1.5">
-                            <Input
-                              value={line.description}
-                              onChange={(e) =>
-                                handleUpdateRow(line.id, "description", e.target.value)
-                              }
-                              placeholder={`وصف البند رقم ${index + 1}...`}
-                              className="h-8 text-xs font-bold rounded-lg"
-                            />
-                          </td>
                           <td className="p-1.5 min-w-[230px]">
-                            <AccountSearchSelect
-                              value={line.account_code || activeCustody.expense_account_code || "31010165"}
-                              onChange={(code) => handleUpdateRow(line.id, "account_code", code)}
-                              accounts={expenseAccounts}
-                              level4Only={true}
-                              compact={true}
-                              ariaLabel={`حساب المصروف للسطر ${index + 1}`}
-                              placeholder="اختر حساب المصروف..."
-                            />
+                            <div className="space-y-1">
+                              <select
+                                value={line.line_type || "expense"}
+                                onChange={(e) =>
+                                  handleChangePurchaseLineType(line.id, e.target.value as "expense" | "inventory")
+                                }
+                                className="w-full h-7 px-2 rounded-lg border border-input bg-background text-[10px] font-black"
+                              >
+                                <option value="expense">مصروف / مشتريات عادية</option>
+                                <option value="inventory">صنف مخزني</option>
+                              </select>
+                              {line.line_type === "inventory" ? (
+                                <select
+                                  value={line.inventory_id || ""}
+                                  onChange={(e) => handleSelectInventoryItem(line.id, e.target.value)}
+                                  className="w-full h-8 px-2 rounded-lg border border-input bg-background text-xs font-bold"
+                                >
+                                  <option value="">اختر الصنف المخزني...</option>
+                                  {inventoryItems.map((item) => (
+                                    <option key={item.id} value={item.id}>{item.name_ar} — {item.unit}</option>
+                                  ))}
+                                </select>
+                              ) : (
+                                <Input
+                                  value={line.description}
+                                  onChange={(e) =>
+                                    handleUpdateRow(line.id, "description", e.target.value)
+                                  }
+                                  placeholder={`وصف البند رقم ${index + 1}...`}
+                                  className="h-8 text-xs font-bold rounded-lg"
+                                />
+                              )}
+                            </div>
+                          </td>
+                          <td className="p-1.5 min-w-[210px]">
+                            {line.line_type === "inventory" ? (
+                              <select
+                                value={line.warehouse_id || ""}
+                                onChange={(e) =>
+                                  setDraftLines((prev) =>
+                                    prev.map((draftLine) =>
+                                      draftLine.id === line.id
+                                        ? { ...draftLine, warehouse_id: e.target.value }
+                                        : draftLine,
+                                    ),
+                                  )
+                                }
+                                className="w-full h-8 px-2 rounded-lg border border-input bg-background text-xs font-bold"
+                              >
+                                <option value="">اختر المخزن...</option>
+                                {warehouses.map((warehouse) => (
+                                  <option key={warehouse.id} value={warehouse.id}>{warehouse.name}</option>
+                                ))}
+                              </select>
+                            ) : (
+                              <AccountSearchSelect
+                                value={line.account_code || activeCustody.expense_account_code || "31010165"}
+                                onChange={(code) => handleUpdateRow(line.id, "account_code", code)}
+                                accounts={expenseAccounts}
+                                level4Only={true}
+                                compact={true}
+                                ariaLabel={`حساب المصروف للسطر ${index + 1}`}
+                                placeholder="اختر حساب المصروف..."
+                              />
+                            )}
                           </td>
                           <td className="p-1.5">
                             <Input
@@ -1053,6 +1190,15 @@ export function EmployeeCustodiesPanel({
                               }
                               className="h-8 text-xs rounded-lg"
                             />
+                          </td>
+                          <td className="p-2 text-center">
+                            {line.line_type === "inventory" ? (
+                              <span className="inline-flex min-w-12 justify-center rounded-md bg-emerald-500/10 px-2 py-1 text-[11px] font-black text-emerald-700 dark:text-emerald-300">
+                                {line.unit || "—"}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
                           </td>
                           <td className="p-1.5">
                             <Input
