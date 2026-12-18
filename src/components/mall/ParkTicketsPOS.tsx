@@ -208,6 +208,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
   const [tenderedUsdInput, setTenderedUsdInput] = useState<string>("");
   const [tenderedSspInput, setTenderedSspInput] = useState<string>("");
   const [changeCurrency, setChangeCurrency] = useState<PosCashCurrency>("SSP");
+  const [changeAmountInput, setChangeAmountInput] = useState<string | null>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
   const [txDate, setTxDate] = useState<string>(new Date().toISOString().split("T")[0]);
   const [txTime, setTxTime] = useState<string>(new Date().toTimeString().slice(0, 5));
@@ -273,6 +274,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
     const initMode: PosCashPaymentMode = currency === "SSP" ? "SSP" : "USD";
     setCashMode(initMode);
     setChangeCurrency("SSP");
+    setChangeAmountInput(null);
     setCustomSspRate(shiftSspRate);
     const roundedTotalUsd = Number(totalAfterDiscountUsd.toFixed(2));
     if (initMode === "USD") {
@@ -293,8 +295,9 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
         tenderedUsd: parseFloat(tenderedUsdInput) || 0,
         tenderedSsp: parseFloat(tenderedSspInput) || 0,
         changeCurrency,
+        changeAmount: changeAmountInput === null ? undefined : Number.parseFloat(changeAmountInput) || 0,
       }),
-    [totalAfterDiscountUsd, effectiveSspRate, cashMode, tenderedUsdInput, tenderedSspInput, changeCurrency],
+    [totalAfterDiscountUsd, effectiveSspRate, cashMode, tenderedUsdInput, tenderedSspInput, changeCurrency, changeAmountInput],
   );
 
   // Filtered ticket items
@@ -480,6 +483,12 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
     if (!cashSettlement.isSufficient) {
       toast.error(
         `المبلغ المدفوع غير كافٍ! المتبقي: $${cashSettlement.remainingUsd.toFixed(2)} USD / ${cashSettlement.remainingSsp.toLocaleString("en-US")} SSP`,
+      );
+      return;
+    }
+    if (!cashSettlement.isChangeValid) {
+      toast.error(
+        `مبلغ الباقي المدخل يتجاوز المستحق بمقدار $${cashSettlement.changeExcessUsd.toFixed(2)}. راجع قيمتي الدولار وSSP.`,
       );
       return;
     }
@@ -1177,7 +1186,11 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
                 tenderedSspInput={tenderedSspInput}
                 onTenderedSspChange={setTenderedSspInput}
                 changeCurrency={changeCurrency}
-                onChangeCurrencyChange={setChangeCurrency}
+                changeAmountInput={changeAmountInput}
+                onChangeAmountInput={(nextCurrency, value) => {
+                  setChangeCurrency(nextCurrency);
+                  setChangeAmountInput(value);
+                }}
                 settlement={cashSettlement}
                 testIdPrefix="park"
               />
@@ -1307,7 +1320,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
                   </Button>
 
                   <Button
-                    disabled={!cashSettlement.isSufficient}
+                    disabled={!cashSettlement.isSufficient || !cashSettlement.isChangeValid}
                     onClick={handleProcessSale}
                     className="flex-1 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white font-black text-xs rounded-xl gap-2 cursor-pointer h-10 px-5"
                   >
