@@ -65,13 +65,8 @@ function isTreasuryActive(treasury: TreasuryAccount) {
 
 function supportsCurrency(treasury: TreasuryAccount, currency: string) {
   const treasuryCurrency = String(treasury.currency || "").toUpperCase();
-  return (
-    treasuryCurrency === currency ||
-    (treasuryCurrency === "MULTI" &&
-      (treasury.containers || []).some(
-        (container) => String(container.currency || "").toUpperCase() === currency,
-      ))
-  );
+  // Voucher posting updates the treasury's main balance, not an individual MULTI drawer.
+  return treasuryCurrency === currency;
 }
 
 export function DailyExpenseBatchModal({
