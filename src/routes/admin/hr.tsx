@@ -1301,7 +1301,8 @@ function HRPage() {
           String(loan.currency || "").toUpperCase() === String(loanCurrency).toUpperCase() &&
           String(loan.treasury_id || "") === String(loanForm.treasury_id || "") &&
           Math.abs(Number(loan.amount || 0) - loanAmount) < 0.005 &&
-          String(loan.notes || "").trim() === String(loanForm.notes || "").trim(),
+          (String(loan.notes || "").trim() === String(loanForm.notes || "").trim() ||
+            String(loan.notes || "").trim() === loanNotes),
       );
 
       if (legacyLoanMatches.length > 1) {
