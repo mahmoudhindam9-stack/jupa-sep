@@ -158,6 +158,17 @@ export function EmployeeCustodiesPanel({
     [accounts],
   );
 
+  const inventoryAssetAccounts = useMemo(
+    () =>
+      accounts.filter(
+        (account) =>
+          account.type === "asset" &&
+          account.status === "active" &&
+          isLevel4Account(account),
+      ),
+    [accounts],
+  );
+
   const openTotalsByCurrency = useMemo(() => {
     const map: Record<string, number> = {};
     for (const c of openCustodies) {
@@ -841,6 +852,11 @@ export function EmployeeCustodiesPanel({
                       <Paperclip className="w-3 h-3" />
                       {custody.attachments?.length || 0} مستندات
                     </span>
+                    {custody.inventory_receipt_reference && (
+                      <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                        سند استلام مخزني #{custody.inventory_receipt_reference}
+                      </span>
+                    )}
                     {custody.settlement_journal_reference && (
                       <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
                         قيد #{custody.settlement_journal_reference}
@@ -1470,7 +1486,7 @@ export function EmployeeCustodiesPanel({
                       : `إجمالي المشتريات مطابق تماماً لقيمة العهدة (0.00 ${settlingCustody.currency}) — سيتم إقفال العهدة دون أي حركة نقدية إضافية.`}
                 </p>
                 <p className="text-[11px] opacity-85">
-                  سيتم ترحيل كل بند مشتريات إلى الحساب المحدد في سطره، مع استخدام الحساب الافتراضي التالي فقط للبنود القديمة غير المحدد لها حساب: {settlementExpenseAccountCode}. وستظل حركة تسوية الخزينة والفرق ضمن قيد متزن واحد.
+                  البنود العادية تُرحّل إلى حساب المصروف المحدد، أما الأصناف المخزنية فتُرحّل إلى حساب أصل المخزون بعد إصدار سند الاستلام. تُضاف الكميات مرة واحدة فقط، ويظل قيد تسوية العهدة متزنًا.
                 </p>
               </div>
 
@@ -1488,6 +1504,47 @@ export function EmployeeCustodiesPanel({
                   placeholder="ابحث برقم أو اسم حساب المصروف..."
                 />
               </div>
+
+              {(settlingCustody.purchase_lines || []).some((line) => line.line_type === "inventory") && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-black text-foreground">استلام الأصناف المخزنية من مشتريات العهدة</div>
+                      <p className="text-[11px] text-muted-foreground">
+                        {settlingCustody.inventory_receipt_reference
+                          ? `تم إصدار سند الاستلام #${settlingCustody.inventory_receipt_reference} وتسجيل الكميات.`
+                          : "سيتم إنشاء سند استلام مخزني وزيادة الكميات عند الضغط على زر الإصدار أو اعتماد التسوية."}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleIssueCustodyPurchaseDocument}
+                      disabled={isReceivingCustodyStock || Boolean(settlingCustody.inventory_receipt_document_id)}
+                      className="h-8 rounded-lg text-xs font-black"
+                    >
+                      {isReceivingCustodyStock
+                        ? "جارٍ تسجيل الاستلام..."
+                        : settlingCustody.inventory_receipt_reference
+                          ? "تم إصدار سند الاستلام"
+                          : "إصدار سند مشتريات مخزني"}
+                    </Button>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-black text-foreground">حساب أصل المخزون</label>
+                    <AccountSearchSelect
+                      value={settlementInventoryAccountCode}
+                      onChange={setSettlementInventoryAccountCode}
+                      accounts={inventoryAssetAccounts}
+                      level4Only={true}
+                      compact={true}
+                      ariaLabel="حساب أصل المخزون لتسوية العهدة"
+                      placeholder="اختر حساب أصل المخزون..."
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Settlement Treasury Selector */}
               {settlingAbsDiff > 0.005 && (
@@ -1538,10 +1595,11 @@ export function EmployeeCustodiesPanel({
               <Button
                 type="button"
                 onClick={handleApproveAndSettleCustody}
+                disabled={isReceivingCustodyStock}
                 className="gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs"
               >
                 <Printer className="w-4 h-4" />
-                <span>موافقة وتسوية العهدة وطباعة المستند</span>
+                <span>{isReceivingCustodyStock ? "جارٍ اعتماد الاستلام والتسوية..." : "موافقة وتسوية العهدة وطباعة المستند"}</span>
               </Button>
             </div>
           </div>
