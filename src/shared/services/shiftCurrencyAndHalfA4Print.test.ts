@@ -222,7 +222,8 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
     });
 
     expect(receiptHtml).toContain("size: A4 portrait;");
-    expect(receiptHtml).toContain("min-height: 270mm;");
+    expect(receiptHtml).toContain("min-height: 281mm;");
+    expect(receiptHtml).toContain("margin: 8mm;");
     expect(receiptHtml).toContain("half-a4-top-slot");
     expect(receiptHtml).toContain("سند قبض");
     expect(receiptHtml).toContain("RV-101");
