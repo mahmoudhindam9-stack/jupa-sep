@@ -919,7 +919,7 @@ function LoginPage() {
       // Fast-fail for local-only Users table accounts when password clearly does not match (0ms, no cloud stall)
       const isLocalOnlyAccountWithStoredPassword =
         Boolean(foundUser) &&
-        Boolean(storedPassword) &&
+        Boolean(String(foundUser?.password || "").trim()) &&
         !UUID_REGEX.test(String(foundUser?.id || "")) &&
         String(foundUser?.role || "").toLowerCase() !== "super_admin" &&
         String(foundUser?.role || "").toLowerCase() !== "admin";
