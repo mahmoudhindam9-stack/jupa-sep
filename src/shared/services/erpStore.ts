@@ -4801,7 +4801,27 @@ export class ERPStore {
               otherLines,
             );
             const txKey = `${entry.id}_${matchedTreasury.id}_${amount}_${movementType}`;
-            if (!existingTxRefs.has(txKey)) {
+            // Voucher creation already records its cash movement. Re-saving all journals
+            // must not create a second treasury transaction for that same voucher.
+            const linkedVoucher = (this.state.vouchers || []).find(
+              (voucher) =>
+                voucher.journal_entry_id === entry.id ||
+                (voucher.journal_reference && voucher.journal_reference === entry.reference),
+            );
+            const voucherMovementAlreadyExists = Boolean(
+              linkedVoucher &&
+                (this.state.treasuryTransactions || []).some(
+                  (tx) =>
+                    tx.related_entity_id === linkedVoucher.id &&
+                    tx.treasury_id === matchedTreasury.id &&
+                    Math.abs(Number(tx.amount || 0) - amount) < 0.005 &&
+                    String(tx.currency || "").toUpperCase() ===
+                      String(line.currency || entry.currency || "USD").toUpperCase() &&
+                    (tx.type === (linkedVoucher.type === "receipt" ? "deposit" : "withdrawal") ||
+                      tx.type === movementType),
+                ),
+            );
+            if (!voucherMovementAlreadyExists && !existingTxRefs.has(txKey)) {
               const newTx = {
                 id: `tx-sync-${Date.now().toString(36)}-${Math.random().toString(36).substr(2, 4)}`,
                 branch_id: matchedTreasury.branch_id || "branch-1",
