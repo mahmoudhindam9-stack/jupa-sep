@@ -1643,6 +1643,14 @@ export function VouchersLedgerSection({
 
   const handleRequestCancel = () => handleRequestVoucherExit(null);
 
+  const handleWizardBack = (targetStep: "select_type" | "select_dept") => {
+    if (shouldWarnOnVoucherExit) {
+      handleRequestVoucherExit(null);
+      return;
+    }
+    setWizardStep(targetStep);
+  };
+
   useEffect(() => {
     if (!shouldWarnOnVoucherExit) return;
 
@@ -3407,7 +3415,7 @@ export function VouchersLedgerSection({
               <div className="flex items-center gap-1.5 text-[11px] font-black">
                 <button
                   type="button"
-                  onClick={() => (wizardStep === "entry_form" ? handleRequestCancel() : setWizardStep("select_type"))}
+                  onClick={() => handleWizardBack("select_type")}
                   className={`px-2 py-0.5 rounded-md underline cursor-pointer ${
                     wizardStep === "select_type"
                       ? "bg-white text-slate-900"
@@ -3419,7 +3427,7 @@ export function VouchersLedgerSection({
                 <span className="text-white/50">←</span>
                 <button
                   type="button"
-                  onClick={() => (wizardStep === "entry_form" ? handleRequestCancel() : setWizardStep("select_dept"))}
+                  onClick={() => handleWizardBack("select_dept")}
                   className={`px-2 py-0.5 rounded-md underline cursor-pointer ${
                     wizardStep === "select_dept"
                       ? "bg-white text-slate-900"
@@ -3557,7 +3565,7 @@ export function VouchersLedgerSection({
                   </div>
                   <button
                     type="button"
-                    onClick={() => (wizardStep === "entry_form" ? handleRequestCancel() : setWizardStep("select_type"))}
+                    onClick={() => handleWizardBack("select_type")}
                     className="btn-uniform-close px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer"
                   >
                     تغيير نوع السند
@@ -3661,14 +3669,14 @@ export function VouchersLedgerSection({
                         <>
                           <button
                             type="button"
-                            onClick={() => (wizardStep === "entry_form" ? handleRequestCancel() : setWizardStep("select_type"))}
+                            onClick={() => handleWizardBack("select_type")}
                             className="app-link underline text-xs font-black text-indigo-700 dark:text-indigo-400 px-1 cursor-pointer"
                           >
                             تغيير النوع
                           </button>
                           <button
                             type="button"
-                            onClick={() => (wizardStep === "entry_form" ? handleRequestCancel() : setWizardStep("select_dept"))}
+                            onClick={() => handleWizardBack("select_dept")}
                             className="app-link underline text-xs font-black text-indigo-700 dark:text-indigo-400 px-1 cursor-pointer"
                           >
                             تغيير القسم
