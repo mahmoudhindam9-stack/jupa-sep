@@ -12445,8 +12445,10 @@ export class ERPStore {
       (sum, item) => sum + item.price_usd * item.quantity,
       0,
     );
+    const requestedDiscountUsd = Number(saleData.discount_usd || 0);
+    const safeDiscountUsd = Number.isFinite(requestedDiscountUsd) ? requestedDiscountUsd : 0;
     const discountUsd = Number(
-      Math.min(subtotalUsd, Math.max(0, Number(saleData.discount_usd || 0))).toFixed(2),
+      Math.min(subtotalUsd, Math.max(0, safeDiscountUsd)).toFixed(2),
     );
     const netTotalUsd = Number(Math.max(0, subtotalUsd - discountUsd).toFixed(2));
     const settlement = saleData.cash_settlement;
