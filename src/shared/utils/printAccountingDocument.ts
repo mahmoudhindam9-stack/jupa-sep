@@ -1,4 +1,5 @@
 import { translator, type AppLanguage } from "@/shared/services/translationService";
+import type { VoucherSplitLine } from "@/shared/services/erpTypes";
 import { isSafeImageSrc } from "@/shared/utils/imageUpload";
 import { extractManualVoucherStatement } from "@/shared/utils/phoneCountryCode";
 import {
@@ -148,6 +149,7 @@ export interface HalfA4VoucherPrintOptions {
     unit_price: number;
     total: number;
   }>;
+  splitLines?: VoucherSplitLine[];
   lang?: AppLanguage;
 }
 
@@ -161,6 +163,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     maximumFractionDigits: 2,
   });
   const hasPurchaseItems = Array.isArray(options.purchaseItems) && options.purchaseItems.length > 0;
+  const hasSplitLines = Array.isArray(options.splitLines) && options.splitLines.length > 0;
   const hasCredit = Number(options.remainingCredit || 0) > 0;
 
   const detailsSectionHtml = hasPurchaseItems
@@ -190,7 +193,34 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
             .join("")}
         </tbody>
       </table>`
-    : `<table>
+    : hasSplitLines
+      ? `<table>
+          <thead>
+            <tr>
+              <th style="width:26px;text-align:center">#</th>
+              <th style="width:20%">البند / التصنيف</th>
+              <th style="width:24%">الحساب المحاسبي</th>
+              <th>البيان والتفاصيل</th>
+              <th style="width:18%;text-align:left">المبلغ (${escapeHtml(options.currency)})</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${options.splitLines!
+              .map(
+                (line, idx) => `<tr>
+                  <td style="text-align:center;font-weight:bold">${idx + 1}</td>
+                  <td style="font-weight:bold">${escapeHtml(line.category || options.category)}</td>
+                  <td>${escapeHtml(line.account_name ? `${line.account_name} (${line.account_code})` : line.account_code || options.accountName)}</td>
+                  <td class="no-translate" dir="auto" style="white-space:pre-wrap;word-break:break-word">${escapeHtml(line.description || extractManualVoucherStatement(options.description) || "—")}</td>
+                  <td style="text-align:left;font-family:monospace;font-weight:900;color:${accentColor}">
+                    ${Number(line.amount || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${escapeHtml(options.currency)}
+                  </td>
+                </tr>`,
+              )
+              .join("")}
+          </tbody>
+        </table>`
+      : `<table>
         <thead>
           <tr>
             <th style="width:22%">البند / التصنيف</th>

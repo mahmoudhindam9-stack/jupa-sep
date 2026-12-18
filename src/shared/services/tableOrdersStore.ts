@@ -577,6 +577,9 @@ class TableOrdersStore {
   }
 
   private sendRealtimeBroadcast(channelName: string, event: string, payload: Record<string, any>) {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return;
+    }
     void (async () => {
       try {
         const channel = supabase.channel(channelName);

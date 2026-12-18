@@ -9,6 +9,16 @@ import {
 import { buildDreamParkJubaLogoSvg } from "@/shared/utils/dreamParkLogo";
 import { translator } from "./translationService";
 
+const escapeReceiptHtml = (value: unknown): string => {
+  const entities: Record<string, string> = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+  };
+  return String(value ?? "").replace(/[&<>"]/g, (ch) => entities[ch] || ch);
+};
+
 export interface PrintableReceiptData {
   storeName?: string;
   storeSubtitle?: string;
@@ -24,6 +34,7 @@ export interface PrintableReceiptData {
   referenceNumber?: string;
   customerName?: string;
   cashierName?: string;
+  employeeName?: string;
   date?: string;
   time?: string;
   systemTimestamp?: string;
@@ -38,6 +49,8 @@ export interface PrintableReceiptData {
   }>;
   subtotal: number;
   discount?: number;
+  employeeDiscount?: number;
+  employeeDiscountItemName?: string;
   serviceFee?: number;
   deliveryFee?: number;
   tax?: number;
@@ -46,6 +59,13 @@ export interface PrintableReceiptData {
   totalPaidInCurrency?: number;
   currency?: string;
   exchangeRate?: number;
+  cashSettlement?: {
+    receivedUsd?: number;
+    receivedSsp?: number;
+    changeUsd?: number;
+    changeSsp?: number;
+    sspRate?: number;
+  };
   thankYouMessage?: string;
   footerNotes?: string;
   wifiInfo?: string;
@@ -209,6 +229,14 @@ class ThermalPrinterService {
     const wifiInfo = settings.showWifiPass ? data.wifiInfo || settings.wifiPasswordText : "";
     const showNotes = settings.showItemNotes;
     const currency = data.currency || "USD";
+    const fmtAmount = (val: unknown): string => {
+      const n = Number(val || 0);
+      return currency === "SSP" ? Math.round(n).toLocaleString("en-US") : n.toFixed(2);
+    };
+    const employeeNameClean = String(data.employeeName || "").trim();
+    const empDiscountAmt = Number(data.employeeDiscount || 0);
+    const totalDiscountAmt = Number(data.discount || 0);
+    const regularDiscountAmt = Math.max(0, totalDiscountAmt - empDiscountAmt);
 
     const itemsRows = (data.items || [])
       .map(
@@ -216,19 +244,19 @@ class ThermalPrinterService {
       <tr>
         <td style="text-align: center; font-weight: bold;">${idx + 1}</td>
         <td style="text-align: ${alignStart};">
-          <div style="font-weight: bold; color: #000000;">${isEn ? translator.t(it.name, "en") : it.name}</div>
+          <div style="font-weight: bold; color: #000000;">${escapeReceiptHtml(isEn ? translator.t(it.name, "en") : it.name)}</div>
           ${
             showNotes && (it.notes || it.note)
-              ? `<div style="font-size: 9px; color: #000000; margin-top: 1px;">• ${
+              ? `<div style="font-size: 9px; color: #000000; margin-top: 1px;">• ${escapeReceiptHtml(
                   it.notes || it.note
-                }</div>`
+                )}</div>`
               : ""
           }
         </td>
         <td style="text-align: center; font-family: monospace; font-weight: bold;">x${it.quantity}</td>
-        <td style="text-align: ${alignEnd}; font-family: monospace;">${Number(it.price || 0).toFixed(2)}</td>
+        <td style="text-align: ${alignEnd}; font-family: monospace;">${fmtAmount(it.price)}</td>
         <td style="text-align: ${alignEnd}; font-family: monospace; font-weight: 900; color: #000000;">
-          ${(Number(it.price || 0) * Number(it.quantity || 0)).toFixed(2)} ${currency}
+          ${fmtAmount(Number(it.price || 0) * Number(it.quantity || 0))} ${escapeReceiptHtml(currency)}
         </td>
       </tr>
     `,
@@ -312,7 +340,7 @@ class ThermalPrinterService {
     }
     .meta-grid {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
+      grid-template-columns: repeat(${employeeNameClean ? 5 : 4}, 1fr);
       gap: 4px;
       background: #f5f5f5;
       border: 1px solid #000000;
@@ -386,20 +414,28 @@ class ThermalPrinterService {
         <div class="meta-grid">
           <div class="meta-cell">
             <span class="lbl">${isEn ? "Type / Category" : "النوع / الفئة"}</span>
-            <span class="val">${data.orderType ? (isEn ? translator.t(data.orderType, "en") : data.orderType) : "—"}</span>
+            <span class="val">${escapeReceiptHtml(data.orderType ? (isEn ? translator.t(data.orderType, "en") : data.orderType) : "—")}</span>
           </div>
           <div class="meta-cell">
             <span class="lbl">${isEn ? "Payment Method" : "طريقة الدفع"}</span>
-            <span class="val">${data.paymentMethod ? (isEn ? translator.t(data.paymentMethod, "en") : data.paymentMethod) : "—"}</span>
+            <span class="val">${escapeReceiptHtml(data.paymentMethod ? (isEn ? translator.t(data.paymentMethod, "en") : data.paymentMethod) : "—")}</span>
           </div>
           <div class="meta-cell">
             <span class="lbl">${isEn ? "Customer" : "العميل"}</span>
-            <span class="val">${data.customerName || (isEn ? "Walk-in Customer" : "عميل نقدي")}</span>
+            <span class="val">${escapeReceiptHtml(data.customerName || (isEn ? "Walk-in Customer" : "عميل نقدي"))}</span>
           </div>
           <div class="meta-cell">
             <span class="lbl">${isEn ? "Cashier" : "أمين الصندوق"}</span>
-            <span class="val">${data.cashierName || "—"}</span>
+            <span class="val">${escapeReceiptHtml(data.cashierName || "—")}</span>
           </div>
+          ${
+            employeeNameClean
+              ? `<div class="meta-cell">
+            <span class="lbl">${isEn ? "Employee" : "الموظف"}</span>
+            <span class="val">${escapeReceiptHtml(employeeNameClean)}</span>
+          </div>`
+              : ""
+          }
         </div>
 
         <table>
@@ -421,38 +457,58 @@ class ThermalPrinterService {
       <div>
         <div class="totals-row">
           <div class="totals-breakdown">
-            <span><strong>${isEn ? "Subtotal:" : "المجموع الفرعي:"}</strong> ${Number(data.subtotal || 0).toFixed(2)} ${currency}</span>
+            <span><strong>${isEn ? "Subtotal:" : "المجموع الفرعي:"}</strong> ${fmtAmount(data.subtotal)} ${escapeReceiptHtml(currency)}</span>
             ${
-              data.discount && data.discount > 0
-                ? `<span><strong>${isEn ? "Discount:" : "الخصم:"}</strong> -${data.discount.toFixed(2)} ${currency}</span>`
+              empDiscountAmt > 0
+                ? `<span><strong>${isEn ? "Employee 50% Discount" : "خصم موظف 50%"}${data.employeeDiscountItemName ? ` (${escapeReceiptHtml(data.employeeDiscountItemName)})` : ""}:</strong> -${fmtAmount(empDiscountAmt)} ${escapeReceiptHtml(currency)}</span>`
+                : ""
+            }
+            ${
+              regularDiscountAmt > 0
+                ? `<span><strong>${isEn ? (empDiscountAmt > 0 ? "Direct Discount:" : "Discount:") : (empDiscountAmt > 0 ? "خصم إضافي:" : "الخصم:")}</strong> -${fmtAmount(regularDiscountAmt)} ${escapeReceiptHtml(currency)}</span>`
                 : ""
             }
             ${
               data.serviceFee && data.serviceFee > 0
-                ? `<span><strong>${isEn ? "Service:" : "الخدمة:"}</strong> +${data.serviceFee.toFixed(2)} ${currency}</span>`
+                ? `<span><strong>${isEn ? "Service:" : "الخدمة:"}</strong> +${fmtAmount(data.serviceFee)} ${escapeReceiptHtml(currency)}</span>`
                 : ""
             }
             ${
               data.deliveryFee && data.deliveryFee > 0
-                ? `<span><strong>${isEn ? "Delivery:" : "التوصيل:"}</strong> +${data.deliveryFee.toFixed(2)} ${currency}</span>`
+                ? `<span><strong>${isEn ? "Delivery:" : "التوصيل:"}</strong> +${fmtAmount(data.deliveryFee)} ${escapeReceiptHtml(currency)}</span>`
                 : ""
             }
             ${
               data.tax && data.tax > 0
-                ? `<span><strong>${isEn ? "Tax" : "الضريبة"}${data.taxRate ? ` (${data.taxRate}%)` : ""}:</strong> ${data.tax.toFixed(2)} ${currency}</span>`
+                ? `<span><strong>${isEn ? "Tax" : "الضريبة"}${data.taxRate ? ` (${data.taxRate}%)` : ""}:</strong> ${fmtAmount(data.tax)} ${escapeReceiptHtml(currency)}</span>`
+                : ""
+            }
+            ${
+              data.cashSettlement && (data.cashSettlement.receivedUsd || data.cashSettlement.receivedSsp)
+                ? `<span><strong>${isEn ? "Paid:" : "المدفوع:"}</strong> ${[
+                    data.cashSettlement.receivedUsd ? `$${Number(data.cashSettlement.receivedUsd).toFixed(2)} USD` : "",
+                    data.cashSettlement.receivedSsp ? `${Math.round(Number(data.cashSettlement.receivedSsp)).toLocaleString("en-US")} SSP` : "",
+                  ].filter(Boolean).join(" + ")}${
+                    (data.cashSettlement.changeSsp || data.cashSettlement.changeUsd)
+                      ? ` | <strong>${isEn ? "Change:" : "الباقي:"}</strong> ${[
+                          data.cashSettlement.changeSsp ? `${Math.round(Number(data.cashSettlement.changeSsp)).toLocaleString("en-US")} SSP` : "",
+                          data.cashSettlement.changeUsd ? `$${Number(data.cashSettlement.changeUsd).toFixed(2)} USD` : "",
+                        ].filter(Boolean).join(" + ")}`
+                      : ""
+                  }</span>`
                 : ""
             }
             ${
               thankYouMessage || wifiInfo
-                ? `<span>${[thankYouMessage, wifiInfo ? `WiFi: ${wifiInfo}` : ""].filter(Boolean).join(" | ")}</span>`
+                ? `<span>${escapeReceiptHtml([thankYouMessage, wifiInfo ? `WiFi: ${wifiInfo}` : ""].filter(Boolean).join(" | "))}</span>`
                 : ""
             }
           </div>
           <div class="total-box">
-            ${isEn ? "Grand Total:" : "الإجمالي:"} ${Number(data.total || 0).toFixed(2)} ${currency}
+            ${isEn ? "Grand Total:" : "الإجمالي:"} ${fmtAmount(data.total)} ${escapeReceiptHtml(currency)}
             ${
               data.totalPaidInCurrency && currency === "SSP"
-                ? `<div style="font-size:9px;font-weight:normal;color:#000000;">(${data.totalPaidInCurrency.toLocaleString("en-US")} SSP @ ${data.exchangeRate || 1})</div>`
+                ? `<div style="font-size:9px;font-weight:normal;color:#000000;">(${Math.round(data.totalPaidInCurrency).toLocaleString("en-US")} SSP @ ${data.exchangeRate || 1})</div>`
                 : ""
             }
           </div>
@@ -576,6 +632,9 @@ class ThermalPrinterService {
       if (data.paymentMethod) {
         this.appendUtf8Bytes(bytes, `طريقة الدفع: ${data.paymentMethod}\n`, encoder);
       }
+      if (data.employeeName) {
+        this.appendUtf8Bytes(bytes, `الموظف: ${data.employeeName}\n`, encoder);
+      }
 
       this.appendUtf8Bytes(bytes, "--------------------------------\n", encoder);
 
@@ -591,8 +650,17 @@ class ThermalPrinterService {
 
       // Totals
       this.appendUtf8Bytes(bytes, `المجموع الفرعي: ${data.subtotal.toFixed(2)} ${curr}\n`, encoder);
-      if (data.discount && data.discount > 0) {
-        this.appendUtf8Bytes(bytes, `الخصم: -${data.discount.toFixed(2)} ${curr}\n`, encoder);
+      if (data.employeeDiscount && data.employeeDiscount > 0) {
+        const itemLabel = data.employeeDiscountItemName ? ` (${data.employeeDiscountItemName})` : "";
+        this.appendUtf8Bytes(
+          bytes,
+          `خصم موظف 50%${itemLabel}: -${data.employeeDiscount.toFixed(2)} ${curr}\n`,
+          encoder,
+        );
+      }
+      const escRegularDisc = Math.max(0, Number(data.discount || 0) - Number(data.employeeDiscount || 0));
+      if (escRegularDisc > 0) {
+        this.appendUtf8Bytes(bytes, `الخصم: -${escRegularDisc.toFixed(2)} ${curr}\n`, encoder);
       }
       if (data.serviceFee && data.serviceFee > 0) {
         this.appendUtf8Bytes(
@@ -622,6 +690,37 @@ class ThermalPrinterService {
       this.appendUtf8Bytes(bytes, `الإجمالي: ${data.total.toFixed(2)} ${curr}\n`, encoder);
       bytes.push(GS, 0x21, 0x00);
       bytes.push(ESC, 0x45, 0);
+
+      if (data.cashSettlement) {
+        if (data.cashSettlement.receivedUsd) {
+          this.appendUtf8Bytes(
+            bytes,
+            `المدفوع USD: $${Number(data.cashSettlement.receivedUsd).toFixed(2)}\n`,
+            encoder,
+          );
+        }
+        if (data.cashSettlement.receivedSsp) {
+          this.appendUtf8Bytes(
+            bytes,
+            `المدفوع SSP: ${Math.round(Number(data.cashSettlement.receivedSsp)).toLocaleString("en-US")}\n`,
+            encoder,
+          );
+        }
+        if (data.cashSettlement.changeSsp) {
+          this.appendUtf8Bytes(
+            bytes,
+            `الباقي SSP: ${Math.round(Number(data.cashSettlement.changeSsp)).toLocaleString("en-US")}\n`,
+            encoder,
+          );
+        }
+        if (data.cashSettlement.changeUsd) {
+          this.appendUtf8Bytes(
+            bytes,
+            `الباقي USD: $${Number(data.cashSettlement.changeUsd).toFixed(2)}\n`,
+            encoder,
+          );
+        }
+      }
 
       this.appendUtf8Bytes(bytes, "--------------------------------\n", encoder);
 

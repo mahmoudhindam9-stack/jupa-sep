@@ -90,6 +90,12 @@ import {
   type PosCashPaymentMode,
   type PosCashSettlementResult,
 } from "@/shared/utils/posCashSettlement";
+import {
+  calculatePosDiscount,
+  getEmployeeDailyDiscountUsage,
+  recordEmployeeDailyDiscountUsage,
+  type RegularDiscountCurrency,
+} from "@/shared/utils/posDiscount";
 import { ensureThirtyRestaurantTables } from "@/features/tables/utils/restaurantTables";
 import {
   AlertDialog,
@@ -175,6 +181,9 @@ type CompletedOrder = {
   }[];
   created_at: string;
   cash_settlement?: PosCashSettlementResult;
+  employee_name?: string;
+  employee_discount_usd?: number;
+  employee_discount_item_name?: string;
 };
 
 const orderTypeOptions: { key: OrderType; label: string; icon: LucideIcon }[] = [
@@ -761,31 +770,93 @@ function Index() {
     };
   }, []);
 
-  // Cashier checkout keeps only direct cash / percentage discounts.
+  // Cashier checkout keeps direct cash/percentage discounts plus optional employee 50% single-item daily discount.
   const [discountType, setDiscountType] = useState<"percent" | "fixed">(
     () => receiptSettings.defaultDiscountType ?? "percent",
   );
-  const [discountValue, setDiscountValue] = useState<number>(
-    () => receiptSettings.defaultDiscountValue ?? 0,
+  const [discountCurrency, setDiscountCurrency] = useState<RegularDiscountCurrency>("USD");
+  const [discountInput, setDiscountInput] = useState<string>(() => {
+    const defVal = receiptSettings.defaultDiscountValue ?? 0;
+    return defVal > 0 ? String(defVal) : "";
+  });
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("");
+  const [manualEmployeeName, setManualEmployeeName] = useState<string>("");
+  const [employee50Active, setEmployee50Active] = useState<boolean>(false);
+  const [employeeTargetLineKey, setEmployeeTargetLineKey] = useState<string>("");
+  const [hasManualTenderEdit, setHasManualTenderEdit] = useState<boolean>(false);
+
+  const activeEmployees = useMemo(
+    () => (erpState.employees || []).filter((emp: any) => emp && emp.status !== "terminated"),
+    [erpState.employees],
+  );
+  const selectedEmployeeRecord = useMemo(
+    () => activeEmployees.find((emp: any) => emp.id === selectedEmployeeId) || null,
+    [activeEmployees, selectedEmployeeId],
+  );
+  const resolvedEmployeeName = (
+    selectedEmployeeRecord?.name_ar ||
+    (selectedEmployeeRecord as any)?.full_name ||
+    manualEmployeeName
+  ).trim();
+  const employeeDailyUsage = useMemo(
+    () =>
+      resolvedEmployeeName
+        ? getEmployeeDailyDiscountUsage({
+            employeeId: selectedEmployeeRecord?.id || null,
+            employeeName: resolvedEmployeeName,
+          })
+        : null,
+    [selectedEmployeeRecord?.id, resolvedEmployeeName, checkoutOpen, invoice],
   );
 
-  const itemsSubtotal = cart.reduce(
-    (acc, c) => acc + getLineUnitPrice(c.item.price, c.selectedAdditions) * c.quantity,
-    0,
-  );
-
-  // Discount calculation (cart prices are in USD; fixed discounts entered in effectiveCurrency convert to USD)
-  let discountAmount = 0;
-  if (discountValue > 0) {
-    if (discountType === "percent") {
-      discountAmount = (itemsSubtotal * discountValue) / 100;
-    } else {
-      discountAmount =
-        effectiveCurrency === "USD" ? discountValue : discountValue / effectiveCheckoutRate;
+  useEffect(() => {
+    if (employeeDailyUsage && employee50Active) {
+      setEmployee50Active(false);
     }
-  }
-  discountAmount = Math.min(discountAmount, itemsSubtotal);
-  const subtotalAfterDiscount = itemsSubtotal - discountAmount;
+  }, [employeeDailyUsage, employee50Active]);
+
+  useEffect(() => {
+    if (cart.length === 0) {
+      if (employeeTargetLineKey) setEmployeeTargetLineKey("");
+      return;
+    }
+    if (!employeeTargetLineKey || !cart.some((c) => c.lineKey === employeeTargetLineKey)) {
+      setEmployeeTargetLineKey(cart[0].lineKey);
+    }
+  }, [cart, employeeTargetLineKey]);
+
+  const discountCalc = useMemo(() => {
+    const parsedDiscount = Math.max(0, Number.parseFloat(discountInput) || 0);
+    return calculatePosDiscount({
+      items: cart.map((c) => ({
+        key: c.lineKey,
+        name: c.item.name_ar,
+        unitPriceUsd: getLineUnitPrice(c.item.price, c.selectedAdditions),
+        qty: c.quantity,
+      })),
+      regularDiscountType: discountType,
+      regularDiscountValue: parsedDiscount,
+      regularDiscountCurrency: discountCurrency,
+      sspRate: effectiveSspRate,
+      employee50Active: Boolean(resolvedEmployeeName && employee50Active && !employeeDailyUsage),
+      employeeTargetLineKey: employeeTargetLineKey || cart[0]?.lineKey || null,
+    });
+  }, [
+    cart,
+    discountType,
+    discountInput,
+    discountCurrency,
+    effectiveSspRate,
+    resolvedEmployeeName,
+    employee50Active,
+    employeeDailyUsage,
+    employeeTargetLineKey,
+  ]);
+
+  const itemsSubtotal = discountCalc.subtotalUsd;
+  const discountAmount = discountCalc.totalDiscountUsd;
+  const employeeDiscountAmount = discountCalc.employeeDiscountUsd;
+  const regularDiscountAmount = discountCalc.regularDiscountUsd;
 
   // No service, delivery surcharge or tax is added at the cashier.
   const dineInServiceAmount = 0;
@@ -793,7 +864,7 @@ function Index() {
   const tax = 0;
 
   const subTotal = itemsSubtotal;
-  const total = subtotalAfterDiscount;
+  const total = discountCalc.netTotalUsd;
   const itemCount = cart.reduce((a, c) => a + c.quantity, 0);
 
   // Initialize multi-currency cash inputs when opening checkout
@@ -807,21 +878,35 @@ function Index() {
           : currency === "SSP"
             ? "SSP"
             : "USD";
+    const initRate = lockedOrderRate && lockedOrderRate > 1 ? Number(lockedOrderRate) : shiftSspRate;
+    setHasManualTenderEdit(false);
     setCashMode(initMode);
     setCashChangeCurrency("SSP");
     setCashChangeAmountInput(null);
-    setCheckoutSspRate(
-      lockedOrderRate && lockedOrderRate > 1 ? Number(lockedOrderRate) : shiftSspRate,
-    );
+    setCheckoutSspRate(initRate);
+    setDiscountCurrency(initMode === "SSP" ? "SSP" : "USD");
     const roundedTotalUsd = Number(total.toFixed(2));
     if (initMode === "USD") {
       setTenderedUsdInput(roundedTotalUsd > 0 ? roundedTotalUsd.toFixed(2) : "0");
       setTenderedSspInput("");
     } else {
       setTenderedUsdInput("");
-      setTenderedSspInput(String(Math.round(roundedTotalUsd * shiftSspRate)));
+      setTenderedSspInput(String(Math.round(roundedTotalUsd * initRate)));
     }
   }, [checkoutOpen]);
+
+  // Auto-sync tendered cash whenever discount, employee 50%, rate, or cash mode updates (unless manually edited)
+  useEffect(() => {
+    if (!checkoutOpen || hasManualTenderEdit) return;
+    const roundedTotalUsd = Number(total.toFixed(2));
+    if (cashMode === "USD") {
+      setTenderedUsdInput(roundedTotalUsd > 0 ? roundedTotalUsd.toFixed(2) : "0");
+      setTenderedSspInput("");
+    } else if (cashMode === "SSP") {
+      setTenderedUsdInput("");
+      setTenderedSspInput(String(Math.round(roundedTotalUsd * effectiveSspRate)));
+    }
+  }, [checkoutOpen, hasManualTenderEdit, total, effectiveSspRate, cashMode]);
 
   const cashSettlement = useMemo(
     () =>
@@ -1060,13 +1145,37 @@ function Index() {
       const finalTax = 0;
       const finalTotal = Number(total.toFixed(2));
 
-      const paymentSubtotal = Number((finalSubtotal * txRate).toFixed(2));
+      const paymentSubtotal =
+        txCurrency === "SSP"
+          ? Math.round(finalSubtotal * txRate)
+          : Number((finalSubtotal * txRate).toFixed(2));
       const paymentTax = Number((finalTax * txRate).toFixed(2));
-      const paymentAmount = Number((finalTotal * txRate).toFixed(2));
+      const paymentAmount =
+        txCurrency === "SSP"
+          ? Math.round(finalTotal * txRate)
+          : Number((finalTotal * txRate).toFixed(2));
 
-      if (finalDiscount > 0)
+      if (resolvedEmployeeName) {
+        finalNotes += (finalNotes ? " | " : "") + `الموظف: ${resolvedEmployeeName}`;
+      }
+      if (employeeDiscountAmount > 0) {
         finalNotes +=
-          (finalNotes ? " | " : "") + "الخصم: " + (finalDiscount * txRate).toFixed(2);
+          (finalNotes ? " | " : "") +
+          `خصم موظف 50% (${discountCalc.employeeTargetItemName || "صنف"}): -${
+            txCurrency === "SSP"
+              ? `${Math.round(employeeDiscountAmount * txRate).toLocaleString("en-US")} SSP`
+              : `$${employeeDiscountAmount.toFixed(2)} USD`
+          }`;
+      }
+      if (regularDiscountAmount > 0) {
+        finalNotes +=
+          (finalNotes ? " | " : "") +
+          `الخصم المباشر: -${
+            txCurrency === "SSP"
+              ? `${Math.round(regularDiscountAmount * txRate).toLocaleString("en-US")} SSP`
+              : `$${regularDiscountAmount.toFixed(2)} USD`
+          }`;
+      }
       const payload = {
         subtotal: finalSubtotal,
         tax: finalTax,
@@ -1198,16 +1307,20 @@ function Index() {
 
       const nowIso = new Date().toISOString();
 
-      // Generate immediate sequential local order number (1001, 1002, ...)
+      // Single parse/write of pos_local_orders for ultra-fast checkout
+      let existingLocalOrders: any[] = [];
       let nextOrderNumber = 1001;
       try {
-        const prevLocal = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
-        if (Array.isArray(prevLocal) && prevLocal.length > 0) {
-          const maxNum = prevLocal.reduce((mx: number, o: any) => {
-            const n = Number(o?.order_number || 0);
-            return Number.isFinite(n) && n > mx ? n : mx;
-          }, 1000);
-          nextOrderNumber = maxNum + 1;
+        const parsed = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
+        if (Array.isArray(parsed)) {
+          existingLocalOrders = parsed;
+          if (parsed.length > 0) {
+            const maxNum = parsed.reduce((mx: number, o: any) => {
+              const n = Number(o?.order_number || 0);
+              return Number.isFinite(n) && n > mx ? n : mx;
+            }, 1000);
+            nextOrderNumber = maxNum + 1;
+          }
         }
       } catch {
         nextOrderNumber = 1000 + Math.floor(Math.random() * 9000);
@@ -1244,18 +1357,20 @@ function Index() {
         created_at: nowIso,
         kitchen_started_at: shouldSendToOven ? nowIso : undefined,
         cash_settlement: cashSettlement,
+        discount: finalDiscount,
+        employee_name: resolvedEmployeeName || undefined,
+        employee_discount_usd: employeeDiscountAmount > 0 ? employeeDiscountAmount : undefined,
+        employee_discount_item_name:
+          employeeDiscountAmount > 0 ? discountCalc.employeeTargetItemName || undefined : undefined,
       };
 
-      // 5. Persist to localStorage FIRST (before broadcasting!) so Oven/Reports read it immediately
+      // 5. Persist to localStorage ONCE (before broadcasting!) so Oven/Reports read it immediately
       try {
-        const existing = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
-        const filteredExisting = Array.isArray(existing)
-          ? existing.filter(
-              (o: any) =>
-                o?.id !== instantOrderData.id &&
-                o?.order_number !== instantOrderData.order_number,
-            )
-          : [];
+        const filteredExisting = existingLocalOrders.filter(
+          (o: any) =>
+            o?.id !== instantOrderData.id &&
+            o?.order_number !== instantOrderData.order_number,
+        );
         localStorage.setItem(
           "pos_local_orders",
           JSON.stringify([instantOrderData, ...filteredExisting]),
@@ -1373,27 +1488,62 @@ function Index() {
       ).filter((id): id is string => Boolean(id && uuidRegex.test(id) && id !== permanentOrderId));
       const bgTableUuid = cleanTableId(resolvedTblIdForBg);
 
-      // 9. Fire-and-forget background cloud sync & inventory deduction (NEVER blocks UI/Receipt!)
-      void (async () => {
-        try {
-          let syncedRemoteOrder: any = null;
-          const firstTry = await (supabase as any)
-            .from("orders")
-            .upsert(paidPayload, { onConflict: "id" })
-            .select("*")
-            .single();
+      // 9. Defer background cloud sync & inventory deduction slightly so Receipt renders in <16ms online/offline
+      setTimeout(() => {
+        void (async () => {
+          const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
 
-          if (!firstTry.error && firstTry.data) {
-            syncedRemoteOrder = firstTry.data;
+          if (isOffline) {
+            tableOrdersStore.enqueueOfflineOrderSync({
+              id: permanentOrderId,
+              operation: "upsert",
+              payload: { ...paidPayload, created_at: nowIso },
+            });
           } else {
-            const fallbackTry = await (supabase as any)
-              .from("orders")
-              .upsert(basePaidPayload, { onConflict: "id" })
-              .select("*")
-              .single();
-            if (!fallbackTry.error && fallbackTry.data) {
-              syncedRemoteOrder = fallbackTry.data;
-            } else {
+            try {
+              let syncedRemoteOrder: any = null;
+              const firstTry = await (supabase as any)
+                .from("orders")
+                .upsert(paidPayload, { onConflict: "id" })
+                .select("*")
+                .single();
+
+              if (!firstTry.error && firstTry.data) {
+                syncedRemoteOrder = firstTry.data;
+              } else {
+                const fallbackTry = await (supabase as any)
+                  .from("orders")
+                  .upsert(basePaidPayload, { onConflict: "id" })
+                  .select("*")
+                  .single();
+                if (!fallbackTry.error && fallbackTry.data) {
+                  syncedRemoteOrder = fallbackTry.data;
+                } else {
+                  tableOrdersStore.enqueueOfflineOrderSync({
+                    id: permanentOrderId,
+                    operation: "upsert",
+                    payload: { ...paidPayload, created_at: nowIso },
+                  });
+                }
+              }
+
+              if (syncedRemoteOrder?.order_number) {
+                try {
+                  const curr = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
+                  if (Array.isArray(curr)) {
+                    const updated = curr.map((o: any) =>
+                      o?.id === permanentOrderId
+                        ? { ...o, order_number: syncedRemoteOrder.order_number }
+                        : o,
+                    );
+                    localStorage.setItem("pos_local_orders", JSON.stringify(updated));
+                  }
+                } catch {
+                  // ignore
+                }
+              }
+            } catch (sbErr) {
+              console.warn("Background Supabase order sync queued offline:", sbErr);
               tableOrdersStore.enqueueOfflineOrderSync({
                 id: permanentOrderId,
                 operation: "upsert",
@@ -1402,79 +1552,61 @@ function Index() {
             }
           }
 
-          // Update local order record if Supabase assigned an official DB order_number
-          if (syncedRemoteOrder?.order_number) {
+          // Deduct ingredients asynchronously from operational warehouse
+          try {
+            const deductionResult = await inventoryService.deductOrderIngredients(
+              permanentOrderId,
+              payload.items,
+              nextOrderNumber,
+              allowNegative,
+            );
+            if (!deductionResult.success) {
+              console.error("Background inventory deduction warning:", deductionResult.error);
+            }
+          } catch (invErr) {
+            console.warn("Background inventory deduction error:", invErr);
+          }
+
+          if (!isOffline) {
+            for (const closeId of bgIdsToClose) {
+              try {
+                await supabase
+                  .from("orders")
+                  .update({ status: targetOrderStatus, notes: enrichedNotes })
+                  .eq("id", closeId);
+              } catch {
+                // ignore
+              }
+            }
+
             try {
-              const curr = JSON.parse(localStorage.getItem("pos_local_orders") || "[]");
-              if (Array.isArray(curr)) {
-                const updated = curr.map((o: any) =>
-                  o?.id === permanentOrderId
-                    ? { ...o, order_number: syncedRemoteOrder.order_number }
-                    : o,
-                );
-                localStorage.setItem("pos_local_orders", JSON.stringify(updated));
+              if (bgTableUuid) {
+                await supabase.from("tables").update({ status: "cleaning" }).eq("id", bgTableUuid);
+              }
+              if (resolvedTblNumForBg > 0) {
+                await supabase
+                  .from("tables")
+                  .update({ status: "cleaning" })
+                  .eq("number", resolvedTblNumForBg);
               }
             } catch {
               // ignore
             }
           }
-        } catch (sbErr) {
-          console.warn("Background Supabase order sync queued offline:", sbErr);
-          tableOrdersStore.enqueueOfflineOrderSync({
-            id: permanentOrderId,
-            operation: "upsert",
-            payload: { ...paidPayload, created_at: nowIso },
-          });
-        }
 
-        // Deduct ingredients asynchronously from operational warehouse
-        try {
-          const deductionResult = await inventoryService.deductOrderIngredients(
-            permanentOrderId,
-            payload.items,
-            nextOrderNumber,
-            allowNegative,
-          );
-          if (!deductionResult.success) {
-            console.error("Background inventory deduction warning:", deductionResult.error);
-          }
-        } catch (invErr) {
-          console.warn("Background inventory deduction error:", invErr);
-        }
-
-        // Sync linked order UUIDs if any
-        for (const closeId of bgIdsToClose) {
-          try {
-            await supabase
-              .from("orders")
-              .update({ status: targetOrderStatus, notes: enrichedNotes })
-              .eq("id", closeId);
-          } catch {
-            // ignore
-          }
-        }
-
-        // Sync table status to Supabase in background
-        try {
-          if (bgTableUuid) {
-            await supabase.from("tables").update({ status: "cleaning" }).eq("id", bgTableUuid);
-          }
-          if (resolvedTblNumForBg > 0) {
-            await supabase
-              .from("tables")
-              .update({ status: "cleaning" })
-              .eq("number", resolvedTblNumForBg);
-          }
-        } catch {
-          // ignore
-        }
-
-        queryClient.invalidateQueries({ queryKey: ["orders"] });
-        queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
-        queryClient.invalidateQueries({ queryKey: ["admin", "inventory_transactions"] });
-        queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_inventory"] });
-        queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_transactions"] });
-      })();
+          queryClient.invalidateQueries({ queryKey: ["orders"] });
+          queryClient.invalidateQueries({ queryKey: ["captain-self-orders"] });
+          queryClient.invalidateQueries({ queryKey: ["tables"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "orders"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "tables"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "reports", "orders"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "inventory"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "inventory_transactions"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_inventory"] });
+          queryClient.invalidateQueries({ queryKey: ["admin", "warehouse_transactions"] });
+        })();
+      }, 120);
 
       return {
         ...instantOrderData,
@@ -1489,6 +1621,21 @@ function Index() {
       } as unknown as CompletedOrder;
     },
     onSuccess: (order) => {
+      if (
+        order.employee_name &&
+        order.employee_discount_usd &&
+        order.employee_discount_usd > 0
+      ) {
+        recordEmployeeDailyDiscountUsage({
+          employeeId: selectedEmployeeRecord?.id || null,
+          employeeName: order.employee_name,
+          receiptNumber: String(order.order_number),
+          itemName: order.employee_discount_item_name || "",
+          discountUsd: order.employee_discount_usd,
+          source: "restaurant",
+        });
+      }
+
       const completedOrderId = (order as CompletedOrder & { id?: string })?.id || null;
       tableOrdersStore.completeCashierOrder({
         orderId: activeTableOrderId || completedOrderId,
@@ -1510,14 +1657,13 @@ function Index() {
       setOrderNotes("");
       setTenderedUsdInput("");
       setTenderedSspInput("");
+      setDiscountInput("");
+      setSelectedEmployeeId("");
+      setManualEmployeeName("");
+      setEmployee50Active(false);
+      setEmployeeTargetLineKey("");
+      setHasManualTenderEdit(false);
       setCheckoutOpen(false);
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
-      queryClient.invalidateQueries({ queryKey: ["captain-self-orders"] });
-      queryClient.invalidateQueries({ queryKey: ["tables"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "orders"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "tables"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "stats"] });
-      queryClient.invalidateQueries({ queryKey: ["admin", "reports", "orders"] });
     },
   });
 
@@ -2174,13 +2320,20 @@ function Index() {
                   mode={cashMode}
                   onModeChange={(nextMode) => {
                     setCashMode(nextMode);
+                    setHasManualTenderEdit(false);
                     setLockedOrderCurrency(null);
                     setLockedOrderRate(null);
                   }}
                   tenderedUsdInput={tenderedUsdInput}
-                  onTenderedUsdChange={setTenderedUsdInput}
+                  onTenderedUsdChange={(val) => {
+                    setHasManualTenderEdit(true);
+                    setTenderedUsdInput(val);
+                  }}
                   tenderedSspInput={tenderedSspInput}
-                  onTenderedSspChange={setTenderedSspInput}
+                  onTenderedSspChange={(val) => {
+                    setHasManualTenderEdit(true);
+                    setTenderedSspInput(val);
+                  }}
                   changeCurrency={cashChangeCurrency}
                   changeAmountInput={cashChangeAmountInput}
                   onChangeAmountInput={(nextCurrency, value) => {
@@ -2193,7 +2346,7 @@ function Index() {
 
               </div>
 
-              {/* Left Column: Notes, Discounts/Taxes/Service, Totals & Confirm Button */}
+              {/* Left Column: Notes, Discounts, Employee 50% Daily Perk, Totals & Confirm Button */}
               <div className="flex flex-col justify-between space-y-3">
                 <div className="space-y-2.5">
                   {/* Special Notes Section */}
@@ -2208,8 +2361,8 @@ function Index() {
                     />
                   </div>
 
-                  {/* Discount Only */}
-                  <div className="space-y-2 p-2.5 rounded-xl bg-muted/40 border border-border/70">
+                  {/* Direct Discount (% / USD / SSP) */}
+                  <div className="space-y-1.5 p-2.5 rounded-xl bg-muted/40 border border-border/70">
                     <div className="flex items-center justify-between gap-2">
                       <Label className="text-xs font-bold shrink-0">
                         {lang === "ar" ? "الخصم المباشر:" : "Discount:"}
@@ -2219,51 +2372,184 @@ function Index() {
                           <button
                             type="button"
                             onClick={() => setDiscountType("percent")}
-                            className={`px-2 py-0.5 rounded-md transition ${discountType === "percent" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
+                            className={`px-2 py-0.5 rounded-md transition cursor-pointer ${discountType === "percent" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
                           >
                             %
                           </button>
                           <button
                             type="button"
-                            onClick={() => setDiscountType("fixed")}
-                            className={`px-2 py-0.5 rounded-md transition ${discountType === "fixed" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
+                            onClick={() => {
+                              setDiscountType("fixed");
+                              setDiscountCurrency("USD");
+                            }}
+                            className={`px-2 py-0.5 rounded-md transition cursor-pointer ${discountType === "fixed" && discountCurrency === "USD" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
                           >
-                            {effectiveCurrency}
+                            USD
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDiscountType("fixed");
+                              setDiscountCurrency("SSP");
+                            }}
+                            className={`px-2 py-0.5 rounded-md transition cursor-pointer ${discountType === "fixed" && discountCurrency === "SSP" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
+                          >
+                            SSP
                           </button>
                         </div>
                         <input
                           type="number"
                           min="0"
                           max={discountType === "percent" ? 100 : undefined}
-                          step="1"
-                          value={discountValue}
-                          onChange={(e) =>
-                            setDiscountValue(
-                              Math.max(
-                                0,
-                                discountType === "percent"
-                                  ? Math.min(100, parseFloat(e.target.value) || 0)
-                                  : parseFloat(e.target.value) || 0,
-                              ),
-                            )
-                          }
-                          className="w-16 h-7 rounded-lg border border-input bg-background px-1.5 text-xs font-mono font-bold text-center"
+                          step="any"
+                          value={discountInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === "") {
+                              setDiscountInput("");
+                              return;
+                            }
+                            const num = Number.parseFloat(val);
+                            if (Number.isNaN(num)) return;
+                            const clamped =
+                              discountType === "percent" ? Math.min(100, Math.max(0, num)) : Math.max(0, num);
+                            setDiscountInput(discountType === "percent" && num > 100 ? String(clamped) : val);
+                          }}
+                          className="w-20 h-7 rounded-lg border border-input bg-background px-1.5 text-xs font-mono font-bold text-center"
                           placeholder="0"
                         />
                       </div>
                     </div>
                   </div>
+
+                  {/* Optional Employee & Daily 50% Single-Item Discount */}
+                  <div className="space-y-2 p-2.5 rounded-xl bg-teal-500/5 border border-teal-500/25">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label className="text-xs font-bold flex items-center gap-1.5 text-teal-800 dark:text-teal-300">
+                        <UserCheck size={14} />
+                        <span>{lang === "ar" ? "اسم الموظف (اختياري):" : "Employee (Optional):"}</span>
+                      </Label>
+                      {resolvedEmployeeName && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedEmployeeId("");
+                            setManualEmployeeName("");
+                            setEmployee50Active(false);
+                          }}
+                          className="text-[10px] font-bold text-muted-foreground hover:text-destructive cursor-pointer"
+                        >
+                          {lang === "ar" ? "مسح" : "Clear"}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {activeEmployees.length > 0 && (
+                        <select
+                          value={selectedEmployeeId}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            setSelectedEmployeeId(id);
+                            if (id) setManualEmployeeName("");
+                          }}
+                          className="h-8 rounded-lg border border-input bg-background px-2 text-xs font-bold focus:outline-none focus:border-primary cursor-pointer"
+                        >
+                          <option value="">{lang === "ar" ? "— اختر من الموظفين —" : "— Select Employee —"}</option>
+                          {activeEmployees.map((emp: any) => (
+                            <option key={emp.id} value={emp.id}>
+                              {emp.name_ar || emp.full_name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <input
+                        type="text"
+                        value={selectedEmployeeId ? resolvedEmployeeName : manualEmployeeName}
+                        onChange={(e) => {
+                          setSelectedEmployeeId("");
+                          setManualEmployeeName(e.target.value);
+                        }}
+                        placeholder={lang === "ar" ? "أو اكتب اسم الموظف..." : "Or type employee name..."}
+                        className={`h-8 rounded-lg border border-input bg-background px-2.5 text-xs font-bold focus:outline-none focus:border-primary ${activeEmployees.length === 0 ? "sm:col-span-2" : ""}`}
+                      />
+                    </div>
+
+                    {resolvedEmployeeName && (
+                      <div className="space-y-1.5 pt-1">
+                        {employeeDailyUsage ? (
+                          <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                            {lang === "ar"
+                              ? `تم استخدام خصم الـ 50% اليوم مسبقاً لهذا الموظف (${employeeDailyUsage.itemName} • إيصال #${employeeDailyUsage.receiptNumber}).`
+                              : `50% daily perk already used today (${employeeDailyUsage.itemName} • #${employeeDailyUsage.receiptNumber}).`}
+                          </div>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setEmployee50Active((prev) => !prev)}
+                              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-xs font-bold transition cursor-pointer ${
+                                employee50Active
+                                  ? "bg-teal-600 text-white border-teal-700 shadow-xs"
+                                  : "bg-background text-foreground border-border hover:border-teal-500/50"
+                              }`}
+                            >
+                              <span>
+                                {lang === "ar"
+                                  ? "تطبيق خصم موظف 50% (صنف واحد يومياً)"
+                                  : "Apply Employee 50% Off (1 Item / Day)"}
+                              </span>
+                              <span className="font-mono text-[11px]">
+                                {employee50Active ? "✓ مفعل" : "تفعيل"}
+                              </span>
+                            </button>
+
+                            {employee50Active && cart.length > 0 && (
+                              <div className="flex items-center gap-2">
+                                <Label className="text-[11px] font-bold text-muted-foreground shrink-0">
+                                  {lang === "ar" ? "الصنف المخصوم 50%:" : "Discounted Item:"}
+                                </Label>
+                                <select
+                                  value={discountCalc.employeeTargetLineKey || cart[0]?.lineKey || ""}
+                                  onChange={(e) => setEmployeeTargetLineKey(e.target.value)}
+                                  className="flex-1 h-7 rounded-lg border border-input bg-background px-2 text-[11px] font-bold focus:outline-none focus:border-primary cursor-pointer"
+                                >
+                                  {cart.map((c) => {
+                                    const unitUsd = getLineUnitPrice(c.item.price, c.selectedAdditions);
+                                    const discUsd = unitUsd * 0.5;
+                                    return (
+                                      <option key={c.lineKey} value={c.lineKey}>
+                                        {c.item.name_ar} (-{formatCheckoutPrice(discUsd)})
+                                      </option>
+                                    );
+                                  })}
+                                </select>
+                              </div>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
+                </div>
                 <div className="space-y-2.5">
                   <div className="rounded-xl bg-muted p-3 space-y-1.5 font-mono text-xs">
                     <Row label={t.subtotal} value={formatCheckoutPrice(subTotal)} />
-                    {discountAmount > 0 && (
+                    {employeeDiscountAmount > 0 && (
+                      <div className="flex justify-between text-xs font-bold text-teal-600 dark:text-teal-400">
+                        <span>
+                          {lang === "ar" ? "خصم موظف 50%" : "Emp 50%"} ({discountCalc.employeeTargetItemName}):
+                        </span>
+                        <span>-{formatCheckoutPrice(employeeDiscountAmount)}</span>
+                      </div>
+                    )}
+                    {regularDiscountAmount > 0 && (
                       <div className="flex justify-between text-xs font-bold text-emerald-600">
                         <span>
-                          {lang === "ar" ? "الخصم" : "Discount"} (
-                          {discountType === "percent" ? `${discountValue}%` : effectiveCurrency}):
+                          {lang === "ar" ? (employeeDiscountAmount > 0 ? "خصم إضافي" : "الخصم") : "Discount"} (
+                          {discountType === "percent" ? `${discountInput || 0}%` : discountCurrency}):
                         </span>
-                        <span>-{formatCheckoutPrice(discountAmount)}</span>
+                        <span>-{formatCheckoutPrice(regularDiscountAmount)}</span>
                       </div>
                     )}
 
@@ -2272,6 +2558,12 @@ function Index() {
                       <span className="font-bold text-xs">{t.total}</span>
                       <span className="text-lg font-black text-primary">
                         {formatCheckoutPrice(total)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-[11px] font-bold text-muted-foreground font-sans">
+                      <span>{lang === "ar" ? "المعادل بالسوداني:" : "SSP Equivalent:"}</span>
+                      <span className="font-mono text-foreground" dir="ltr">
+                        {cashSettlement.totalSsp.toLocaleString("en-US")} SSP
                       </span>
                     </div>
                   </div>
@@ -2783,14 +3075,20 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
     ? Number(invoice.tax || 0)
     : Number(((displaySubtotal * taxRateForDisplay) / 100).toFixed(2));
   const displayTotal =
-    Number(invoice.total) > 0
+    invoice.total !== undefined && invoice.total !== null
       ? Number(invoice.total)
       : Math.max(
           0,
           displaySubtotal - displayDiscount + displayServiceFee + displayDeliveryFee + displayTax,
         );
 
-  const toCurrencyAmt = (usdVal: number) => Number((Number(usdVal || 0) * invoiceRate).toFixed(2));
+  const toCurrencyAmt = (usdVal: number) =>
+    currency === "SSP"
+      ? Math.round(Number(usdVal || 0) * invoiceRate)
+      : Number((Number(usdVal || 0) * invoiceRate).toFixed(2));
+
+  const empDiscountUsd = Number(invoice.employee_discount_usd || 0);
+  const regularDiscountUsd = Math.max(0, displayDiscount - empDiscountUsd);
 
   const handlePrint = () => {
     const isConnected = printerService.isPrinterConnected();
@@ -2803,6 +3101,7 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
       orderNumber: invoice.order_number,
       orderType: typeLabel[invoice.order_type],
       paymentMethod: payLabel[invoice.payment_method],
+      employeeName: invoice.employee_name || undefined,
       date: new Date(invoice.created_at).toLocaleString(lang === "ar" ? "ar-EG" : "en-US"),
       items: itemsList.map((it) => ({
         name: it.name_ar || it.name,
@@ -2811,6 +3110,8 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
       })),
       subtotal: toCurrencyAmt(displaySubtotal),
       discount: displayDiscount ? toCurrencyAmt(displayDiscount) : undefined,
+      employeeDiscount: empDiscountUsd > 0 ? toCurrencyAmt(empDiscountUsd) : undefined,
+      employeeDiscountItemName: invoice.employee_discount_item_name || undefined,
       serviceFee: displayServiceFee ? toCurrencyAmt(displayServiceFee) : undefined,
       deliveryFee: displayDeliveryFee ? toCurrencyAmt(displayDeliveryFee) : undefined,
       tax: toCurrencyAmt(displayTax),
@@ -2819,6 +3120,7 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
       totalPaidInCurrency: totalInCurr,
       currency,
       exchangeRate: invoiceRate,
+      cashSettlement: invoice.cash_settlement,
       thankYouMessage: receiptSettings.thankYouMessage,
       footerNotes: invoice.cash_settlement
         ? `${lang === "ar" ? invoice.cash_settlement.summaryNoteAr : invoice.cash_settlement.summaryNoteEn}${receiptSettings.footerNotesText ? `\n${receiptSettings.footerNotesText}` : ""}`
@@ -2913,6 +3215,14 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
             {currency !== "USD" ? ` (1$ = ${invoiceRate})` : ""}
           </span>
         </div>
+        {invoice.employee_name && (
+          <div className="flex justify-between">
+            <span>{lang === "ar" ? "الموظف" : "Employee"}</span>
+            <span className="font-bold text-teal-700 dark:text-teal-400">
+              {invoice.employee_name}
+            </span>
+          </div>
+        )}
       </div>
 
       <div className="space-y-2 mb-4">
@@ -2965,8 +3275,21 @@ function InvoiceView({ invoice, onClose }: { invoice: CompletedOrder; onClose: (
 
       <div className="border-t border-dashed border-border pt-3 space-y-2 font-mono">
         <Row label={t.subtotal} value={formatInvoiceAmount(displaySubtotal)} />
-        {Boolean(invoice.discount && invoice.discount > 0) && (
-          <Row label="الخصم" value={`-${formatInvoiceAmount(Number(invoice.discount))}`} />
+        {empDiscountUsd > 0 && (
+          <Row
+            label={
+              lang === "ar"
+                ? `خصم موظف 50% (${invoice.employee_discount_item_name || "صنف"})`
+                : `Emp 50% (${invoice.employee_discount_item_name || "Item"})`
+            }
+            value={`-${formatInvoiceAmount(empDiscountUsd)}`}
+          />
+        )}
+        {regularDiscountUsd > 0 && (
+          <Row
+            label={lang === "ar" ? (empDiscountUsd > 0 ? "خصم إضافي" : "الخصم") : "Discount"}
+            value={`-${formatInvoiceAmount(regularDiscountUsd)}`}
+          />
         )}
         {Boolean(invoice.service_fee && invoice.service_fee > 0) && (
           <Row label="خدمة الصالة" value={`+${formatInvoiceAmount(Number(invoice.service_fee))}`} />

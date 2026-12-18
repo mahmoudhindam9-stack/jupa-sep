@@ -10,6 +10,7 @@ import {
   Employee,
   MallShop,
   VoucherPurchaseItem,
+  VoucherSplitLine,
   isLevel4Account,
 } from "../../shared/services/erpStore";
 import { localWarehouseStore } from "../../features/inventory/services/warehouseStore";
@@ -412,6 +413,8 @@ export function VouchersLedgerSection({
   } | null>(null);
 
   const [purchaseItems, setPurchaseItems] = useState<VoucherPurchaseItem[]>([]);
+  const [isSplitLinesEnabled, setIsSplitLinesEnabled] = useState<boolean>(false);
+  const [splitLines, setSplitLines] = useState<VoucherSplitLine[]>([]);
   const [selectedInventoryIdToAdd, setSelectedInventoryIdToAdd] = useState("");
   const [isAddingInventoryItem, setIsAddingInventoryItem] = useState(false);
   const [newItemName, setNewItemName] = useState("");
@@ -455,6 +458,7 @@ export function VouchersLedgerSection({
       mall_rent_month?: number;
       loan_repayment_months?: number;
       purchase_items?: VoucherPurchaseItem[];
+      split_lines?: VoucherSplitLine[];
       cash_denominations?: DenominationCounts;
     }>
   >(() => {
@@ -766,6 +770,8 @@ export function VouchersLedgerSection({
     setEventStartDatetime(defEvRange.start);
     setEventEndDatetime(defEvRange.end);
     setPurchaseItems([]);
+    setIsSplitLinesEnabled(false);
+    setSplitLines([]);
     setFormDenominations(createEmptyDenominationCounts());
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
@@ -799,6 +805,8 @@ export function VouchersLedgerSection({
     setEventStartDatetime(defEvRange.start);
     setEventEndDatetime(defEvRange.end);
     setPurchaseItems([]);
+    setIsSplitLinesEnabled(false);
+    setSplitLines([]);
     setFormDenominations(createEmptyDenominationCounts());
     setWizardStep("select_dept");
   };
@@ -864,6 +872,9 @@ export function VouchersLedgerSection({
     setMallRentYear(draft.mall_rent_year || new Date().getFullYear());
     setMallRentMonth(draft.mall_rent_month || new Date().getMonth() + 1);
     setPurchaseItems(Array.isArray(draft.purchase_items) ? draft.purchase_items : []);
+    const restoredSplit = Array.isArray(draft.split_lines) ? draft.split_lines : [];
+    setSplitLines(restoredSplit);
+    setIsSplitLinesEnabled(restoredSplit.length > 0);
     setFormDenominations(normalizeDenominationCounts(draft.cash_denominations));
     setWizardStep("entry_form");
     toast.success("تم استرجاع مسودة السند لاستكمالها");
@@ -930,6 +941,8 @@ export function VouchersLedgerSection({
     setMallRentYear(new Date().getFullYear());
     setMallRentMonth(new Date().getMonth() + 1);
     setPurchaseItems([]);
+    setIsSplitLinesEnabled(false);
+    setSplitLines([]);
     setFormDenominations(createEmptyDenominationCounts());
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
@@ -1047,6 +1060,11 @@ export function VouchersLedgerSection({
         ? v.purchase_items.map((it) => ({ ...it }))
         : [],
     );
+    const existingSplit = Array.isArray(v.split_lines)
+      ? v.split_lines.map((line) => ({ ...line }))
+      : [];
+    setSplitLines(existingSplit);
+    setIsSplitLinesEnabled(existingSplit.length > 0);
     setFormDenominations(normalizeDenominationCounts(v.cash_denominations));
     setIsAddingCategory(false);
     setIsAddingSupplier(false);
@@ -1592,6 +1610,18 @@ export function VouchersLedgerSection({
     return Math.max(0, Number((computedInvoiceTotal - computedPaidAmount).toFixed(2)));
   }, [computedInvoiceTotal, computedPaidAmount]);
 
+  const splitLinesSum = useMemo(
+    () =>
+      Number(
+        splitLines.reduce((sum, line) => sum + (Number(line.amount) || 0), 0).toFixed(2),
+      ),
+    [splitLines],
+  );
+  const splitLinesRemaining = useMemo(
+    () => Number((computedInvoiceTotal - splitLinesSum).toFixed(2)),
+    [computedInvoiceTotal, splitLinesSum],
+  );
+
   const computedVoucherAmount = computedPaidAmount;
 
   const isExceedingTreasuryBalance = useMemo(() => {
@@ -1627,6 +1657,7 @@ export function VouchersLedgerSection({
       formNotes.trim().length > 0 ||
       formAttachment.trim().length > 0 ||
       purchaseItems.length > 0 ||
+      (isSplitLinesEnabled && splitLines.length > 0) ||
       hasAnyDenominations(formDenominations),
   );
   const shouldWarnOnVoucherExit = wizardStep === "entry_form" && hasEnteredVoucherData;
@@ -1740,6 +1771,7 @@ export function VouchersLedgerSection({
       mall_rent_month: mallRentMonth,
       loan_repayment_months: isLoanDisbursement ? loanRepaymentMonths : undefined,
       purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
+      split_lines: isSplitLinesEnabled && splitLines.length > 0 ? splitLines : undefined,
       cash_denominations: hasAnyDenominations(formDenominations)
         ? normalizeDenominationCounts(formDenominations)
         : undefined,
@@ -1820,6 +1852,34 @@ export function VouchersLedgerSection({
       toast.error("يجب اختيار حساب محاسبي تشغيلي من المستوى الرابع");
       return false;
     }
+    if (isSplitLinesEnabled && !isRestaurantPurchaseMode) {
+      if (splitLines.length === 0) {
+        toast.error("أضف بنداً واحداً على الأقل عند تفعيل توزيع البنود المتعددة");
+        return false;
+      }
+      for (let i = 0; i < splitLines.length; i++) {
+        const line = splitLines[i];
+        if (!String(line.category || "").trim()) {
+          toast.error(`اختر البند في السطر رقم ${i + 1}`);
+          return false;
+        }
+        const lineAcc = accounts.find((a) => a.code === line.account_code);
+        if (!isLevel4Account(lineAcc)) {
+          toast.error(`اختر حساباً محاسبياً من المستوى الرابع للبند رقم ${i + 1}`);
+          return false;
+        }
+        if (!Number.isFinite(Number(line.amount)) || Number(line.amount) <= 0) {
+          toast.error(`أدخل مبلغاً أكبر من الصفر للبند رقم ${i + 1}`);
+          return false;
+        }
+      }
+      if (Math.abs(splitLinesSum - computedInvoiceTotal) > 0.01) {
+        toast.error(
+          `مجموع مبالغ البنود (${splitLinesSum.toLocaleString()}) يجب أن يساوي إجمالي قيمة السند (${computedInvoiceTotal.toLocaleString()})`,
+        );
+        return false;
+      }
+    }
     return true;
   };
 
@@ -1893,6 +1953,20 @@ export function VouchersLedgerSection({
     const normalizedDenomsToSave = hasAnyDenominations(formDenominations)
       ? normalizeDenominationCounts(formDenominations)
       : undefined;
+    const normalizedSplitLinesToSave: VoucherSplitLine[] | undefined =
+      isSplitLinesEnabled && !isRestaurantPurchaseMode && splitLines.length > 0
+        ? splitLines.map((line, idx) => {
+            const acc = accounts.find((a) => a.code === line.account_code);
+            return {
+              id: line.id || `vsplit-${Date.now()}-${idx + 1}`,
+              category: String(line.category || formCategory).trim(),
+              account_code: String(line.account_code || formAccountCode).trim(),
+              account_name: acc?.name_ar || line.account_name || undefined,
+              description: String(line.description || "").trim() || undefined,
+              amount: Number(Number(line.amount || 0).toFixed(2)),
+            };
+          })
+        : undefined;
 
     const allEmployeeLoans = erpStore.getState().loans || [];
     const linkedEmployeeLoan = editingVoucher
@@ -1972,6 +2046,7 @@ export function VouchersLedgerSection({
           customer_name: customerObj?.name_ar || undefined,
           customer_account_code: customerObj?.account_code || undefined,
           purchase_items: isRestaurantPurchaseMode ? purchaseItems : [],
+          split_lines: normalizedSplitLinesToSave || null,
           is_custody:
             formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
           issued_lang: activeVoucherLang,
@@ -2110,6 +2185,7 @@ export function VouchersLedgerSection({
             paid_amount: paidAmt,
             remaining_credit: remCreditAmt,
             purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
+            split_lines: normalizedSplitLinesToSave,
             is_custody:
               formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
             is_event_reservation: shouldBookEventReservation || undefined,
@@ -2336,6 +2412,7 @@ export function VouchersLedgerSection({
     const deptPreset = getVoucherDepartmentPreset(v);
     const docRef = v.reference_number || v.id.substring(0, 10).toUpperCase();
     const hasPurchaseItems = Array.isArray(v.purchase_items) && v.purchase_items.length > 0;
+    const hasSplitLines = Array.isArray(v.split_lines) && v.split_lines.length > 0;
 
     const partyLabel = v.supplier_name
       ? "المورد"
@@ -2367,13 +2444,16 @@ export function VouchersLedgerSection({
       invoiceTotal: v.invoice_total,
       remainingCredit: v.remaining_credit,
       treasuryName: getTreasuryName(v.treasury_id),
-      accountName: getAccountName(v.account_code),
+      accountName: hasSplitLines
+        ? `متعدد الحسابات (${v.split_lines!.length} بنود)`
+        : getAccountName(v.account_code),
       journalReference: v.journal_reference || linkedJe?.reference || "—",
       partyLabel,
       partyName,
-      category: v.category,
+      category: hasSplitLines ? `${v.category} (${v.split_lines!.length} بنود)` : v.category,
       description: extractManualVoucherStatement(v.description),
       purchaseItems: hasPurchaseItems ? v.purchase_items : undefined,
+      splitLines: hasSplitLines ? v.split_lines : undefined,
       lang: v.issued_lang || translator.getLanguage(),
     });
   };
@@ -2932,6 +3012,11 @@ export function VouchersLedgerSection({
                             فاتورة مشتريات ({v.purchase_items!.length} أصناف)
                           </span>
                         )}
+                        {Array.isArray(v.split_lines) && v.split_lines.length > 0 && (
+                          <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded text-[10px] font-black">
+                            متعدد البنود ({v.split_lines.length} بنود)
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-600 mt-1 whitespace-pre-wrap break-words no-translate" dir="auto">
                         {extractManualVoucherStatement(v.description) || "—"}
@@ -3193,6 +3278,11 @@ export function VouchersLedgerSection({
                             {hasPurchaseItems && (
                               <span className="px-2 py-0.5 bg-orange-100 text-orange-800 rounded text-[10px] font-black">
                                 {v.purchase_items!.length} أصناف مخزنية
+                              </span>
+                            )}
+                            {Array.isArray(v.split_lines) && v.split_lines.length > 0 && (
+                              <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded text-[10px] font-black">
+                                {v.split_lines.length} بنود موزعة
                               </span>
                             )}
                           </div>
@@ -3991,6 +4081,285 @@ export function VouchersLedgerSection({
                       />
                     </div>
                   </div>
+
+                  {/* MULTI-ITEM SPLIT LINES SECTION (تقسيم مبلغ السند على عدة بنود في نفس السند) */}
+                  {!isRestaurantPurchaseMode && (
+                    <div
+                      className={`rounded-2xl border-2 p-3 transition-all ${
+                        isSplitLinesEnabled
+                          ? "border-indigo-400 bg-indigo-50/40 dark:bg-indigo-950/20"
+                          : "border-border bg-muted/20 hover:border-indigo-300"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex items-center gap-2 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={isSplitLinesEnabled}
+                            onChange={(e) => {
+                              const next = e.target.checked;
+                              setIsSplitLinesEnabled(next);
+                              if (next && splitLines.length === 0) {
+                                const firstAcc = accounts.find((a) => a.code === formAccountCode);
+                                const secondCat = availableCategories[1] || availableCategories[0];
+                                const secondAcc = accounts.find(
+                                  (a) => a.code === (secondCat?.account_code || formAccountCode),
+                                );
+                                const half =
+                                  computedInvoiceTotal > 0
+                                    ? Number((computedInvoiceTotal / 2).toFixed(2))
+                                    : 0;
+                                const rest =
+                                  computedInvoiceTotal > 0
+                                    ? Number((computedInvoiceTotal - half).toFixed(2))
+                                    : 0;
+                                setSplitLines([
+                                  {
+                                    id: `vsplit-${Date.now()}-1`,
+                                    category: formCategory || availableCategories[0]?.name || "",
+                                    account_code: formAccountCode,
+                                    account_name: firstAcc?.name_ar,
+                                    description: formDescription.trim(),
+                                    amount: half,
+                                  },
+                                  {
+                                    id: `vsplit-${Date.now()}-2`,
+                                    category: secondCat?.name || formCategory || "",
+                                    account_code: secondCat?.account_code || formAccountCode,
+                                    account_name: secondAcc?.name_ar,
+                                    description: "",
+                                    amount: rest,
+                                  },
+                                ]);
+                              }
+                            }}
+                            className="h-4 w-4 rounded accent-indigo-600 cursor-pointer shrink-0"
+                          />
+                          <span className="text-xs font-black text-foreground">
+                            {formType === "receipt"
+                              ? "إضافة وتوزيع عدة بنود قبض داخل نفس السند"
+                              : "إضافة وتوزيع عدة بنود صرف داخل نفس السند"}
+                          </span>
+                        </label>
+
+                        {isSplitLinesEnabled && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`text-[11px] font-mono font-black px-2 py-0.5 rounded-lg border ${
+                                Math.abs(splitLinesRemaining) <= 0.01
+                                  ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30"
+                                  : "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30"
+                              }`}
+                            >
+                              الموزع: {splitLinesSum.toLocaleString()} {formCurrency} | المتبقي:{" "}
+                              {splitLinesRemaining.toLocaleString()} {formCurrency}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (splitLines.length === 0 || computedInvoiceTotal <= 0) return;
+                                const perLine = Number(
+                                  (computedInvoiceTotal / splitLines.length).toFixed(2),
+                                );
+                                setSplitLines((prev) =>
+                                  prev.map((line, i) => ({
+                                    ...line,
+                                    amount:
+                                      i === prev.length - 1
+                                        ? Number(
+                                            (
+                                              computedInvoiceTotal -
+                                              perLine * (prev.length - 1)
+                                            ).toFixed(2),
+                                          )
+                                        : perLine,
+                                  })),
+                                );
+                              }}
+                              className="px-2 py-1 rounded-lg bg-background border border-border text-[11px] font-bold hover:bg-muted cursor-pointer"
+                            >
+                              توزيع بالتساوي
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (splitLinesSum <= 0) return;
+                                setFormAmount(String(splitLinesSum));
+                                setUserEditedPaidAmount(true);
+                              }}
+                              className="px-2 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-black cursor-pointer"
+                            >
+                              اعتماد المجموع كمبلغ السند
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {isSplitLinesEnabled && (
+                        <div className="mt-3 space-y-2 border-t border-indigo-200 dark:border-indigo-800/60 pt-3">
+                          {splitLines.map((line, idx) => (
+                            <div
+                              key={line.id}
+                              className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-card border border-border rounded-xl p-2"
+                            >
+                              <div className="sm:col-span-3">
+                                <select
+                                  value={line.category}
+                                  onChange={(e) => {
+                                    const nextCat = e.target.value;
+                                    const matchedCat = availableCategories.find(
+                                      (c) => c.name === nextCat,
+                                    );
+                                    const nextAccCode = matchedCat?.account_code || line.account_code;
+                                    const accObj = accounts.find((a) => a.code === nextAccCode);
+                                    setSplitLines((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              category: nextCat,
+                                              account_code: nextAccCode,
+                                              account_name: accObj?.name_ar || item.account_name,
+                                            }
+                                          : item,
+                                      ),
+                                    );
+                                  }}
+                                  aria-label={`بند السطر ${idx + 1}`}
+                                  className="w-full h-8 px-2 bg-background border border-input rounded-lg text-xs font-bold"
+                                >
+                                  {availableCategories.map((c) => (
+                                    <option key={c.name} value={c.name}>
+                                      {c.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+
+                              <div className="sm:col-span-3">
+                                <AccountSearchSelect
+                                  value={line.account_code}
+                                  onChange={(code) => {
+                                    const accObj = accounts.find((a) => a.code === code);
+                                    setSplitLines((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? {
+                                              ...item,
+                                              account_code: code,
+                                              account_name: accObj?.name_ar || undefined,
+                                            }
+                                          : item,
+                                      ),
+                                    );
+                                  }}
+                                  accounts={level4Accounts}
+                                  level4Only={true}
+                                  compact={true}
+                                  ariaLabel={`حساب السطر ${idx + 1}`}
+                                  placeholder="الحساب..."
+                                />
+                              </div>
+
+                              <div className="sm:col-span-3">
+                                <input
+                                  type="text"
+                                  value={line.description || ""}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setSplitLines((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, description: val } : item,
+                                      ),
+                                    );
+                                  }}
+                                  placeholder={`بيان البند #${idx + 1}`}
+                                  className="w-full h-8 px-2 bg-background border border-input rounded-lg text-xs font-semibold"
+                                />
+                              </div>
+
+                              <div className="sm:col-span-2 flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  dir="ltr"
+                                  value={line.amount === 0 ? "" : line.amount}
+                                  onChange={(e) => {
+                                    const num = Math.max(0, Number(e.target.value) || 0);
+                                    setSplitLines((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx ? { ...item, amount: num } : item,
+                                      ),
+                                    );
+                                  }}
+                                  placeholder="0.00"
+                                  className="w-full h-8 px-2 bg-background border border-input rounded-lg text-xs font-mono font-black text-left"
+                                />
+                                {Math.abs(splitLinesRemaining) > 0.01 && (
+                                  <button
+                                    type="button"
+                                    title="ملء المتبقي في هذا البند"
+                                    onClick={() => {
+                                      const nextAmt = Math.max(
+                                        0,
+                                        Number(((Number(line.amount) || 0) + splitLinesRemaining).toFixed(2)),
+                                      );
+                                      setSplitLines((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx ? { ...item, amount: nextAmt } : item,
+                                        ),
+                                      );
+                                    }}
+                                    className="px-1.5 h-8 rounded-lg bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30 text-[10px] font-black shrink-0 cursor-pointer"
+                                  >
+                                    متبقي
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="sm:col-span-1 flex justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSplitLines((prev) => prev.filter((_, i) => i !== idx))
+                                  }
+                                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                  aria-label={`حذف البند ${idx + 1}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+
+                          <div className="flex justify-start pt-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const accObj = accounts.find((a) => a.code === formAccountCode);
+                                setSplitLines((prev) => [
+                                  ...prev,
+                                  {
+                                    id: `vsplit-${Date.now()}-${prev.length + 1}`,
+                                    category: formCategory || availableCategories[0]?.name || "",
+                                    account_code: formAccountCode,
+                                    account_name: accObj?.name_ar,
+                                    description: "",
+                                    amount: Math.max(0, splitLinesRemaining),
+                                  },
+                                ]);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                              <span>إضافة بند جديد</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* PARK EVENT RESERVATION CARD (خانة حجز إيفنت في سندات قبض الحديقة) */}
                   {formType === "receipt" && formDepartment === "park" && (
@@ -5145,6 +5514,32 @@ export function VouchersLedgerSection({
                       </span>
                     </div>
                   )}
+
+                  {Array.isArray(printedVoucherAfterPost.split_lines) &&
+                    printedVoucherAfterPost.split_lines.length > 0 && (
+                      <div className="bg-card p-3 rounded-xl border border-border text-xs space-y-2">
+                        <div className="font-black text-foreground">
+                          تفاصيل البنود الموزعة ({printedVoucherAfterPost.split_lines.length}):
+                        </div>
+                        <div className="divide-y divide-border">
+                          {printedVoucherAfterPost.split_lines.map((line, i) => (
+                            <div
+                              key={line.id || i}
+                              className="py-1.5 flex items-center justify-between gap-2"
+                            >
+                              <div className="font-bold text-foreground">
+                                {i + 1}. {line.category}
+                                {line.description ? ` — ${line.description}` : ""}
+                              </div>
+                              <div className="font-mono font-black text-indigo-600">
+                                {Number(line.amount || 0).toLocaleString()}{" "}
+                                {printedVoucherAfterPost.currency}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

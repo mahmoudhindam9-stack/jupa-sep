@@ -68,6 +68,7 @@ import {
   type TreasuryTransaction,
   type UserPermission,
   type Voucher,
+  type VoucherSplitLine,
 } from "./erpTypes";
 import {
   buildDefaultPermissionTiers,
@@ -117,6 +118,9 @@ export const PRODUCTION_GOLIVE_RESET_EPOCH = 1796572800000; // 2026-12-06T16:00:
 export class ERPStore {
   state;
   listeners = [];
+  private idbDb: IDBDatabase | null = null;
+  private idbSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private idbPendingData: any = null;
   constructor() {
     this.state = this.loadState();
     this.state.parkOperationalTreasuries = this.ensureParkOperationalTreasuriesList(
@@ -291,27 +295,46 @@ export class ERPStore {
 
   saveToIDB(data) {
     if (typeof window === "undefined" || !window.indexedDB) return;
-    try {
-      const request = window.indexedDB.open("ERP_STORE_DB", 1);
-      request.onupgradeneeded = (e) => {
-        const db = e.target.result;
-        if (!db.objectStoreNames.contains("kv")) {
-          db.createObjectStore("kv");
-        }
-      };
-      request.onsuccess = (e) => {
+    this.idbPendingData = data;
+    if (this.idbSaveTimer) return;
+    this.idbSaveTimer = setTimeout(() => {
+      this.idbSaveTimer = null;
+      const latestData = this.idbPendingData;
+      this.idbPendingData = null;
+      if (!latestData) return;
+
+      const writeWithDb = (db: IDBDatabase) => {
         try {
-          const db = e.target.result;
           const tx = db.transaction("kv", "readwrite");
           const store = tx.objectStore("kv");
-          store.put(data, "erp_store_state");
+          store.put(latestData, "erp_store_state");
         } catch (err) {
+          this.idbDb = null;
           console.warn("IndexedDB write failed:", err);
         }
       };
-    } catch (err) {
-      console.warn("IndexedDB open failed:", err);
-    }
+
+      if (this.idbDb) {
+        writeWithDb(this.idbDb);
+        return;
+      }
+
+      try {
+        const request = window.indexedDB.open("ERP_STORE_DB", 1);
+        request.onupgradeneeded = (e: any) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains("kv")) {
+            db.createObjectStore("kv");
+          }
+        };
+        request.onsuccess = (e: any) => {
+          this.idbDb = e.target.result;
+          writeWithDb(this.idbDb!);
+        };
+      } catch (err) {
+        console.warn("IndexedDB open failed:", err);
+      }
+    }, 180);
   }
 
   initIndexedDB() {
@@ -6670,6 +6693,7 @@ export class ERPStore {
       mall_rent_year?: number;
       mall_rent_month?: number;
       cash_denominations?: Record<string, number>;
+      split_lines?: VoucherSplitLine[];
       expense_batch_id?: string;
       expense_batch_reference?: string;
       expense_batch_line_number?: number;
@@ -6739,6 +6763,42 @@ export class ERPStore {
 
     if (resolvedAmount <= 0 && paidAmount <= 0) {
       throw new Error("قيمة السند المالي يجب أن تكون أكبر من الصفر.");
+    }
+
+    const rawSplitLines = Array.isArray(options?.split_lines) ? options!.split_lines : [];
+    const normalizedSplitLines: VoucherSplitLine[] = rawSplitLines
+      .filter((line) => line && Number(line.amount) > 0)
+      .map((line, index) => {
+        const lineAmount = Number(Number(line.amount || 0).toFixed(2));
+        const resolvedLineAccCode = this.resolveVoucherDefaultAccountCode(
+          type,
+          String(line.category || category || "").trim(),
+          String(line.account_code || "").trim() || accountCodeOverride,
+        );
+        const accObj = (this.state.accounts || []).find((a) => a.code === resolvedLineAccCode);
+        return {
+          id: String(line.id || `vsplit-${Date.now()}-${index + 1}`),
+          category: String(line.category || category || "").trim() || category,
+          account_code: resolvedLineAccCode,
+          account_name: String(line.account_name || accObj?.name_ar || "").trim() || undefined,
+          description: String(line.description || "").trim() || undefined,
+          amount: lineAmount,
+        };
+      });
+
+    if (rawSplitLines.length > 0 && normalizedSplitLines.length === 0) {
+      throw new Error("أدخل مبلغاً أكبر من الصفر لبند واحد على الأقل.");
+    }
+    if (normalizedSplitLines.length > 0) {
+      const splitTarget = invoiceTotal > 0 ? invoiceTotal : paidAmount;
+      const splitSum = Number(
+        normalizedSplitLines.reduce((sum, line) => sum + Number(line.amount || 0), 0).toFixed(2),
+      );
+      if (Math.abs(splitSum - splitTarget) > 0.01) {
+        throw new Error(
+          `مجموع مبالغ البنود (${splitSum}) لا يساوي إجمالي قيمة السند (${splitTarget}).`,
+        );
+      }
     }
 
     const baseAmount = chosenCurrency === "USD" ? resolvedAmount : resolvedAmount / rate;
@@ -6819,6 +6879,7 @@ export class ERPStore {
       ...(resolvedCustomerName ? { customer_name: resolvedCustomerName } : {}),
       ...(resolvedCustomerAccCode ? { customer_account_code: resolvedCustomerAccCode } : {}),
       ...(normalizedPurchaseItems.length > 0 ? { purchase_items: normalizedPurchaseItems } : {}),
+      ...(normalizedSplitLines.length > 0 ? { split_lines: normalizedSplitLines } : {}),
       ...(options?.is_custody ? { is_custody: true } : {}),
       ...(options?.custody_id ? { custody_id: options.custody_id } : {}),
       ...(options?.is_event_reservation ? { is_event_reservation: true } : {}),
@@ -6987,6 +7048,60 @@ export class ERPStore {
               Number(supplierObj.balance || 0) +
               (type === "payment" ? remainingCredit : -remainingCredit);
           }
+        } else if (normalizedSplitLines.length > 0) {
+          const splitCompoundLines: any[] = [];
+          if (type === "payment") {
+            normalizedSplitLines.forEach((sLine) => {
+              splitCompoundLines.push({
+                account_code: sLine.account_code || finalAccountCode,
+                debit: sLine.amount,
+                credit: 0,
+                cost_center: costCenter,
+                currency: chosenCurrency,
+                rate,
+                description:
+                  sLine.description ||
+                  `${sLine.category || category} - سند صرف #${referenceNumber}`,
+              });
+            });
+            splitCompoundLines.push({
+              account_code: treasuryAccCode,
+              debit: 0,
+              credit: resolvedAmount,
+              currency: chosenCurrency,
+              rate,
+              description: `صرف نقدي من خزينة ${treasury.name_ar} #${referenceNumber}`,
+            });
+          } else {
+            splitCompoundLines.push({
+              account_code: treasuryAccCode,
+              debit: resolvedAmount,
+              credit: 0,
+              currency: chosenCurrency,
+              rate,
+              description: `تحصيل نقدي في خزينة ${treasury.name_ar} #${referenceNumber}`,
+            });
+            normalizedSplitLines.forEach((sLine) => {
+              splitCompoundLines.push({
+                account_code: sLine.account_code || finalAccountCode,
+                debit: 0,
+                credit: sLine.amount,
+                cost_center: costCenter,
+                currency: chosenCurrency,
+                rate,
+                description:
+                  sLine.description ||
+                  `${sLine.category || category} - سند قبض #${referenceNumber}`,
+              });
+            });
+          }
+          this.ensureJournalAccounts(splitCompoundLines, chosenCurrency);
+          generatedJournalEntry = this.addJournalEntry(
+            `${type === "payment" ? "سند صرف متعدد البنود" : "سند قبض متعدد البنود"} #${referenceNumber} (${normalizedSplitLines.length} بنود) - ${description}`,
+            splitCompoundLines,
+            `${type === "payment" ? "EXP" : "REV"}-${voucher.id.substring(4, 9).toUpperCase()}`,
+            chosenCurrency,
+          );
         } else {
           if (type === "payment") {
             generatedJournalEntry = this.postExpenseJournal(
@@ -7265,6 +7380,7 @@ export class ERPStore {
       mall_rent_year?: number;
       mall_rent_month?: number;
       cash_denominations?: Record<string, number> | null;
+      split_lines?: VoucherSplitLine[] | null;
     },
   ) {
     const voucher = this.state.vouchers.find((v) => v.id === voucherId);
@@ -7299,6 +7415,9 @@ export class ERPStore {
         : undefined,
       purchase_items: voucher.purchase_items
         ? JSON.parse(JSON.stringify(voucher.purchase_items))
+        : undefined,
+      split_lines: voucher.split_lines
+        ? JSON.parse(JSON.stringify(voucher.split_lines))
         : undefined,
     };
 
@@ -7391,7 +7510,76 @@ export class ERPStore {
           );
         }
       }
+      if (Array.isArray(voucher.purchase_items) && voucher.purchase_items.length > 0) {
+        this.syncVoucherPurchaseItemsStock(
+          voucher.reference_number || voucher.id,
+          voucher.purchase_items,
+          "in",
+          voucher.supplier_name,
+        );
+      }
       throw new Error("قيمة السند بعد التعديل يجب أن تكون أكبر من الصفر.");
+    }
+
+    const rawNextSplitLines =
+      updates.split_lines !== undefined
+        ? updates.split_lines || []
+        : voucher.split_lines || [];
+    const normalizedNextSplitLines: VoucherSplitLine[] = rawNextSplitLines
+      .filter((line) => line && Number(line.amount) > 0)
+      .map((line, index) => {
+        const resolvedLineAcc = this.resolveVoucherDefaultAccountCode(
+          nextType,
+          String(line.category || nextCategory || "").trim(),
+          String(line.account_code || "").trim() || updates.account_code || voucher.account_code,
+        );
+        const accObj = (this.state.accounts || []).find((a) => a.code === resolvedLineAcc);
+        return {
+          id: String(line.id || `vsplit-${Date.now()}-${index + 1}`),
+          category: String(line.category || nextCategory || "").trim() || nextCategory,
+          account_code: resolvedLineAcc,
+          account_name: String(line.account_name || accObj?.name_ar || "").trim() || undefined,
+          description: String(line.description || "").trim() || undefined,
+          amount: Number(Number(line.amount || 0).toFixed(2)),
+        };
+      });
+
+    if (normalizedNextSplitLines.length > 0) {
+      const nextSplitTarget =
+        updates.invoice_total !== undefined && Number(updates.invoice_total) > 0
+          ? Number(updates.invoice_total)
+          : nextAmount;
+      const nextSplitSum = Number(
+        normalizedNextSplitLines
+          .reduce((sum, line) => sum + Number(line.amount || 0), 0)
+          .toFixed(2),
+      );
+      if (Math.abs(nextSplitSum - nextSplitTarget) > 0.01) {
+        if (oldTreasury) {
+          if (voucher.type === "receipt") oldTreasury.balance += Number(voucher.amount || 0);
+          else oldTreasury.balance -= Number(voucher.amount || 0);
+          oldTreasury.available_balance = oldTreasury.balance;
+          if (hasAnyDenominations(voucher.cash_denominations)) {
+            this.applyTreasuryDenominationDelta(
+              oldTreasury.id,
+              voucher.currency || oldTreasury.currency,
+              voucher.cash_denominations,
+              voucher.type === "receipt" ? "add" : "subtract",
+            );
+          }
+        }
+        if (Array.isArray(voucher.purchase_items) && voucher.purchase_items.length > 0) {
+          this.syncVoucherPurchaseItemsStock(
+            voucher.reference_number || voucher.id,
+            voucher.purchase_items,
+            "in",
+            voucher.supplier_name,
+          );
+        }
+        throw new Error(
+          `مجموع مبالغ البنود (${nextSplitSum}) لا يساوي إجمالي قيمة السند (${nextSplitTarget}).`,
+        );
+      }
     }
 
     const nextCashDenoms =
@@ -7564,6 +7752,7 @@ export class ERPStore {
       if (!voucher.mall_rent_month) voucher.mall_rent_month = vDate.getMonth() + 1;
     }
     voucher.purchase_items = nextPurchaseItems.length > 0 ? nextPurchaseItems : undefined;
+    voucher.split_lines = normalizedNextSplitLines.length > 0 ? normalizedNextSplitLines : undefined;
     voucher.cash_denominations = nextCashDenoms;
     voucher.updated_at = nowIso;
     voucher.updated_by = currentUser;
@@ -7588,41 +7777,79 @@ export class ERPStore {
           : "13010130");
 
     const updatedLines =
-      nextType === "payment"
-        ? [
-            {
-              account_code: nextAccountCode,
-              debit: nextAmount,
-              credit: 0,
-              cost_center: nextCostCenter,
-              currency: nextCurrency,
-              rate: nextRate,
-            },
-            {
-              account_code: treasuryAccCode,
-              debit: 0,
-              credit: nextAmount,
-              currency: nextCurrency,
-              rate: nextRate,
-            },
-          ]
-        : [
-            {
-              account_code: treasuryAccCode,
-              debit: nextAmount,
-              credit: 0,
-              currency: nextCurrency,
-              rate: nextRate,
-            },
-            {
-              account_code: nextAccountCode,
-              debit: 0,
-              credit: nextAmount,
-              cost_center: nextCostCenter,
-              currency: nextCurrency,
-              rate: nextRate,
-            },
-          ];
+      normalizedNextSplitLines.length > 0
+        ? nextType === "payment"
+          ? [
+              ...normalizedNextSplitLines.map((sLine) => ({
+                account_code: sLine.account_code || nextAccountCode,
+                debit: sLine.amount,
+                credit: 0,
+                cost_center: nextCostCenter,
+                currency: nextCurrency,
+                rate: nextRate,
+                description: sLine.description || sLine.category || nextCategory,
+              })),
+              {
+                account_code: treasuryAccCode,
+                debit: 0,
+                credit: nextAmount,
+                currency: nextCurrency,
+                rate: nextRate,
+              },
+            ]
+          : [
+              {
+                account_code: treasuryAccCode,
+                debit: nextAmount,
+                credit: 0,
+                currency: nextCurrency,
+                rate: nextRate,
+              },
+              ...normalizedNextSplitLines.map((sLine) => ({
+                account_code: sLine.account_code || nextAccountCode,
+                debit: 0,
+                credit: sLine.amount,
+                cost_center: nextCostCenter,
+                currency: nextCurrency,
+                rate: nextRate,
+                description: sLine.description || sLine.category || nextCategory,
+              })),
+            ]
+        : nextType === "payment"
+          ? [
+              {
+                account_code: nextAccountCode,
+                debit: nextAmount,
+                credit: 0,
+                cost_center: nextCostCenter,
+                currency: nextCurrency,
+                rate: nextRate,
+              },
+              {
+                account_code: treasuryAccCode,
+                debit: 0,
+                credit: nextAmount,
+                currency: nextCurrency,
+                rate: nextRate,
+              },
+            ]
+          : [
+              {
+                account_code: treasuryAccCode,
+                debit: nextAmount,
+                credit: 0,
+                currency: nextCurrency,
+                rate: nextRate,
+              },
+              {
+                account_code: nextAccountCode,
+                debit: 0,
+                credit: nextAmount,
+                cost_center: nextCostCenter,
+                currency: nextCurrency,
+                rate: nextRate,
+              },
+            ];
 
     this.ensureJournalAccounts(updatedLines, nextCurrency);
 
@@ -12604,6 +12831,12 @@ export class ERPStore {
     discount_usd?: number;
     discount_type?: "percent" | "fixed";
     discount_value?: number;
+    discount_currency?: "USD" | "SSP" | "EGP";
+    employee_id?: string;
+    employee_name?: string;
+    employee_discount_usd?: number;
+    employee_discount_item_id?: string;
+    employee_discount_item_name?: string;
     cash_settlement?: PosCashSettlementResult;
   }) {
     if (!saleData.items || saleData.items.length === 0) {
@@ -12725,6 +12958,15 @@ export class ERPStore {
       discount_usd: discountUsd,
       discount_type: saleData.discount_type,
       discount_value: Number(saleData.discount_value || 0),
+      discount_currency: saleData.discount_currency,
+      employee_id: saleData.employee_id || undefined,
+      employee_name: saleData.employee_name?.trim() || undefined,
+      employee_discount_usd:
+        Number(saleData.employee_discount_usd || 0) > 0
+          ? Number(Number(saleData.employee_discount_usd).toFixed(2))
+          : undefined,
+      employee_discount_item_id: saleData.employee_discount_item_id || undefined,
+      employee_discount_item_name: saleData.employee_discount_item_name || undefined,
       total_usd: netTotalUsd,
       currency: curr,
       exchange_rate: rate, // Exact rate for this specific transaction!

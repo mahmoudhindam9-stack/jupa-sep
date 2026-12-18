@@ -518,6 +518,16 @@ export const inventoryService = {
   },
 
   async addTransaction(payload: CreateTransactionPayload): Promise<void> {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      localWarehouseStore.addTransaction({
+        inventory_id: payload.inventory_id,
+        warehouse_id: payload.warehouse_id,
+        type: payload.type as any,
+        quantity: payload.quantity,
+        note: payload.note,
+      });
+      return;
+    }
     try {
       // 1. Insert the transaction record to Supabase (with graceful fallback if warehouse_id column not yet migrated)
       let txErr: any = null;
@@ -696,7 +706,18 @@ export const inventoryService = {
     orderNumber: number,
     allowNegative: boolean = true,
   ): Promise<{ success: boolean; error?: string; skippedAlreadyDeducted?: boolean }> {
-    const OPERATIONAL_WH = await this.getOperationalWarehouseId();
+    const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+    const OPERATIONAL_WH = isOffline
+      ? (() => {
+          const whs = localWarehouseStore.getWarehouses();
+          const kitchen = whs.find(
+            (w) =>
+              w.is_active !== false &&
+              (w.name.includes("الفرن") || w.name.includes("مطبخ") || w.name.toLowerCase().includes("kitchen")),
+          );
+          return kitchen?.id || whs[0]?.id || "wh-sub-kitchen";
+        })()
+      : await this.getOperationalWarehouseId();
     try {
       // Single-deduction lock check (local + database)
       if (orderId && localWarehouseStore.isOrderDeducted(orderId)) {
@@ -704,7 +725,7 @@ export const inventoryService = {
       }
 
       const isUuidOrder = Boolean(orderId && /^[0-9a-fA-F-]{36}$/.test(orderId));
-      if (isUuidOrder) {
+      if (isUuidOrder && !isOffline) {
         try {
           const { data: orderRow } = await (supabase as any)
             .from("orders")
@@ -721,14 +742,18 @@ export const inventoryService = {
       }
 
       // 1. Resolve ingredients (and inventory-linked additions) for all items
-      const menuItems = await menuService.getMenuItems();
-      const menuMap = Object.fromEntries(menuItems.map((m) => [m.id, m]));
+      const menuItems = isOffline
+        ? JSON.parse((typeof localStorage !== "undefined" && localStorage.getItem("local_menu_items")) || "[]")
+        : await menuService.getMenuItems();
+      const menuMap = Object.fromEntries((Array.isArray(menuItems) ? menuItems : []).map((m: any) => [m.id, m]));
 
-      const allInv = await this.getInventory();
+      const allInv = isOffline ? localWarehouseStore.getInventory() : await this.getInventory();
       const allInvMap = Object.fromEntries(allInv.map((i) => [i.id, i]));
       const invByName = new Map(allInv.map((i) => [i.name_ar.trim(), i]));
 
-      const kitchenInv = await this.getWarehouseInventory(OPERATIONAL_WH);
+      const kitchenInv = isOffline
+        ? localWarehouseStore.getWarehouseInventory(OPERATIONAL_WH)
+        : await this.getWarehouseInventory(OPERATIONAL_WH);
       const kitchenInvMap = Object.fromEntries(kitchenInv.map((i) => [i.inventory_id, i]));
 
       const requirements: Record<
@@ -834,7 +859,7 @@ export const inventoryService = {
       // 4. Mark single-deduction lock locally & in DB
       if (orderId) {
         localWarehouseStore.markOrderDeducted(orderId);
-        if (isUuidOrder) {
+        if (isUuidOrder && !isOffline) {
           try {
             await (supabase as any)
               .from("orders")

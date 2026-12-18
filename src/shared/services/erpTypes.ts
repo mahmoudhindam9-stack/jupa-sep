@@ -171,6 +171,15 @@ export interface VoucherPurchaseItem {
   total: number;
 }
 
+export interface VoucherSplitLine {
+  id: string;
+  category: string;
+  account_code: string;
+  account_name?: string;
+  description?: string;
+  amount: number;
+}
+
 export interface VoucherAuditEntry {
   id: string;
   action: "created" | "updated" | "reverted" | "deleted";
@@ -236,6 +245,7 @@ export interface Voucher {
   paid_amount?: number;
   remaining_credit?: number;
   purchase_items?: VoucherPurchaseItem[];
+  split_lines?: VoucherSplitLine[];
   audit_history?: VoucherAuditEntry[];
   reverted?: boolean;
   reverted_at?: string;
@@ -884,6 +894,12 @@ export interface ParkTicketTransaction {
   discount_usd?: number;
   discount_type?: "percent" | "fixed";
   discount_value?: number;
+  discount_currency?: "USD" | "SSP" | "EGP";
+  employee_id?: string;
+  employee_name?: string;
+  employee_discount_usd?: number;
+  employee_discount_item_id?: string;
+  employee_discount_item_name?: string;
   total_usd: number;
   currency: "USD" | "SSP" | "EGP";
   exchange_rate: number;

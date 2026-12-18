@@ -49,7 +49,14 @@ import {
   Wallet,
   ChevronLeft,
   ChevronRight,
+  UserCheck,
 } from "lucide-react";
+import {
+  calculatePosDiscount,
+  getEmployeeDailyDiscountUsage,
+  recordEmployeeDailyDiscountUsage,
+  type RegularDiscountCurrency,
+} from "@/shared/utils/posDiscount";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -234,32 +241,98 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
   const [discountType, setDiscountType] = useState<"percent" | "fixed">(
     () => getReceiptDesignSettings().defaultDiscountType ?? "percent",
   );
-  const [discountValue, setDiscountValue] = useState<number>(
-    () => getReceiptDesignSettings().defaultDiscountValue ?? 0,
-  );
-
-  // Calculate totals
-  const subtotalUsd = useMemo(() => {
-    return cartItems.reduce((sum, item) => sum + item.price_usd * item.quantity, 0);
-  }, [cartItems]);
+  const [discountCurrency, setDiscountCurrency] = useState<RegularDiscountCurrency>("USD");
+  const [discountInput, setDiscountInput] = useState<string>(() => {
+    const defVal = getReceiptDesignSettings().defaultDiscountValue ?? 0;
+    return defVal > 0 ? String(defVal) : "";
+  });
+  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("");
+  const [manualEmployeeName, setManualEmployeeName] = useState<string>("");
+  const [employee50Active, setEmployee50Active] = useState<boolean>(false);
+  const [employeeTargetLineKey, setEmployeeTargetLineKey] = useState<string>("");
+  const [hasManualTenderEdit, setHasManualTenderEdit] = useState<boolean>(false);
 
   const effectiveSspRate =
     canEditExchangeRate && Number(customSspRate) > 0 ? Number(customSspRate) : shiftSspRate;
 
   const effectiveRate = currency === "USD" ? 1 : effectiveSspRate;
 
-  const discountAmountUsd = useMemo(() => {
-    if (discountValue <= 0) return 0;
-    const requestedDiscount =
-      discountType === "percent"
-        ? (subtotalUsd * Math.min(discountValue, 100)) / 100
-        : currency === "USD"
-          ? discountValue
-          : discountValue / Math.max(1, effectiveSspRate);
-    return Number(Math.min(subtotalUsd, Math.max(0, requestedDiscount)).toFixed(2));
-  }, [discountType, discountValue, subtotalUsd, currency, effectiveSspRate]);
+  const activeEmployees = useMemo(
+    () => (state.employees || []).filter((emp: any) => emp && emp.status !== "terminated"),
+    [state.employees],
+  );
+  const selectedEmployeeRecord = useMemo(
+    () => activeEmployees.find((emp: any) => emp.id === selectedEmployeeId) || null,
+    [activeEmployees, selectedEmployeeId],
+  );
+  const resolvedEmployeeName = (
+    selectedEmployeeRecord?.name_ar ||
+    (selectedEmployeeRecord as any)?.full_name ||
+    manualEmployeeName
+  ).trim();
+  const employeeDailyUsage = useMemo(
+    () =>
+      resolvedEmployeeName
+        ? getEmployeeDailyDiscountUsage({
+            employeeId: selectedEmployeeRecord?.id || null,
+            employeeName: resolvedEmployeeName,
+          })
+        : null,
+    [selectedEmployeeRecord?.id, resolvedEmployeeName, isCheckoutModalOpen, completedSaleResult],
+  );
 
-  const totalAfterDiscountUsd = Number(Math.max(0, subtotalUsd - discountAmountUsd).toFixed(2));
+  useEffect(() => {
+    if (employeeDailyUsage && employee50Active) {
+      setEmployee50Active(false);
+    }
+  }, [employeeDailyUsage, employee50Active]);
+
+  useEffect(() => {
+    if (cartItems.length === 0) {
+      if (employeeTargetLineKey) setEmployeeTargetLineKey("");
+      return;
+    }
+    const keys = cartItems.map((it, idx) => `${it.ticket_id}::${idx}`);
+    if (!employeeTargetLineKey || !keys.includes(employeeTargetLineKey)) {
+      setEmployeeTargetLineKey(keys[0]);
+    }
+  }, [cartItems, employeeTargetLineKey]);
+
+  const discountCalc = useMemo(() => {
+    const parsedDiscount = Math.max(0, Number.parseFloat(discountInput) || 0);
+    return calculatePosDiscount({
+      items: cartItems.map((it, idx) => ({
+        key: `${it.ticket_id}::${idx}`,
+        name: it.name_ar,
+        unitPriceUsd: it.price_usd,
+        qty: it.quantity,
+      })),
+      regularDiscountType: discountType,
+      regularDiscountValue: parsedDiscount,
+      regularDiscountCurrency: discountCurrency,
+      sspRate: effectiveSspRate,
+      employee50Active: Boolean(resolvedEmployeeName && employee50Active && !employeeDailyUsage),
+      employeeTargetLineKey:
+        employeeTargetLineKey ||
+        (cartItems[0] ? `${cartItems[0].ticket_id}::0` : null),
+    });
+  }, [
+    cartItems,
+    discountType,
+    discountInput,
+    discountCurrency,
+    effectiveSspRate,
+    resolvedEmployeeName,
+    employee50Active,
+    employeeDailyUsage,
+    employeeTargetLineKey,
+  ]);
+
+  const subtotalUsd = discountCalc.subtotalUsd;
+  const employeeDiscountUsd = discountCalc.employeeDiscountUsd;
+  const regularDiscountUsd = discountCalc.regularDiscountUsd;
+  const discountAmountUsd = discountCalc.totalDiscountUsd;
+  const totalAfterDiscountUsd = discountCalc.netTotalUsd;
 
   const totalPayableInCurrency = useMemo(() => {
     if (currency !== "USD") {
@@ -272,10 +345,12 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
   useEffect(() => {
     if (!isCheckoutModalOpen) return;
     const initMode: PosCashPaymentMode = currency === "SSP" ? "SSP" : "USD";
+    setHasManualTenderEdit(false);
     setCashMode(initMode);
     setChangeCurrency("SSP");
     setChangeAmountInput(null);
     setCustomSspRate(shiftSspRate);
+    setDiscountCurrency(initMode === "SSP" ? "SSP" : "USD");
     const roundedTotalUsd = Number(totalAfterDiscountUsd.toFixed(2));
     if (initMode === "USD") {
       setTenderedUsdInput(roundedTotalUsd > 0 ? roundedTotalUsd.toFixed(2) : "0");
@@ -285,6 +360,19 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
       setTenderedSspInput(String(Math.round(roundedTotalUsd * shiftSspRate)));
     }
   }, [isCheckoutModalOpen]);
+
+  // Auto-sync tendered cash when discount or employee 50% changes (until cashier manually types tendered cash)
+  useEffect(() => {
+    if (!isCheckoutModalOpen || hasManualTenderEdit) return;
+    const roundedTotalUsd = Number(totalAfterDiscountUsd.toFixed(2));
+    if (cashMode === "USD") {
+      setTenderedUsdInput(roundedTotalUsd > 0 ? roundedTotalUsd.toFixed(2) : "0");
+      setTenderedSspInput("");
+    } else if (cashMode === "SSP") {
+      setTenderedUsdInput("");
+      setTenderedSspInput(String(Math.round(roundedTotalUsd * effectiveSspRate)));
+    }
+  }, [isCheckoutModalOpen, hasManualTenderEdit, totalAfterDiscountUsd, effectiveSspRate, cashMode]);
 
   const cashSettlement = useMemo(
     () =>
@@ -494,6 +582,11 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
     }
 
     try {
+      const parsedDiscountVal = Math.max(0, Number.parseFloat(discountInput) || 0);
+      const targetTicketItemId = discountCalc.employeeTargetLineKey
+        ? discountCalc.employeeTargetLineKey.split("::")[0]
+        : undefined;
+
       const res = erpStore.processParkTicketSale({
         items: cartItems,
         currency: cashSettlement.primaryCurrency,
@@ -505,19 +598,42 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
         notes: overallNotes,
         discount_usd: discountAmountUsd,
         discount_type: discountType,
-        discount_value: discountValue,
+        discount_value: parsedDiscountVal,
+        discount_currency: discountCurrency,
+        employee_id: selectedEmployeeRecord?.id || undefined,
+        employee_name: resolvedEmployeeName || undefined,
+        employee_discount_usd: employeeDiscountUsd > 0 ? employeeDiscountUsd : undefined,
+        employee_discount_item_id: employeeDiscountUsd > 0 ? targetTicketItemId : undefined,
+        employee_discount_item_name:
+          employeeDiscountUsd > 0 ? discountCalc.employeeTargetItemName || undefined : undefined,
         cash_settlement: cashSettlement,
       });
+
+      if (resolvedEmployeeName && employeeDiscountUsd > 0) {
+        recordEmployeeDailyDiscountUsage({
+          employeeId: selectedEmployeeRecord?.id || null,
+          employeeName: resolvedEmployeeName,
+          receiptNumber: res.transaction.tx_number,
+          itemName: discountCalc.employeeTargetItemName || "",
+          discountUsd: employeeDiscountUsd,
+          source: "park",
+        });
+      }
 
       setCompletedSaleResult(res);
       setIsCheckoutModalOpen(false);
       setIsReceiptModalOpen(true);
       toast.success(`تم إصدار التذاكر بنجاح! رقم الفاتورة: ${res.transaction.tx_number}`);
 
-      // Reset cart immediately as requested
+      // Reset cart, discount, and optional employee state immediately
       setCartItems([]);
       setOverallNotes("");
-      setDiscountValue(0);
+      setDiscountInput("");
+      setSelectedEmployeeId("");
+      setManualEmployeeName("");
+      setEmployee50Active(false);
+      setEmployeeTargetLineKey("");
+      setHasManualTenderEdit(false);
     } catch (err: any) {
       toast.error(err.message || "حدث خطأ أثناء تنفيذ عملية التذاكر");
     }
@@ -1177,14 +1293,21 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
                 onChangeRate={(nextRate) => setCustomSspRate(nextRate)}
                 mode={cashMode}
                 onModeChange={(nextMode) => {
+                  setHasManualTenderEdit(false);
                   setCashMode(nextMode);
                   if (nextMode === "USD") setCurrency("USD");
                   else if (nextMode === "SSP") setCurrency("SSP");
                 }}
                 tenderedUsdInput={tenderedUsdInput}
-                onTenderedUsdChange={setTenderedUsdInput}
+                onTenderedUsdChange={(val) => {
+                  setHasManualTenderEdit(true);
+                  setTenderedUsdInput(val);
+                }}
                 tenderedSspInput={tenderedSspInput}
-                onTenderedSspChange={setTenderedSspInput}
+                onTenderedSspChange={(val) => {
+                  setHasManualTenderEdit(true);
+                  setTenderedSspInput(val);
+                }}
                 changeCurrency={changeCurrency}
                 changeAmountInput={changeAmountInput}
                 onChangeAmountInput={(nextCurrency, value) => {
@@ -1196,11 +1319,11 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
               />
             </div>
 
-            {/* Left Column: Date/Time + Notes + Total Payable + Confirm Buttons */}
+            {/* Left Column: Discounts, Employee 50% Perk, Date/Time, Notes + Total Payable */}
             <div className="flex flex-col justify-between space-y-3">
-              <div className="space-y-3">
-                {/* Discount only — no service charge or tax */}
-                <div className="p-2.5 rounded-2xl bg-muted/30 border border-border space-y-2">
+              <div className="space-y-2.5">
+                {/* Direct Discount (% / USD / SSP) */}
+                <div className="p-2.5 rounded-2xl bg-muted/30 border border-border space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <Label className="text-xs font-bold">الخصم المباشر:</Label>
                     <div className="flex items-center gap-1.5">
@@ -1208,47 +1331,164 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
                         <button
                           type="button"
                           onClick={() => setDiscountType("percent")}
-                          className={`px-2.5 py-1 rounded-md transition ${discountType === "percent" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
+                          className={`px-2 py-1 rounded-md transition cursor-pointer ${discountType === "percent" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
                         >
                           %
                         </button>
                         <button
                           type="button"
-                          onClick={() => setDiscountType("fixed")}
-                          className={`px-2.5 py-1 rounded-md transition ${discountType === "fixed" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
+                          onClick={() => {
+                            setDiscountType("fixed");
+                            setDiscountCurrency("USD");
+                          }}
+                          className={`px-2 py-1 rounded-md transition cursor-pointer ${discountType === "fixed" && discountCurrency === "USD" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
                         >
-                          {currency}
+                          USD
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDiscountType("fixed");
+                            setDiscountCurrency("SSP");
+                          }}
+                          className={`px-2 py-1 rounded-md transition cursor-pointer ${discountType === "fixed" && discountCurrency === "SSP" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
+                        >
+                          SSP
                         </button>
                       </div>
                       <Input
                         type="number"
                         min="0"
                         max={discountType === "percent" ? 100 : undefined}
-                        step="1"
-                        value={discountValue}
-                        onChange={(e) =>
-                          setDiscountValue(
-                            Math.max(
-                              0,
-                              discountType === "percent"
-                                ? Math.min(100, Number.parseFloat(e.target.value) || 0)
-                                : Number.parseFloat(e.target.value) || 0,
-                            ),
-                          )
-                        }
+                        step="any"
+                        value={discountInput}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val === "") {
+                            setDiscountInput("");
+                            return;
+                          }
+                          const num = Number.parseFloat(val);
+                          if (Number.isNaN(num)) return;
+                          const clamped =
+                            discountType === "percent" ? Math.min(100, Math.max(0, num)) : Math.max(0, num);
+                          setDiscountInput(discountType === "percent" && num > 100 ? String(clamped) : val);
+                        }}
                         className="h-8 w-24 text-xs font-mono font-bold text-center"
                         placeholder="0"
                       />
                     </div>
                   </div>
-                  {discountAmountUsd > 0 && (
+                  {regularDiscountUsd > 0 && (
                     <div className="flex items-center justify-between text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
-                      <span>قيمة الخصم:</span>
+                      <span>قيمة الخصم المباشر:</span>
                       <span dir="ltr">
-                        {currency === "USD"
-                          ? `${discountAmountUsd.toFixed(2)} USD`
-                          : `${Math.round(discountAmountUsd * effectiveSspRate).toLocaleString("en-US")} SSP`}
+                        -${regularDiscountUsd.toFixed(2)} USD ({discountCalc.regularDiscountSsp.toLocaleString("en-US")} SSP)
                       </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Optional Employee & Daily 50% Single-Item Discount */}
+                <div className="p-2.5 rounded-2xl bg-teal-500/5 border border-teal-500/25 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label className="text-xs font-bold flex items-center gap-1.5 text-teal-800 dark:text-teal-300">
+                      <UserCheck size={14} />
+                      <span>اسم الموظف (اختياري):</span>
+                    </Label>
+                    {resolvedEmployeeName && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedEmployeeId("");
+                          setManualEmployeeName("");
+                          setEmployee50Active(false);
+                        }}
+                        className="text-[10px] font-bold text-muted-foreground hover:text-destructive cursor-pointer"
+                      >
+                        مسح
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {activeEmployees.length > 0 && (
+                      <select
+                        value={selectedEmployeeId}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setSelectedEmployeeId(id);
+                          if (id) setManualEmployeeName("");
+                        }}
+                        className="h-8 rounded-xl border border-input bg-background px-2 text-xs font-bold focus:outline-none focus:border-primary cursor-pointer"
+                      >
+                        <option value="">— اختر من الموظفين —</option>
+                        {activeEmployees.map((emp: any) => (
+                          <option key={emp.id} value={emp.id}>
+                            {emp.name_ar || emp.full_name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <Input
+                      type="text"
+                      value={selectedEmployeeId ? resolvedEmployeeName : manualEmployeeName}
+                      onChange={(e) => {
+                        setSelectedEmployeeId("");
+                        setManualEmployeeName(e.target.value);
+                      }}
+                      placeholder="أو اكتب اسم الموظف..."
+                      className={`h-8 rounded-xl text-xs font-bold ${activeEmployees.length === 0 ? "sm:col-span-2" : ""}`}
+                    />
+                  </div>
+
+                  {resolvedEmployeeName && (
+                    <div className="space-y-1.5">
+                      {employeeDailyUsage ? (
+                        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                          تم استخدام خصم الـ 50% اليوم مسبقاً لهذا الموظف ({employeeDailyUsage.itemName} • إيصال #{employeeDailyUsage.receiptNumber}).
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setEmployee50Active((prev) => !prev)}
+                            className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl border text-xs font-bold transition cursor-pointer ${
+                              employee50Active
+                                ? "bg-teal-600 text-white border-teal-700 shadow-xs"
+                                : "bg-background text-foreground border-border hover:border-teal-500/50"
+                            }`}
+                          >
+                            <span>تطبيق خصم موظف 50% (صنف واحد يومياً)</span>
+                            <span className="font-mono text-[11px]">
+                              {employee50Active ? "✓ مفعل" : "تفعيل"}
+                            </span>
+                          </button>
+
+                          {employee50Active && cartItems.length > 0 && (
+                            <div className="flex items-center gap-2">
+                              <Label className="text-[11px] font-bold text-muted-foreground shrink-0">
+                                التذكرة المخصومة 50%:
+                              </Label>
+                              <select
+                                value={discountCalc.employeeTargetLineKey || `${cartItems[0]?.ticket_id}::0`}
+                                onChange={(e) => setEmployeeTargetLineKey(e.target.value)}
+                                className="flex-1 h-7 rounded-lg border border-input bg-background px-2 text-[11px] font-bold focus:outline-none focus:border-primary cursor-pointer"
+                              >
+                                {cartItems.map((it, idx) => {
+                                  const key = `${it.ticket_id}::${idx}`;
+                                  const discUsd = it.price_usd * 0.5;
+                                  return (
+                                    <option key={key} value={key}>
+                                      {it.name_ar} (-${discUsd.toFixed(2)} / {Math.round(discUsd * effectiveSspRate).toLocaleString("en-US")} SSP)
+                                    </option>
+                                  );
+                                })}
+                              </select>
+                            </div>
+                          )}
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1295,6 +1535,12 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
               <div className="space-y-3">
                 {/* TOTAL PAYABLE BOX */}
                 <div className="p-3.5 rounded-2xl bg-teal-600/10 text-teal-900 dark:text-teal-100 border border-teal-600/20 space-y-1">
+                  {employeeDiscountUsd > 0 && (
+                    <div className="flex items-center justify-between text-[11px] font-bold text-teal-700 dark:text-teal-300">
+                      <span>خصم موظف 50% ({discountCalc.employeeTargetItemName}):</span>
+                      <span dir="ltr">-${employeeDiscountUsd.toFixed(2)} USD</span>
+                    </div>
+                  )}
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-black">إجمالي المستحق للدفع:</span>
                     <span className="text-xl font-black text-teal-600 dark:text-teal-400 font-mono" dir="ltr">
@@ -1528,6 +1774,17 @@ export function ParkReceiptModal({
   const tx: ParkTicketTransaction = saleData.transaction;
   const je = saleData.journalEntry;
 
+  const receiptCurrency = tx.currency === "SSP" ? "SSP" : "USD";
+  const receiptRate =
+    receiptCurrency === "SSP" ? (Number(tx.exchange_rate) > 0 ? Number(tx.exchange_rate) : 1) : 1;
+  const toReceiptAmt = (usdVal: number) =>
+    receiptCurrency === "SSP"
+      ? Math.round(Number(usdVal || 0) * receiptRate)
+      : Number((Number(usdVal || 0) * receiptRate).toFixed(2));
+  const empDiscountUsd = Number(tx.employee_discount_usd || 0);
+  const totalDiscountUsd = Number(tx.discount_usd || 0);
+  const regularDiscountUsd = Math.max(0, totalDiscountUsd - empDiscountUsd);
+
   const handlePrint = async () => {
     const receiptData = {
       storeName: receiptSettings.storeName,
@@ -1550,21 +1807,25 @@ export function ParkReceiptModal({
       referenceNumber: tx.reference_number,
       customerName: tx.customer_name,
       cashierName: tx.created_by,
+      employeeName: tx.employee_name || undefined,
       date: tx.transaction_date,
       time: tx.transaction_time,
       systemTimestamp: tx.system_timestamp,
       items: tx.items.map((i) => ({
         name: i.name_ar,
         quantity: i.quantity,
-        price: i.price_usd,
+        price: toReceiptAmt(i.price_usd),
         note: i.note,
       })),
-      subtotal: tx.subtotal_usd,
-      discount: Number(tx.discount_usd || 0),
-      total: tx.total_usd,
+      subtotal: toReceiptAmt(Number(tx.subtotal_usd ?? tx.total_usd)),
+      discount: totalDiscountUsd > 0 ? toReceiptAmt(totalDiscountUsd) : undefined,
+      employeeDiscount: empDiscountUsd > 0 ? toReceiptAmt(empDiscountUsd) : undefined,
+      employeeDiscountItemName: tx.employee_discount_item_name || undefined,
+      total: toReceiptAmt(tx.total_usd),
       totalPaidInCurrency: tx.total_paid_in_currency,
       currency: tx.currency,
       exchangeRate: tx.exchange_rate,
+      cashSettlement: tx.cash_settlement,
       thankYouMessage: receiptSettings.thankYouMessage,
       footerNotes: tx.cash_settlement
         ? `${tx.cash_settlement.summaryNoteAr}${receiptSettings.footerNotesText ? `\n${receiptSettings.footerNotesText}` : ""}`
@@ -1691,6 +1952,14 @@ export function ParkReceiptModal({
                   <span className="font-bold">{tx.created_by}</span>
                 </div>
               )}
+              {tx.employee_name && (
+                <div className="flex justify-between">
+                  <span>الموظف:</span>
+                  <span className="font-bold text-teal-700 dark:text-teal-400">
+                    {tx.employee_name}
+                  </span>
+                </div>
+              )}
             </div>
 
             {/* DUAL TIMESTAMP SYSTEM DISPLAY (REQUIREMENT 7) */}
@@ -1716,7 +1985,7 @@ export function ParkReceiptModal({
               <tr className="border-b-2 border-foreground/20 font-black">
                 <th className="py-1.5">التذكرة</th>
                 <th className="py-1.5 text-center">العدد</th>
-                <th className="py-1.5 text-left">الإجمالي ($)</th>
+                <th className="py-1.5 text-left">الإجمالي ({receiptCurrency})</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/40">
@@ -1731,8 +2000,10 @@ export function ParkReceiptModal({
                     )}
                   </td>
                   <td className="py-1.5 text-center font-bold">x{item.quantity}</td>
-                  <td className="py-1.5 text-left font-black">
-                    ${(item.price_usd * item.quantity).toFixed(2)}
+                  <td className="py-1.5 text-left font-black font-mono" dir="ltr">
+                    {receiptCurrency === "SSP"
+                      ? `${toReceiptAmt(item.price_usd * item.quantity).toLocaleString("en-US")} SSP`
+                      : `$${(item.price_usd * item.quantity).toFixed(2)}`}
                   </td>
                 </tr>
               ))}
@@ -1742,18 +2013,44 @@ export function ParkReceiptModal({
           {/* TOTALS & CURRENCY BREAKDOWN */}
           <div className="border-t border-dashed border-border pt-2 space-y-1">
             <div className="flex justify-between font-bold text-muted-foreground">
-              <span>المجموع الفرعي ($):</span>
-              <span>${Number(tx.subtotal_usd ?? tx.total_usd).toFixed(2)}</span>
+              <span>المجموع الفرعي ({receiptCurrency}):</span>
+              <span className="font-mono" dir="ltr">
+                {receiptCurrency === "SSP"
+                  ? `${toReceiptAmt(Number(tx.subtotal_usd ?? tx.total_usd)).toLocaleString("en-US")} SSP`
+                  : `$${Number(tx.subtotal_usd ?? tx.total_usd).toFixed(2)}`}
+              </span>
             </div>
-            {Number(tx.discount_usd || 0) > 0 && (
+            {empDiscountUsd > 0 && (
+              <div className="flex justify-between font-bold text-teal-700 dark:text-teal-400">
+                <span>
+                  خصم موظف 50% ({tx.employee_discount_item_name || "تذكرة"}):
+                </span>
+                <span className="font-mono" dir="ltr">
+                  -
+                  {receiptCurrency === "SSP"
+                    ? `${toReceiptAmt(empDiscountUsd).toLocaleString("en-US")} SSP`
+                    : `$${empDiscountUsd.toFixed(2)}`}
+                </span>
+              </div>
+            )}
+            {regularDiscountUsd > 0 && (
               <div className="flex justify-between font-bold text-emerald-700 dark:text-emerald-400">
-                <span>الخصم:</span>
-                <span>-${Number(tx.discount_usd).toFixed(2)}</span>
+                <span>{empDiscountUsd > 0 ? "خصم إضافي:" : "الخصم:"}</span>
+                <span className="font-mono" dir="ltr">
+                  -
+                  {receiptCurrency === "SSP"
+                    ? `${toReceiptAmt(regularDiscountUsd).toLocaleString("en-US")} SSP`
+                    : `$${regularDiscountUsd.toFixed(2)}`}
+                </span>
               </div>
             )}
             <div className="flex justify-between font-black text-foreground">
-              <span>الإجمالي بعد الخصم ($):</span>
-              <span>${Number(tx.total_usd).toFixed(2)}</span>
+              <span>الإجمالي بعد الخصم ({receiptCurrency}):</span>
+              <span className="font-mono" dir="ltr">
+                {receiptCurrency === "SSP"
+                  ? `${toReceiptAmt(tx.total_usd).toLocaleString("en-US")} SSP`
+                  : `$${Number(tx.total_usd).toFixed(2)}`}
+              </span>
             </div>
             <div
               style={{ borderColor: receiptSettings.accentColor || "#10b981" }}
