@@ -12,7 +12,6 @@ import { ChefDishIcon } from "@/components/icons/ChefDishIcon";
 import {
   DEFAULT_RECEIPT_SETTINGS,
   getReceiptDesignSettings,
-  saveReceiptDesignSettings,
 } from "@/shared/services/receiptSettings";
 import React, { useMemo, useState, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -2238,6 +2237,7 @@ function Index() {
                         />
                       </div>
                     </div>
+                  </div>
                   </div>
                 <div className="space-y-2.5">
                   <div className="rounded-xl bg-muted p-3 space-y-1.5 font-mono text-xs">
