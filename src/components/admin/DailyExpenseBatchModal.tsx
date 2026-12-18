@@ -105,6 +105,14 @@ export function DailyExpenseBatchModal({
     return Object.entries(totals).filter(([, amount]) => amount > 0);
   }, [lines]);
 
+  const hasTreasuryMismatch = lines.some(
+    (line) =>
+      !activeTreasuries.some(
+        (treasury) =>
+          treasury.id === line.treasury_id && supportsCurrency(treasury, line.currency),
+      ),
+  );
+
   useEffect(() => {
     if (!open) return;
 
@@ -335,6 +343,11 @@ export function DailyExpenseBatchModal({
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+                  {compatibleTreasuries.length === 0 && (
+                    <p className="lg:col-span-12 text-xs font-bold text-rose-600">
+                      لا توجد خزينة نشطة مستقلة بعملة {line.currency}. اختر عملة تتوفر لها خزينة، ولا يمكن ترحيل المصروف إلى خزينة متعددة العملات بهذا المسار.
+                    </p>
+                  )}
                   <div className="space-y-1 lg:col-span-3">
                     <label className="text-[11px] font-black text-foreground">البيان المستقل</label>
                     <Input
@@ -455,7 +468,7 @@ export function DailyExpenseBatchModal({
           <Button
             type="button"
             onClick={handleSave}
-            disabled={saving || expenseAccounts.length === 0 || activeTreasuries.length === 0}
+            disabled={saving || expenseAccounts.length === 0 || activeTreasuries.length === 0 || hasTreasuryMismatch || lines.length === 0}
             className="gap-2 rounded-xl bg-emerald-600 text-xs font-black text-white hover:bg-emerald-700"
           >
             <Printer className="h-4 w-4" />
