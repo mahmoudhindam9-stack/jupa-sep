@@ -8142,6 +8142,13 @@ export class ERPStore {
   }
   addInventoryDocument(doc) {
     if (!this.state.inventoryDocuments) this.state.inventoryDocuments = [];
+    const sourceCustodyId = String(doc?.source_custody_id || "").trim();
+    if (sourceCustodyId) {
+      const existingReceipt = this.state.inventoryDocuments.find(
+        (entry) => String(entry?.source_custody_id || "").trim() === sourceCustodyId,
+      );
+      if (existingReceipt) return existingReceipt;
+    }
     const docCount = this.state.inventoryDocuments.length + 1;
     const docNumber = `DOC-2026-${String(docCount).padStart(4, "0")}`;
     const newDoc = {
@@ -15782,7 +15789,14 @@ export class ERPStore {
         purchase_date?: string;
         notes?: string;
         account_code?: string;
+        line_type?: "expense" | "inventory";
+        inventory_id?: string;
+        warehouse_id?: string;
+        unit?: string;
       }>;
+      inventory_receipt_document_id?: string;
+      inventory_receipt_reference?: string;
+      inventory_received_at?: string;
       attachments?: Array<{
         id?: string;
         name: string;
@@ -15826,6 +15840,10 @@ export class ERPStore {
                 purchase_date: line.purchase_date || nowIso.slice(0, 10),
                 notes: line.notes ? String(line.notes).trim() : undefined,
                 account_code: line.account_code ? String(line.account_code).trim() : undefined,
+                line_type: line.line_type === "inventory" ? "inventory" : "expense",
+                inventory_id: line.inventory_id ? String(line.inventory_id).trim() : undefined,
+                warehouse_id: line.warehouse_id ? String(line.warehouse_id).trim() : undefined,
+                unit: line.unit ? String(line.unit).trim() : undefined,
               };
             })
         : current.purchase_lines || [];
@@ -15856,6 +15874,15 @@ export class ERPStore {
       ...(patch.cost_center !== undefined ? { cost_center: patch.cost_center } : {}),
       ...(patch.expense_account_code !== undefined
         ? { expense_account_code: patch.expense_account_code }
+        : {}),
+      ...(patch.inventory_receipt_document_id !== undefined
+        ? { inventory_receipt_document_id: patch.inventory_receipt_document_id }
+        : {}),
+      ...(patch.inventory_receipt_reference !== undefined
+        ? { inventory_receipt_reference: patch.inventory_receipt_reference }
+        : {}),
+      ...(patch.inventory_received_at !== undefined
+        ? { inventory_received_at: patch.inventory_received_at }
         : {}),
       purchase_lines: nextPurchaseLines,
       attachments: nextAttachments,
@@ -15888,6 +15915,7 @@ export class ERPStore {
       settlement_notes?: string;
       expense_account_code?: string;
       settlement_date?: string;
+      inventory_asset_account_code?: string;
     },
   ) {
     if (!Array.isArray(this.state.employeeCustodies)) {
@@ -15986,23 +16014,34 @@ export class ERPStore {
         const lineAmount = Number(Number(line.total || 0).toFixed(2));
         if (lineAmount <= 0.005) return;
 
-        const lineAccountCode = String(line.account_code || finalExpenseAcc).trim();
+        const isInventoryLine = line.line_type === "inventory";
+        const lineAccountCode = String(
+          isInventoryLine
+            ? options?.inventory_asset_account_code || ""
+            : line.account_code || finalExpenseAcc,
+        ).trim();
         const lineAccount = activeExpenseAccounts.find((account) => account.code === lineAccountCode);
-        if (
-          !lineAccount ||
-          lineAccount.type !== "expense" ||
-          lineAccount.status !== "active" ||
-          !(
-            Number(lineAccount.level) === 4 ||
-            (!lineAccount.level && String(lineAccount.code || "").length >= 6)
-          )
-        ) {
+        const validAccountLevel =
+          Number(lineAccount?.level) === 4 ||
+          (!lineAccount?.level && String(lineAccount?.code || "").length >= 6);
+        const validAccount =
+          Boolean(lineAccount) &&
+          lineAccount?.status === "active" &&
+          validAccountLevel &&
+          (isInventoryLine ? lineAccount?.type === "asset" : lineAccount?.type === "expense");
+        if (!validAccount) {
           throw new Error(
-            `الحساب المحاسبي المحدد لبند العهدة رقم ${index + 1} غير موجود أو ليس حساب مصروفات نشطاً من المستوى الرابع.`,
+            isInventoryLine
+              ? "اختر حساب أصل نشطاً للمخزون من المستوى الرابع قبل تسوية العهدة."
+              : `الحساب المحاسبي المحدد لبند العهدة رقم ${index + 1} غير موجود أو ليس حساب مصروفات نشطاً من المستوى الرابع.`,
           );
         }
 
         const receiptLabel = line.receipt_number ? ` | فاتورة: ${line.receipt_number}` : "";
+        const stockLabel =
+          isInventoryLine
+            ? ` | صنف مخزني: ${line.description} | الكمية: ${Number(line.quantity || 0)} ${line.unit || "وحدة"}`
+            : "";
         jeLines.push({
           account_code: lineAccountCode,
           debit: lineAmount,
@@ -16010,7 +16049,7 @@ export class ERPStore {
           currency,
           rate,
           cost_center: current.cost_center || "الإدارة (Administration)",
-          description: `${line.description || `مشتريات العهدة - بند ${index + 1}`} — عهدة #${current.custody_number} - ${current.employee_name}${receiptLabel}`,
+          description: `${line.description || `مشتريات العهدة - بند ${index + 1}`} — عهدة #${current.custody_number} - ${current.employee_name}${receiptLabel}${stockLabel}`,
         });
       });
     }
