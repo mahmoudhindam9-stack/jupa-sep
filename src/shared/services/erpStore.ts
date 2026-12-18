@@ -4772,8 +4772,22 @@ export class ERPStore {
       ),
     );
     let linkedTreasuryTransactions = 0;
+    // Voucher creation already posts its treasury transaction together with its linked journal.
+    // Do not derive a second treasury movement when the journal register is saved later.
+    const voucherJournalEntryIds = new Set(
+      (this.state.vouchers || []).map((voucher) => String(voucher.journal_entry_id || "")).filter(Boolean),
+    );
+    const voucherJournalReferences = new Set(
+      (this.state.vouchers || []).map((voucher) => String(voucher.journal_reference || "")).filter(Boolean),
+    );
 
     this.state.journalEntries.forEach((entry) => {
+      if (
+        voucherJournalEntryIds.has(String(entry.id || "")) ||
+        voucherJournalReferences.has(String(entry.reference || ""))
+      ) {
+        return;
+      }
       (entry.lines || []).forEach((line, idx) => {
         const code = String(line.account_code || "").trim();
         const isTreasuryAccount =
