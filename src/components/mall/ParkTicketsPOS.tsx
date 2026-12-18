@@ -230,6 +230,12 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
   const [quickCustName, setQuickCustName] = useState("");
   const [quickCustPhone, setQuickCustPhone] = useState("");
   const [quickCustCompany, setQuickCustCompany] = useState("");
+  const [discountType, setDiscountType] = useState<"percent" | "fixed">(
+    () => getReceiptDesignSettings().defaultDiscountType ?? "percent",
+  );
+  const [discountValue, setDiscountValue] = useState<number>(
+    () => getReceiptDesignSettings().defaultDiscountValue ?? 0,
+  );
 
   // Calculate totals
   const subtotalUsd = useMemo(() => {
@@ -241,12 +247,25 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
 
   const effectiveRate = currency === "USD" ? 1 : effectiveSspRate;
 
+  const discountAmountUsd = useMemo(() => {
+    if (discountValue <= 0) return 0;
+    const requestedDiscount =
+      discountType === "percent"
+        ? (subtotalUsd * Math.min(discountValue, 100)) / 100
+        : currency === "USD"
+          ? discountValue
+          : discountValue / Math.max(1, effectiveSspRate);
+    return Number(Math.min(subtotalUsd, Math.max(0, requestedDiscount)).toFixed(2));
+  }, [discountType, discountValue, subtotalUsd, currency, effectiveSspRate]);
+
+  const totalAfterDiscountUsd = Number(Math.max(0, subtotalUsd - discountAmountUsd).toFixed(2));
+
   const totalPayableInCurrency = useMemo(() => {
     if (currency !== "USD") {
-      return Math.round(subtotalUsd * effectiveSspRate);
+      return Math.round(totalAfterDiscountUsd * effectiveSspRate);
     }
-    return subtotalUsd;
-  }, [subtotalUsd, currency, effectiveSspRate]);
+    return totalAfterDiscountUsd;
+  }, [totalAfterDiscountUsd, currency, effectiveSspRate]);
 
   // Initialize multi-currency cash panel when opening Checkout Modal
   useEffect(() => {
@@ -255,7 +274,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
     setCashMode(initMode);
     setChangeCurrency("SSP");
     setCustomSspRate(shiftSspRate);
-    const roundedTotalUsd = Number(subtotalUsd.toFixed(2));
+    const roundedTotalUsd = Number(totalAfterDiscountUsd.toFixed(2));
     if (initMode === "USD") {
       setTenderedUsdInput(roundedTotalUsd > 0 ? roundedTotalUsd.toFixed(2) : "0");
       setTenderedSspInput("");
@@ -268,14 +287,14 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
   const cashSettlement = useMemo(
     () =>
       calculatePosCashSettlement({
-        totalUsd: Number(subtotalUsd.toFixed(2)),
+        totalUsd: Number(totalAfterDiscountUsd.toFixed(2)),
         sspRate: effectiveSspRate,
         mode: cashMode,
         tenderedUsd: parseFloat(tenderedUsdInput) || 0,
         tenderedSsp: parseFloat(tenderedSspInput) || 0,
         changeCurrency,
       }),
-    [subtotalUsd, effectiveSspRate, cashMode, tenderedUsdInput, tenderedSspInput, changeCurrency],
+    [totalAfterDiscountUsd, effectiveSspRate, cashMode, tenderedUsdInput, tenderedSspInput, changeCurrency],
   );
 
   // Filtered ticket items
@@ -475,6 +494,9 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
         transaction_date: txDate,
         transaction_time: txTime,
         notes: overallNotes,
+        discount_usd: discountAmountUsd,
+        discount_type: discountType,
+        discount_value: discountValue,
         cash_settlement: cashSettlement,
       });
 
@@ -486,6 +508,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
       // Reset cart immediately as requested
       setCartItems([]);
       setOverallNotes("");
+      setDiscountValue(0);
     } catch (err: any) {
       toast.error(err.message || "حدث خطأ أثناء تنفيذ عملية التذاكر");
     }
@@ -1070,11 +1093,17 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
               {/* Total Summary */}
               <div className="space-y-1">
                 <div className="flex justify-between items-baseline">
-                  <span className="text-xs font-bold text-muted-foreground">مجموع الطلبات:</span>
+                  <span className="text-xs font-bold text-muted-foreground">الإجمالي بعد الخصم:</span>
                   <span className="text-2xl font-black text-primary">
-                    {formatTicketPrice(subtotalUsd)}
+                    {formatTicketPrice(totalAfterDiscountUsd)}
                   </span>
                 </div>
+                {discountAmountUsd > 0 && (
+                  <div className="flex justify-between text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                    <span>قيمة الخصم:</span>
+                    <span>{formatTicketPrice(discountAmountUsd)}</span>
+                  </div>
+                )}
               </div>
 
               {/* Big Action Checkout Button */}
@@ -1095,7 +1124,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
                   <ShoppingCart size={18} />
                   <span>إتمام الطلب</span>
                   <span className="bg-white/20 px-2 py-0.5 rounded-lg text-xs mr-auto font-black">
-                    {formatTicketPrice(subtotalUsd)}
+                    {formatTicketPrice(totalAfterDiscountUsd)}
                   </span>
                 </button>
               ) : (
@@ -1157,6 +1186,60 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
             {/* Left Column: Date/Time + Notes + Total Payable + Confirm Buttons */}
             <div className="flex flex-col justify-between space-y-3">
               <div className="space-y-3">
+                {/* Discount only — no service charge or tax */}
+                <div className="p-2.5 rounded-2xl bg-muted/30 border border-border space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label className="text-xs font-bold">الخصم المباشر:</Label>
+                    <div className="flex items-center gap-1.5">
+                      <div className="flex rounded-lg border border-input p-0.5 bg-background text-[11px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => setDiscountType("percent")}
+                          className={`px-2.5 py-1 rounded-md transition ${discountType === "percent" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
+                        >
+                          %
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDiscountType("fixed")}
+                          className={`px-2.5 py-1 rounded-md transition ${discountType === "fixed" ? "bg-primary text-primary-foreground shadow-xs" : "text-muted-foreground"}`}
+                        >
+                          {currency}
+                        </button>
+                      </div>
+                      <Input
+                        type="number"
+                        min="0"
+                        max={discountType === "percent" ? 100 : undefined}
+                        step="1"
+                        value={discountValue}
+                        onChange={(e) =>
+                          setDiscountValue(
+                            Math.max(
+                              0,
+                              discountType === "percent"
+                                ? Math.min(100, Number.parseFloat(e.target.value) || 0)
+                                : Number.parseFloat(e.target.value) || 0,
+                            ),
+                          )
+                        }
+                        className="h-8 w-24 text-xs font-mono font-bold text-center"
+                        placeholder="0"
+                      />
+                    </div>
+                  </div>
+                  {discountAmountUsd > 0 && (
+                    <div className="flex items-center justify-between text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+                      <span>قيمة الخصم:</span>
+                      <span dir="ltr">
+                        {currency === "USD"
+                          ? `${discountAmountUsd.toFixed(2)} USD`
+                          : `${Math.round(discountAmountUsd * effectiveSspRate).toLocaleString("en-US")} SSP`}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
                 {/* DATE & TIME SYSTEM CONTROLS */}
                 <div className="grid grid-cols-2 gap-2.5 p-2.5 rounded-2xl bg-muted/30 border border-border">
                   <div>
@@ -1464,6 +1547,7 @@ export function ParkReceiptModal({
         note: i.note,
       })),
       subtotal: tx.subtotal_usd,
+      discount: Number(tx.discount_usd || 0),
       total: tx.total_usd,
       totalPaidInCurrency: tx.total_paid_in_currency,
       currency: tx.currency,
@@ -1646,7 +1730,17 @@ export function ParkReceiptModal({
           <div className="border-t border-dashed border-border pt-2 space-y-1">
             <div className="flex justify-between font-bold text-muted-foreground">
               <span>المجموع الفرعي ($):</span>
-              <span>${tx.total_usd.toFixed(2)}</span>
+              <span>${Number(tx.subtotal_usd ?? tx.total_usd).toFixed(2)}</span>
+            </div>
+            {Number(tx.discount_usd || 0) > 0 && (
+              <div className="flex justify-between font-bold text-emerald-700 dark:text-emerald-400">
+                <span>الخصم:</span>
+                <span>-${Number(tx.discount_usd).toFixed(2)}</span>
+              </div>
+            )}
+            <div className="flex justify-between font-black text-foreground">
+              <span>الإجمالي بعد الخصم ($):</span>
+              <span>${Number(tx.total_usd).toFixed(2)}</span>
             </div>
             <div
               style={{ borderColor: receiptSettings.accentColor || "#10b981" }}
