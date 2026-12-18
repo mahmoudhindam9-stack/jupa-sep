@@ -8327,6 +8327,88 @@ export class ERPStore {
     this.notify();
     return loan;
   }
+  syncVoucherEmployeeLoan(voucherId, employeeId, amount, currency, repaymentMonths, notes, existingLoanId) {
+    if (!Array.isArray(this.state.loans)) this.state.loans = [];
+    const voucher = (this.state.vouchers || []).find((item) => item.id === voucherId);
+    if (!voucher || voucher.type !== "payment" || voucher.deleted || voucher.reverted) {
+      throw new Error("سند صرف السلفة غير موجود أو غير صالح.");
+    }
+    const employee = (this.state.employees || []).find((item) => item.id === employeeId);
+    if (!employee) throw new Error("الموظف المختار غير موجود في النظام.");
+
+    const loanAmount = Number(amount);
+    const months = Number(repaymentMonths);
+    if (!Number.isFinite(loanAmount) || loanAmount <= 0) {
+      throw new Error("مبلغ السلفة يجب أن يكون أكبر من الصفر.");
+    }
+    if (!Number.isInteger(months) || months < 1 || months > 60) {
+      throw new Error("مدة خصم السلفة يجب أن تكون من شهر إلى 60 شهرًا.");
+    }
+
+    const loanCurrency = String(currency || voucher.currency || employee.currency || "EGP").toUpperCase();
+    const loanNotes = String(notes || `صرف سلفة للموظف ${employee.name}`).trim();
+    const voucherDate = String(voucher.created_at || new Date().toISOString()).slice(0, 10);
+    let loan = this.state.loans.find(
+      (item) =>
+        item.linked_voucher_id === voucherId ||
+        item.id === voucher.employee_loan_id ||
+        (existingLoanId && item.id === existingLoanId),
+    );
+
+    if (loan) {
+      const alreadyPaid = Math.max(0, Number(loan.paid_amount || 0));
+      if (loan.linked_voucher_id && loan.linked_voucher_id !== voucherId) {
+        throw new Error("السلفة مرتبطة بسند صرف آخر ولا يمكن ربطها بسندين.");
+      }
+      if (loan.employee_id !== employeeId && alreadyPaid > 0) {
+        throw new Error("لا يمكن تغيير الموظف بعد سداد جزء من السلفة.");
+      }
+      if (loanAmount + 0.005 < alreadyPaid) {
+        throw new Error("لا يمكن أن يصبح مبلغ السلفة أقل من المبلغ الذي تم سداده بالفعل.");
+      }
+      loan.employee_id = employeeId;
+      loan.amount = loanAmount;
+      loan.currency = loanCurrency;
+      loan.date = loan.date || voucherDate;
+      loan.repayment_months = months;
+      loan.notes = loanNotes;
+      loan.treasury_id = voucher.treasury_id || loan.treasury_id || "";
+      loan.linked_voucher_id = voucherId;
+      loan.status = alreadyPaid >= loanAmount - 0.005 ? "paid" : "active";
+    } else {
+      loan = {
+        id: "loan-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+        employee_id: employeeId,
+        amount: loanAmount,
+        date: voucherDate,
+        currency: loanCurrency,
+        repayment_months: months,
+        paid_amount: 0,
+        status: "active",
+        notes: loanNotes,
+        treasury_id: voucher.treasury_id || "",
+        linked_voucher_id: voucherId,
+      };
+      this.state.loans.push(loan);
+    }
+
+    // The voucher posts exactly one treasury movement and one accounting entry.
+    // This method only keeps the HR loan record linked to that voucher.
+    voucher.employee_id = employeeId;
+    voucher.employee_name = employee.name;
+    voucher.beneficiary = voucher.beneficiary || employee.name;
+    voucher.employee_loan_id = loan.id;
+    voucher.loan_repayment_months = months;
+    this.saveState();
+    this.logAction(
+      "HR",
+      "ربط سلفة الموظف بسند الصرف",
+      `تم ربط سلفة الموظف ${employee.name} بسند الصرف ${voucher.reference_number || voucher.id} بقيمة ${loanAmount} ${loanCurrency} على ${months} شهرًا.`,
+      "TRANSACTION",
+    );
+    this.notify();
+    return loan;
+  }
   repayLoan(loanId, amount) {
     if (!this.state.loans) this.state.loans = [];
     const loan = this.state.loans.find((l) => l.id === loanId);

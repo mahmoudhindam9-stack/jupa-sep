@@ -1263,21 +1263,129 @@ function HRPage() {
     }
 
     try {
-      const loan = erpStore.addLoan(
-        loanForm.employee_id,
-        loanForm.amount,
-        loanForm.currency || emp.currency || "EGP",
+      const loanCurrency = loanForm.currency || emp.currency || "EGP";
+      const loanAmount = Number(loanForm.amount);
+      const loanNotes = loanForm.notes?.trim() || `صرف سلفة للموظف ${emp.name}`;
+      const loanDate = new Date().toISOString().slice(0, 10);
+      const stateBeforeLoan = erpStore.getState();
+
+      // Reuse one matching payment voucher when it was entered before the HR loan form.
+      // This prevents the same cash payment from being withdrawn again in Treasury.
+      const matchingVouchers = (stateBeforeLoan.vouchers || []).filter(
+        (voucher) =>
+          voucher.type === "payment" &&
+          !voucher.deleted &&
+          !voucher.reverted &&
+          voucher.status !== "rejected" &&
+          String(voucher.created_at || "").slice(0, 10) === loanDate &&
+          String(voucher.treasury_id || "") === String(loanForm.treasury_id || "") &&
+          String(voucher.currency || "").toUpperCase() === String(loanCurrency).toUpperCase() &&
+          Math.abs(Number(voucher.paid_amount ?? voucher.amount ?? 0) - loanAmount) < 0.005 &&
+          (voucher.employee_id === emp.id ||
+            voucher.employee_name === emp.name ||
+            String(voucher.beneficiary || "").trim() === String(emp.name || "").trim() ||
+            String(voucher.description || "").includes(emp.name) ||
+            String(voucher.notes || "").includes(emp.name)) &&
+          !voucher.is_custody &&
+          voucher.account_code !== "31010110" &&
+          voucher.category !== "رواتب وأجور الموظفين",
+      );
+
+      if (matchingVouchers.length > 1) {
+        throw new Error("يوجد أكثر من سند صرف مطابق لهذا الموظف والمبلغ في نفس اليوم؛ لم يتم إنشاء أي حركة جديدة لتجنب التكرار.");
+      }
+
+      const legacyLoanMatches = (stateBeforeLoan.loans || []).filter(
+        (loan) =>
+          !loan.linked_voucher_id &&
+          loan.employee_id === emp.id &&
+          String(loan.date || "").slice(0, 10) === loanDate &&
+          String(loan.currency || "").toUpperCase() === String(loanCurrency).toUpperCase() &&
+          String(loan.treasury_id || "") === String(loanForm.treasury_id || "") &&
+          Math.abs(Number(loan.amount || 0) - loanAmount) < 0.005 &&
+          (String(loan.notes || "").trim() === String(loanForm.notes || "").trim() ||
+            String(loan.notes || "").trim() === loanNotes),
+      );
+
+      if (legacyLoanMatches.length > 1) {
+        throw new Error("توجد عدة سجلات سلف مطابقة بالفعل؛ تم إيقاف العملية لمنع تكرار خصومات الرواتب.");
+      }
+      if (matchingVouchers.length === 0 && legacyLoanMatches.length === 1) {
+        throw new Error("هذه السلفة مسجلة بالفعل في الموارد البشرية دون سند مرتبط. راجع السجل الحالي قبل أي صرف جديد.");
+      }
+
+      let createdVoucher = matchingVouchers[0];
+      const linkedLoan = createdVoucher
+        ? (stateBeforeLoan.loans || []).find(
+            (loan) => loan.id === createdVoucher.employee_loan_id || loan.linked_voucher_id === createdVoucher.id,
+          )
+        : undefined;
+
+      if (linkedLoan && linkedLoan.employee_id !== emp.id) {
+        throw new Error("سند الصرف المطابق مرتبط بسلفة موظف آخر.");
+      }
+
+      if (createdVoucher) {
+        // Reclassify the existing payment as an employee advance in-place.
+        // updateVoucher updates its existing Treasury transaction and journal entry;
+        // it does not create a second cash withdrawal.
+        createdVoucher = erpStore.updateVoucher(createdVoucher.id, {
+          type: "payment",
+          category: "سلف وقروض الموظفين",
+          amount: loanAmount,
+          invoice_total: loanAmount,
+          paid_amount: loanAmount,
+          remaining_credit: 0,
+          currency: loanCurrency,
+          exchange_rate: erpStore.getExchangeRate(loanCurrency),
+          treasury_id: loanForm.treasury_id,
+          account_code: "15010240",
+          description: loanNotes,
+          beneficiary: emp.name,
+          employee_id: emp.id,
+          employee_name: emp.name,
+          notes: loanForm.notes?.trim() || undefined,
+        });
+      } else {
+        createdVoucher = erpStore.createVoucher(
+          "payment",
+          "سلف وقروض الموظفين",
+          loanAmount,
+          loanForm.treasury_id,
+          loanNotes,
+          "الإدارة (Administration)",
+          undefined,
+          loanCurrency,
+          erpStore.getExchangeRate(loanCurrency),
+          "15010240",
+          {
+            department: "admin",
+            beneficiary: emp.name,
+            employee_id: emp.id,
+            employee_name: emp.name,
+            notes: loanForm.notes?.trim() || undefined,
+            invoice_total: loanAmount,
+            paid_amount: loanAmount,
+            remaining_credit: 0,
+          },
+        );
+      }
+
+      const loan = erpStore.syncVoucherEmployeeLoan(
+        createdVoucher.id,
+        emp.id,
+        loanAmount,
+        loanCurrency,
         loanForm.repayment_months,
-        loanForm.notes,
-        loanForm.treasury_id,
+        loanNotes,
+        legacyLoanMatches[0]?.id || linkedLoan?.id,
       );
 
       const tr = (erpState.treasuries || []).find((t) => t.id === loanForm.treasury_id);
-      const ref = `LOAN-${loan.id.slice(-6).toUpperCase()}`;
+      const ref = createdVoucher.reference_number || createdVoucher.id;
       const latestEntries = erpStore.getState().journalEntries || [];
-      const je = latestEntries.find(
-        (j) =>
-          j.reference === ref || j.description?.includes(ref) || j.description?.includes(emp.name),
+      const je = createdVoucher.journal_entry || latestEntries.find(
+        (j) => j.id === createdVoucher.journal_entry_id || j.reference === createdVoucher.journal_reference,
       );
 
       setVoucherData({
