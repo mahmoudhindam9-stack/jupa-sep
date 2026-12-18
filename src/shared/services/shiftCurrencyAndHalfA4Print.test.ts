@@ -248,7 +248,7 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
     });
 
     expect(paymentHtml).toContain("size: A4 portrait;");
-    expect(paymentHtml).toContain("min-height: 270mm;");
+    expect(paymentHtml).toContain("min-height: 281mm;");
     expect(paymentHtml).toContain("سند صرف");
     expect(paymentHtml).toContain("PV-202");
   });
