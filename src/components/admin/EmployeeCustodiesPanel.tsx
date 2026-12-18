@@ -548,7 +548,7 @@ export function EmployeeCustodiesPanel({
     for (const [inventoryId, receipt] of receivedByInventory) {
       const item = stockItems.find((entry) => entry.id === inventoryId);
       if (!item) continue;
-      const ext = erpStore.getExtendedItem(item.id);
+      const ext = erpStore.getExtendedItem(item.id, undefined);
       const previousAverage = Number(ext.average_cost || item.cost || 0);
       const previousQuantity = Math.max(0, Number(item.quantity || 0) - receipt.quantity);
       const newAverage =
