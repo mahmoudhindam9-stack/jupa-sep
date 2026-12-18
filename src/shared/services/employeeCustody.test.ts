@@ -130,6 +130,96 @@ describe("Employee Custody (صرف وتسوية عهد الموظفين)", () =>
     expect(totalCredit).toBeCloseTo(1000, 2);
   });
 
+  it("posts each custody purchase line to its selected expense account", () => {
+    const treasury = (erpStore.getState().treasuries || []).find(
+      (item) =>
+        !item.deleted &&
+        item.status !== "inactive" &&
+        item.status !== "closed" &&
+        ["USD", "EGP", "SSP"].includes(String(item.currency || "").toUpperCase()),
+    );
+    expect(treasury).toBeTruthy();
+
+    erpStore.ensureEmployeeCustodyAccounts();
+    const state = erpStore.getState();
+    const expenseAccounts = (state.accounts || []).filter(
+      (account) =>
+        account.type === "expense" &&
+        account.status === "active" &&
+        (Number(account.level) === 4 || (!account.level && account.code.length >= 6)),
+    );
+    const firstAccount = expenseAccounts[0];
+    expect(firstAccount).toBeTruthy();
+
+    let secondAccount = expenseAccounts.find((account) => account.code !== firstAccount.code);
+    if (!secondAccount) {
+      secondAccount = {
+        code: "31999998",
+        name_ar: "حساب اختبار مصروفات العهد",
+        name_en: "Custody Expense Test Account",
+        type: "expense",
+        balance: 0,
+        parent_code: "31010",
+        level: 4,
+        status: "active",
+        initial_balance: 0,
+      };
+      state.accounts.push(secondAccount);
+      erpStore.saveState();
+    }
+
+    const custody = erpStore.createEmployeeCustody({
+      employee_id: "emp-custody-account-test",
+      employee_name: "موظف اختبار الحسابات",
+      treasury_id: treasury!.id,
+      treasury_name: treasury!.name_ar,
+      amount: 200,
+      currency: treasury!.currency,
+      purpose: "اختبار توزيع مشتريات العهدة على حساباتها",
+    });
+
+    erpStore.updateEmployeeCustody(custody.id, {
+      purchase_lines: [
+        {
+          description: "مواد تنظيف",
+          account_code: firstAccount!.code,
+          quantity: 1,
+          unit_price: 125,
+        },
+        {
+          description: "مستلزمات مكتبية",
+          account_code: secondAccount!.code,
+          quantity: 1,
+          unit_price: 75,
+        },
+      ],
+    });
+
+    const settled = erpStore.settleEmployeeCustody(custody.id, {
+      settlement_treasury_id: treasury!.id,
+      expense_account_code: firstAccount!.code,
+    });
+    const journal = erpStore
+      .getState()
+      .journalEntries.find((entry) => entry.id === settled.settlement_journal_id);
+
+    expect(journal).toBeTruthy();
+    const postedPurchaseLines = journal!.lines.filter(
+      (line) => line.debit > 0 && [firstAccount!.code, secondAccount!.code].includes(line.account_code),
+    );
+    expect(postedPurchaseLines).toHaveLength(2);
+    expect(postedPurchaseLines.map((line) => line.account_code)).toEqual([
+      firstAccount!.code,
+      secondAccount!.code,
+    ]);
+    expect(postedPurchaseLines.map((line) => Number(line.debit))).toEqual([125, 75]);
+
+    const totalDebit = journal!.lines.reduce((sum, line) => sum + Number(line.debit || 0), 0);
+    const totalCredit = journal!.lines.reduce((sum, line) => sum + Number(line.credit || 0), 0);
+    expect(totalDebit).toBeCloseTo(200, 2);
+    expect(totalCredit).toBeCloseTo(200, 2);
+  });
+
   it("settles overspent custody by paying the difference to the employee with a balanced journal", () => {
     const treasuries = (erpStore.getState().treasuries || []).filter((t) => !t.deleted);
     const treasury = treasuries.find((t) => t.currency === "EGP") || treasuries[0];
