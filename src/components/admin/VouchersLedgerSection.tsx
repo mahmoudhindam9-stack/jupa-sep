@@ -16,6 +16,7 @@ import { localWarehouseStore } from "../../features/inventory/services/warehouse
 import { inventoryService } from "../../features/inventory/services/inventoryService";
 import { InventoryItem } from "../../shared/types";
 import { AccountSearchSelect } from "../AccountSearchSelect";
+import { DailyExpenseBatchModal } from "./DailyExpenseBatchModal";
 import {
   Receipt,
   Plus,
@@ -339,6 +340,7 @@ export function VouchersLedgerSection({
 
   // Unified Document Modal State (Create & Edit)
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isDailyExpenseBatchOpen, setIsDailyExpenseBatchOpen] = useState(false);
   const [editingVoucher, setEditingVoucher] = useState<Voucher | null>(null);
   const [formType, setFormType] = useState<"receipt" | "payment">("payment");
   const [formDepartment, setFormDepartment] = useState<VoucherDepartmentKey>("restaurant");
@@ -2630,6 +2632,16 @@ export function VouchersLedgerSection({
                 <ArrowUpRight className="w-4 h-4" />
                 سند صرف جديد
               </button>
+              {mode !== "reports" && (
+                <button
+                  type="button"
+                  onClick={() => setIsDailyExpenseBatchOpen(true)}
+                  className="rounded-xl border border-blue-500/40 bg-blue-500/10 px-3.5 py-2 text-xs font-black text-blue-700 shadow-xs transition-all hover:bg-blue-500/15 dark:text-blue-300"
+                >
+                  <Plus className="me-1 inline h-4 w-4" />
+                  مصروفات يومية متعددة
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handlePrintAllFiltered}
@@ -6015,6 +6027,14 @@ export function VouchersLedgerSection({
           </div>
         </div>
       )}
+      <DailyExpenseBatchModal
+        open={isDailyExpenseBatchOpen}
+        onClose={() => setIsDailyExpenseBatchOpen(false)}
+        onSaved={loadData}
+        department={
+          departmentFilter !== "all" ? departmentFilter : formDepartment
+        }
+      />
     </div>
   );
 }

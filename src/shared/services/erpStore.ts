@@ -6670,6 +6670,10 @@ export class ERPStore {
       mall_rent_year?: number;
       mall_rent_month?: number;
       cash_denominations?: Record<string, number>;
+      expense_batch_id?: string;
+      expense_batch_reference?: string;
+      expense_batch_line_number?: number;
+      expense_batch_line_count?: number;
     },
   ) {
     const treasury = this.state.treasuries.find((t) => t.id === treasuryId);
@@ -6775,6 +6779,14 @@ export class ERPStore {
     const voucher: Voucher = {
       id: "vch-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
       reference_number: referenceNumber,
+      ...(options?.expense_batch_id ? { expense_batch_id: options.expense_batch_id } : {}),
+      ...(options?.expense_batch_reference ? { expense_batch_reference: options.expense_batch_reference } : {}),
+      ...(options?.expense_batch_line_number !== undefined
+        ? { expense_batch_line_number: Number(options.expense_batch_line_number) }
+        : {}),
+      ...(options?.expense_batch_line_count !== undefined
+        ? { expense_batch_line_count: Number(options.expense_batch_line_count) }
+        : {}),
       branch_id: this.state.currentBranchId,
       type,
       department: inferredDepartment,
@@ -7049,6 +7061,160 @@ export class ERPStore {
 
     this.notify();
     return { ...voucher, journal_entry: generatedJournalEntry };
+  }
+
+  createDailyExpenseBatch(
+    inputLines: Array<{
+      description: string;
+      amount: number;
+      currency: string;
+      treasury_id: string;
+      account_code: string;
+      exchange_rate?: number;
+    }>,
+    options?: {
+      department?: "mall" | "park" | "restaurant" | "admin";
+      cost_center?: string;
+      category?: string;
+    },
+  ) {
+    if (!Array.isArray(inputLines) || inputLines.length === 0) {
+      throw new Error("أضف سطر مصروف واحداً على الأقل قبل الحفظ.");
+    }
+    if (inputLines.length > 50) {
+      throw new Error("الحد الأقصى للمصروفات في المجموعة الواحدة هو 50 سطراً.");
+    }
+
+    const normalizedLines = inputLines.map((line, index) => {
+      const description = String(line?.description || "").trim();
+      const amount = Number(line?.amount);
+      const currency = String(line?.currency || "").trim().toUpperCase();
+      const exchangeRate = Number(line?.exchange_rate || this.getExchangeRate(currency) || 0);
+      const accountCode = String(line?.account_code || "").trim();
+      const treasury = this.state.treasuries.find(
+        (item) =>
+          item.id === line?.treasury_id &&
+          !item.deleted &&
+          item.status !== "inactive" &&
+          item.status !== "closed",
+      );
+      const account = (this.state.accounts || []).find(
+        (item) => item.code === accountCode,
+      );
+      const accountIsLevel4 =
+        Number(account?.level) === 4 ||
+        (!account?.level && String(account?.code || "").length >= 6);
+
+      if (!description) {
+        throw new Error(`اكتب بيان المصروف في السطر رقم ${index + 1}.`);
+      }
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error(`قيمة المصروف في السطر رقم ${index + 1} يجب أن تكون أكبر من صفر.`);
+      }
+      if (!["USD", "EGP", "SSP"].includes(currency)) {
+        throw new Error(`العملة غير مدعومة في السطر رقم ${index + 1}.`);
+      }
+      if (!Number.isFinite(exchangeRate) || exchangeRate <= 0) {
+        throw new Error(`معامل الصرف غير صحيح في السطر رقم ${index + 1}.`);
+      }
+      if (!treasury) {
+        throw new Error(`اختر خزينة نشطة وصحيحة للسطر رقم ${index + 1}.`);
+      }
+      const treasuryCurrency = String(treasury.currency || "").toUpperCase();
+      // createVoucher writes a treasury transaction against the treasury's main balance.
+      // Do not accept MULTI drawers here because this posting path does not target a specific currency container.
+      if (treasuryCurrency !== currency) {
+        throw new Error(
+          `عملة السطر رقم ${index + 1} (${currency}) لا تطابق عملة الخزينة المختارة (${treasuryCurrency || "غير محددة"}).`,
+        );
+      }
+      if (
+        !account ||
+        account.type !== "expense" ||
+        account.status !== "active" ||
+        !accountIsLevel4
+      ) {
+        throw new Error(
+          `اختر حساب مصروفات نشطاً من المستوى الرابع للسطر رقم ${index + 1}.`,
+        );
+      }
+
+      return {
+        description,
+        amount: Number(amount.toFixed(2)),
+        currency,
+        exchange_rate: exchangeRate,
+        treasury_id: treasury.id,
+        account_code: account.code,
+      };
+    });
+
+    const postingDate = new Date().toISOString().slice(0, 10);
+    const periodCheck = this.checkCanModifyJournalEntry(postingDate);
+    if (!periodCheck.allowed) {
+      throw new Error(periodCheck.reason || "الفترة المحاسبية الحالية مغلقة ولا تسمح بالترحيل.");
+    }
+
+    const batchId = `exp-batch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const batchReference = `DPE-${postingDate.replaceAll("-", "")}-${String(Date.now()).slice(-6)}`;
+    const stateBeforeBatch = JSON.stringify(this.state);
+    const category = String(options?.category || "مصروفات يومية متكررة").trim();
+    const costCenter = options?.cost_center || "الإدارة (Administration)";
+
+    try {
+      const createdVouchers = normalizedLines.map((line, index) => {
+        const created = this.createVoucher(
+          "payment",
+          category,
+          line.amount,
+          line.treasury_id,
+          line.description,
+          costCenter,
+          undefined,
+          line.currency,
+          line.exchange_rate,
+          line.account_code,
+          {
+            department: options?.department || "admin",
+            expense_batch_id: batchId,
+            expense_batch_reference: batchReference,
+            expense_batch_line_number: index + 1,
+            expense_batch_line_count: normalizedLines.length,
+          },
+        );
+
+        if (!created?.journal_entry_id || !created?.journal_reference) {
+          throw new Error(
+            `لم يتم تأكيد إنشاء القيد المحاسبي للسطر رقم ${index + 1}. تم إلغاء المجموعة بالكامل.`,
+          );
+        }
+        return created;
+      });
+
+      this.logAction(
+        this.state.currentUser || "admin",
+        "تسجيل مجموعة مصروفات يومية",
+        `تم ترحيل المجموعة ${batchReference} بعدد ${createdVouchers.length} سندات مستقلة، مع حساب وعملة وخزينة وبيان لكل سطر.`,
+        "CREATE",
+        null,
+        createdVouchers,
+      );
+      this.saveState();
+      this.notify();
+
+      return {
+        batch_id: batchId,
+        batch_reference: batchReference,
+        vouchers: createdVouchers,
+      };
+    } catch (error) {
+      this.state = JSON.parse(stateBeforeBatch);
+      this.saveState();
+      this.notify();
+      throw error instanceof Error
+        ? error
+        : new Error("تعذر ترحيل مجموعة المصروفات؛ تم استرجاع الحالة السابقة.");
+    }
   }
 
   getSuppliers(): Supplier[] {
@@ -15615,6 +15781,7 @@ export class ERPStore {
         receipt_number?: string;
         purchase_date?: string;
         notes?: string;
+        account_code?: string;
       }>;
       attachments?: Array<{
         id?: string;
@@ -15658,6 +15825,7 @@ export class ERPStore {
                 receipt_number: line.receipt_number ? String(line.receipt_number).trim() : undefined,
                 purchase_date: line.purchase_date || nowIso.slice(0, 10),
                 notes: line.notes ? String(line.notes).trim() : undefined,
+                account_code: line.account_code ? String(line.account_code).trim() : undefined,
               };
             })
         : current.purchase_lines || [];
@@ -15813,14 +15981,37 @@ export class ERPStore {
     }> = [];
 
     if (totalPurchases > 0.005) {
-      jeLines.push({
-        account_code: finalExpenseAcc,
-        debit: totalPurchases,
-        credit: 0,
-        currency,
-        rate,
-        cost_center: current.cost_center || "الإدارة (Administration)",
-        description: `إثبات مشتريات ومصروفات العهدة #${current.custody_number} (${lines.length} بنود) - ${current.employee_name}`,
+      const activeExpenseAccounts = this.state.accounts || [];
+      lines.forEach((line, index) => {
+        const lineAmount = Number(Number(line.total || 0).toFixed(2));
+        if (lineAmount <= 0.005) return;
+
+        const lineAccountCode = String(line.account_code || finalExpenseAcc).trim();
+        const lineAccount = activeExpenseAccounts.find((account) => account.code === lineAccountCode);
+        if (
+          !lineAccount ||
+          lineAccount.type !== "expense" ||
+          lineAccount.status !== "active" ||
+          !(
+            Number(lineAccount.level) === 4 ||
+            (!lineAccount.level && String(lineAccount.code || "").length >= 6)
+          )
+        ) {
+          throw new Error(
+            `الحساب المحاسبي المحدد لبند العهدة رقم ${index + 1} غير موجود أو ليس حساب مصروفات نشطاً من المستوى الرابع.`,
+          );
+        }
+
+        const receiptLabel = line.receipt_number ? ` | فاتورة: ${line.receipt_number}` : "";
+        jeLines.push({
+          account_code: lineAccountCode,
+          debit: lineAmount,
+          credit: 0,
+          currency,
+          rate,
+          cost_center: current.cost_center || "الإدارة (Administration)",
+          description: `${line.description || `مشتريات العهدة - بند ${index + 1}`} — عهدة #${current.custody_number} - ${current.employee_name}${receiptLabel}`,
+        });
       });
     }
 
