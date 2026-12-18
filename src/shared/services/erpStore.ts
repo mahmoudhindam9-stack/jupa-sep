@@ -8394,6 +8394,9 @@ export class ERPStore {
 
     // The voucher posts exactly one treasury movement and one accounting entry.
     // This method only keeps the HR loan record linked to that voucher.
+    voucher.employee_id = employeeId;
+    voucher.employee_name = employee.name;
+    voucher.beneficiary = voucher.beneficiary || employee.name;
     voucher.employee_loan_id = loan.id;
     voucher.loan_repayment_months = months;
     this.saveState();
