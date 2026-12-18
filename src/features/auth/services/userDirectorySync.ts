@@ -1105,21 +1105,35 @@ export async function syncUsersDirectoryWithDatabase(): Promise<{
     await syncPendingUserChanges();
 
     // 2. Fetch both the global directory snapshot and any authenticated profiles
-    const [snapshot, authUser] = await Promise.all([
+    const [snapshotRead, authUser] = await Promise.all([
       pullUsersDirectorySnapshotFromSupabase(),
       authService.getCurrentUser().catch(() => null),
     ]);
 
+    // Do not interpret a failed read as an empty directory. An empty local device
+    // must never seed/replace the shared Users directory when Supabase was unreachable.
+    if (!snapshotRead.ok) {
+      return { connected: false, users: erpStore.getUsers(), authUser };
+    }
+    const snapshot = snapshotRead.snapshot;
+
     let profileUsers: SystemUser[] = [];
+    let profilesReadOk = !authUser?.id;
     if (authUser?.id) {
       try {
         const profiles = (await authService.getUsers()) as any[];
+        profilesReadOk = true;
         profileUsers = (profiles || [])
           .filter((p) => Boolean(p?.id && p?.username))
           .map(profileToUser);
-      } catch {
-        // ignore if profiles query fails
+      } catch (error) {
+        profilesReadOk = false;
+        console.warn("[UserSync] Profile directory read failed; retaining cached users.", error);
       }
+    }
+
+    if (!profilesReadOk && !snapshot) {
+      return { connected: false, users: erpStore.getUsers(), authUser };
     }
 
     const deletedSet = new Set([
