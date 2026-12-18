@@ -190,6 +190,10 @@ export interface CustomVoucherCategory {
 export interface Voucher {
   id: string;
   reference_number?: string;
+  expense_batch_id?: string;
+  expense_batch_reference?: string;
+  expense_batch_line_number?: number;
+  expense_batch_line_count?: number;
   branch_id: string;
   type: "receipt" | "payment" | "transfer";
   department?: "mall" | "park" | "restaurant" | "admin";
@@ -1064,6 +1068,7 @@ export interface EmployeeCustodyPurchaseLine {
   id: string;
   line_number: number;
   description: string;
+  account_code?: string;
   quantity: number;
   unit_price: number;
   total: number;
