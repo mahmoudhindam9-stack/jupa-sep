@@ -1880,8 +1880,12 @@ export async function executeCloudPreDec4Cleanup(options?: {
  */
 export async function syncNowWithCloud(options?: { manual?: boolean }) {
   if (isSyncingNow && !options?.manual) {
+    // A concurrent edit remains queued; never report it as synchronized just because
+    // another request is currently running.
+    setPendingOfflineChanges(true);
     return {
-      ok: true,
+      ok: false,
+      syncing: true,
       mode: getAppSyncStatus().mode,
       usersCount: erpStore.getUsers().length,
       employeesCount: (erpStore.getState().employees || []).length,
@@ -1914,16 +1918,14 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
 
     // Never treat a local-only session as a successful cloud sync. Keep queued edits intact
     // until the user signs into the same Supabase account used by the other app instances.
-    if (!hasCloudSession) {
+    if (!hasCloudSession || !session?.user?.id) {
       const hasLocalChangesWaiting = hasLocalUnsyncedMutation || hasPendingOfflineChanges();
-      if (hasLocalChangesWaiting) {
-        setPendingOfflineChanges(true);
-      }
+      if (hasLocalChangesWaiting) setPendingOfflineChanges(true);
       emitSyncStatusChanged();
       return {
         ok: false,
         requiresAuthentication: true,
-        message: "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة لإكمال المزامنة (تم حذف البيانات قبل 16 ديسمبر محلياً).",
+        message: "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة لإكمال المزامنة.",
         mode: "local" as const,
         usersCount: erpStore.getUsers().length,
         employeesCount: (erpStore.getState().employees || []).length,
@@ -1932,34 +1934,67 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       };
     }
 
-    // 0. Ensure one-time Go-Live cloud cleanup & pre-4/12 test-data/shift_logs cleanup are applied once per cloud DB
-    if (hasCloudSession && (!cloudGoLiveResetChecked || options?.manual)) {
+    // Reset only the remote revision cache when the authenticated account changes.
+    // Local pending work is deliberately retained and merged with the newly-read cloud copy.
+    if (lastCloudSessionUserId && lastCloudSessionUserId !== session.user.id) {
+      lastPushedGlobalFingerprint = "";
+      lastRemoteGlobalUpdatedAt = "";
+      remoteGlobalRowExists = null;
+      hasConfirmedRemoteSnapshot = false;
+      lastLinkedProfileUserId = "";
+    }
+    lastCloudSessionUserId = session.user.id;
+
+    // CRITICAL SAFETY BARRIER:
+    // Always read and merge the authoritative cloud snapshot BEFORE any automatic cleanup,
+    // local-directory upload, maintenance task, or global ERP write. If the read fails,
+    // fail closed and leave all local edits queued.
+    const initialPull = await pullGlobalErpStateFromSupabase({
+      force: Boolean(options?.manual) || !hasConfirmedRemoteSnapshot,
+    });
+    if (!initialPull.ok) {
+      setPendingOfflineChanges(true);
+      emitSyncStatusChanged();
+      return {
+        ok: false,
+        syncFailed: true,
+        message: "تعذر قراءة أحدث نسخة من قاعدة البيانات. لم نرفع أي بيانات من هذا الجهاز حتى لا نستبدل البيانات الموجودة.",
+        mode: getAppSyncStatus().mode,
+        usersCount: erpStore.getUsers().length,
+        employeesCount: (erpStore.getState().employees || []).length,
+        syncedPendingUsers: 0,
+        timestamp: lastSyncAtIso || new Date().toISOString(),
+      };
+    }
+    const didPull = initialPull.applied;
+
+    // 0. One-time cleanup runs only after the current cloud snapshot has been merged locally.
+    if (!cloudGoLiveResetChecked || options?.manual) {
       await executeCloudGoLiveReset({ force: false });
     }
-    if (hasCloudSession && !cloudPreDec4CleanupChecked) {
+    if (!cloudPreDec4CleanupChecked) {
       await executeCloudPreDec4Cleanup({ cutoffDate: "2026-12-04", force: false });
     }
-    if (hasCloudSession && !cloudRealStocktakeSyncChecked) {
+    if (!cloudRealStocktakeSyncChecked) {
       await ensureRealStocktakeSyncedToSupabase().catch(() => false);
       cloudRealStocktakeSyncChecked = true;
     }
-    if (hasCloudSession && !cloudRealMenuSyncChecked) {
+    if (!cloudRealMenuSyncChecked) {
       await ensureRealMenuSyncedToSupabase().catch(() => false);
       cloudRealMenuSyncChecked = true;
     }
 
-    // 1. Flush any pending user mutations
+    // 1. Flush pending user changes only after the cloud snapshot is known.
     const pendingSummary = await syncPendingUserChanges().catch(() => ({
       syncedCount: 0,
       remainingCount: 0,
     }));
 
-    // 2. Sync Users Directory & HR Employees with Supabase (deduplicated: skip repeated profile queries)
+    // 2. Reconcile Users Directory & HR Employees from their cloud-backed source.
     if (options?.manual || !lastLinkedProfileUserId || hasPendingOfflineChanges()) {
       await syncUsersDirectoryWithDatabase().catch(() => null);
     }
     if (
-      hasCloudSession &&
       session?.user?.id &&
       (options?.manual || lastLinkedProfileUserId !== session.user.id)
     ) {
@@ -1967,22 +2002,40 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       lastLinkedProfileUserId = session.user.id;
     }
 
-    // 3. Lightweight check + Pull & conditional Push on `public.erp_store_state`
-    const didPull = await pullGlobalErpStateFromSupabase({ force: Boolean(options?.manual) });
+    // 3. Conditional full-state write. On a revision conflict, pull/merge the latest
+    // cloud state and retry; never retry the same stale snapshot.
     const shouldPush =
       Boolean(options?.manual) || hasLocalUnsyncedMutation || hasPendingOfflineChanges();
-    const pushedState = shouldPush
-      ? await pushGlobalErpStateToSupabase({ force: Boolean(options?.manual) })
-      : false;
+    let pushedState = false;
+    let lastPushFailure: GlobalPushResult | null = null;
+
+    if (shouldPush) {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const pushResult = await pushGlobalErpStateToSupabase({
+          force: Boolean(options?.manual),
+        });
+        lastPushFailure = pushResult;
+        if (pushResult.ok) {
+          pushedState = true;
+          break;
+        }
+        if (!pushResult.conflict) break;
+
+        const refreshed = await pullGlobalErpStateFromSupabase({ force: true });
+        if (!refreshed.ok) break;
+      }
+    }
 
     if (shouldPush && !pushedState) {
-      // Do not drop the offline marker or broadcast uncommitted data when the DB rejects a write.
       setPendingOfflineChanges(true);
       emitSyncStatusChanged();
       return {
         ok: false,
         syncFailed: true,
-        message: "تعذر حفظ التغييرات في قاعدة البيانات. احتفظنا بها محليًا وسنعيد المحاولة عند عودة الاتصال.",
+        conflict: Boolean(lastPushFailure?.conflict),
+        message: lastPushFailure?.conflict
+          ? "تغيرت قاعدة البيانات أثناء المزامنة. احتفظنا بالتعديلات محليًا ولم نستبدل النسخة الأحدث."
+          : "تعذر تأكيد حفظ التغييرات في قاعدة البيانات. احتفظنا بها محليًا وسنعيد المحاولة.",
         mode: getAppSyncStatus().mode,
         usersCount: erpStore.getUsers().length,
         employeesCount: (erpStore.getState().employees || []).length,
@@ -1998,7 +2051,7 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       ).catch(() => false);
     }
 
-    // Broadcast only after the primary ERP snapshot has been committed to Supabase.
+    // Broadcast only after the protected global snapshot write succeeds.
     if (pushedState) {
       const compactPayload = buildCompactErpPayload();
       await sendRealtimeBroadcast("erp_sync", compactPayload);
@@ -2008,7 +2061,12 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
       await sendRealtimeBroadcast("sync_request", { reason: "manual_version_button" });
     }
 
-    if (pushedState || !shouldPush) {
+    if (pushedState) {
+      const currentFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+      const moreLocalWorkRemains =
+        hasLocalUnsyncedMutation || currentFingerprint !== lastPushedGlobalFingerprint;
+      setPendingOfflineChanges(moreLocalWorkRemains);
+    } else if (!shouldPush) {
       setPendingOfflineChanges(false);
     }
 
