@@ -201,6 +201,8 @@ export interface Voucher {
   beneficiary_phone?: string;
   employee_id?: string;
   employee_name?: string;
+  employee_loan_id?: string;
+  loan_repayment_months?: number;
   notes?: string;
   status: "pending" | "approved" | "rejected";
   created_at: string;
@@ -590,6 +592,8 @@ export interface EmployeeLoan {
   repayment_months: number;
   paid_amount: number;
   status: "active" | "paid";
+  treasury_id?: string;
+  linked_voucher_id?: string;
   notes?: string;
 }
 

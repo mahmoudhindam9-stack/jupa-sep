@@ -1263,21 +1263,44 @@ function HRPage() {
     }
 
     try {
-      const loan = erpStore.addLoan(
-        loanForm.employee_id,
-        loanForm.amount,
-        loanForm.currency || emp.currency || "EGP",
-        loanForm.repayment_months,
-        loanForm.notes,
+      const loanCurrency = loanForm.currency || emp.currency || "EGP";
+      const loanNotes = loanForm.notes?.trim() || `صرف سلفة للموظف ${emp.name}`;
+      const createdVoucher = erpStore.createVoucher(
+        "payment",
+        "سلف وقروض الموظفين",
+        Number(loanForm.amount),
         loanForm.treasury_id,
+        loanNotes,
+        "الإدارة (Administration)",
+        undefined,
+        loanCurrency,
+        erpStore.getExchangeRate(loanCurrency),
+        "15010240",
+        {
+          department: "admin",
+          beneficiary: emp.name,
+          employee_id: emp.id,
+          employee_name: emp.name,
+          notes: loanForm.notes?.trim() || undefined,
+          invoice_total: Number(loanForm.amount),
+          paid_amount: Number(loanForm.amount),
+          remaining_credit: 0,
+        },
+      );
+      const loan = erpStore.syncVoucherEmployeeLoan(
+        createdVoucher.id,
+        emp.id,
+        Number(loanForm.amount),
+        loanCurrency,
+        loanForm.repayment_months,
+        loanNotes,
       );
 
       const tr = (erpState.treasuries || []).find((t) => t.id === loanForm.treasury_id);
-      const ref = `LOAN-${loan.id.slice(-6).toUpperCase()}`;
+      const ref = createdVoucher.reference_number || createdVoucher.id;
       const latestEntries = erpStore.getState().journalEntries || [];
-      const je = latestEntries.find(
-        (j) =>
-          j.reference === ref || j.description?.includes(ref) || j.description?.includes(emp.name),
+      const je = createdVoucher.journal_entry || latestEntries.find(
+        (j) => j.id === createdVoucher.journal_entry_id || j.reference === createdVoucher.journal_reference,
       );
 
       setVoucherData({

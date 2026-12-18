@@ -385,6 +385,7 @@ export function VouchersLedgerSection({
   const [isCustodyDisbursement, setIsCustodyDisbursement] = useState<boolean>(false);
   const [isSalaryDisbursement, setIsSalaryDisbursement] = useState<boolean>(false);
   const [isLoanDisbursement, setIsLoanDisbursement] = useState<boolean>(false);
+  const [loanRepaymentMonths, setLoanRepaymentMonths] = useState<number>(2);
 
   // Park Event Reservation State (حجز إيفنت / حفلة في سندات قبض الحديقة -> مربع الحجوزات)
   const [isEventReservation, setIsEventReservation] = useState<boolean>(false);
@@ -445,6 +446,7 @@ export function VouchersLedgerSection({
       mall_shop_id?: string;
       mall_rent_year?: number;
       mall_rent_month?: number;
+      loan_repayment_months?: number;
       purchase_items?: VoucherPurchaseItem[];
       cash_denominations?: DenominationCounts;
     }>
@@ -708,6 +710,7 @@ export function VouchersLedgerSection({
     setIsCustodyDisbursement(false);
     setIsSalaryDisbursement(false);
     setIsLoanDisbursement(false);
+    setLoanRepaymentMonths(2);
     setIsEventReservation(false);
     setEventTitle("");
     const defEvRange = getDefaultEventDateRange();
@@ -802,6 +805,12 @@ export function VouchersLedgerSection({
     setSelectedSupplierId(draft.supplier_id || "");
     setSelectedCustomerId(draft.customer_id || "");
     setSelectedEmployeeId(draft.employee_id || "");
+    setIsLoanDisbursement(
+      Boolean(draft.type === "payment" && (draft.category === "سلف وقروض الموظفين" || draft.account_code === "15010240")),
+    );
+    setIsSalaryDisbursement(false);
+    setIsCustodyDisbursement(false);
+    setLoanRepaymentMonths(Number(draft.loan_repayment_months || 2));
     setSelectedMallShopId(draft.mall_shop_id || "");
     setMallRentYear(draft.mall_rent_year || new Date().getFullYear());
     setMallRentMonth(draft.mall_rent_month || new Date().getMonth() + 1);
@@ -864,6 +873,10 @@ export function VouchersLedgerSection({
     setSelectedCustomerId("");
     setIsAddingCustomer(false);
     setSelectedEmployeeId("");
+    setIsCustodyDisbursement(false);
+    setIsSalaryDisbursement(false);
+    setIsLoanDisbursement(false);
+    setLoanRepaymentMonths(2);
     setSelectedMallShopId("");
     setMallRentYear(new Date().getFullYear());
     setMallRentMonth(new Date().getMonth() + 1);
@@ -924,6 +937,25 @@ export function VouchersLedgerSection({
     setSelectedSupplierId(v.supplier_id || "");
     setSelectedCustomerId(v.customer_id || "");
     setSelectedEmployeeId(v.employee_id || "");
+    const linkedEmployeeLoan = (erpStore.getState().loans || []).find(
+      (loan) => loan.id === v.employee_loan_id || loan.linked_voucher_id === v.id,
+    );
+    const legacyLoanNotes =
+      String(v.description || "").trim() || `صرف سلفة للموظف ${v.employee_name || v.beneficiary || ""}`;
+    const legacyLoanMatches = (erpStore.getState().loans || []).filter(
+      (loan) =>
+        !loan.linked_voucher_id &&
+        loan.employee_id === v.employee_id &&
+        String(loan.date || "").slice(0, 10) === String(v.created_at || "").slice(0, 10) &&
+        String(loan.currency || "").toUpperCase() === String(v.currency || "").toUpperCase() &&
+        String(loan.treasury_id || "") === String(v.treasury_id || "") &&
+        Math.abs(Number(loan.amount || 0) - Number(v.paid_amount ?? v.amount ?? 0)) < 0.005 &&
+        String(loan.notes || "").trim() === legacyLoanNotes,
+    );
+    const legacyEmployeeLoan = legacyLoanMatches.length === 1 ? legacyLoanMatches[0] : undefined;
+    setLoanRepaymentMonths(
+      Number(linkedEmployeeLoan?.repayment_months || legacyEmployeeLoan?.repayment_months || v.loan_repayment_months || 2),
+    );
     const resolvedShopId =
       v.mall_shop_id ||
       (v.account_code
@@ -1565,6 +1597,7 @@ export function VouchersLedgerSection({
       mall_shop_id: selectedMallShopId || undefined,
       mall_rent_year: mallRentYear,
       mall_rent_month: mallRentMonth,
+      loan_repayment_months: isLoanDisbursement ? loanRepaymentMonths : undefined,
       purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
       cash_denominations: hasAnyDenominations(formDenominations)
         ? normalizeDenominationCounts(formDenominations)
@@ -1613,6 +1646,16 @@ export function VouchersLedgerSection({
         "عند وجود مبلغ متبقٍ بالآجل يجب تحديد المورد أو العميل لترحيل المبلغ الآجل على حسابه",
       );
       return false;
+    }
+    if (formType === "payment" && isLoanDisbursement) {
+      if (!selectedEmployeeId || !employees.some((employee) => employee.id === selectedEmployeeId)) {
+        toast.error("يرجى اختيار الموظف المستفيد من السلفة.");
+        return false;
+      }
+      if (!Number.isInteger(Number(loanRepaymentMonths)) || loanRepaymentMonths < 1 || loanRepaymentMonths > 60) {
+        toast.error("يرجى تحديد مدة خصم صحيحة من شهر إلى 60 شهرًا.");
+        return false;
+      }
     }
     const selectedAccount = accounts.find((a) => a.code === formAccountCode);
     if (!isLevel4Account(selectedAccount)) {
@@ -1689,6 +1732,47 @@ export function VouchersLedgerSection({
     const normalizedDenomsToSave = hasAnyDenominations(formDenominations)
       ? normalizeDenominationCounts(formDenominations)
       : undefined;
+
+    const allEmployeeLoans = erpStore.getState().loans || [];
+    const linkedEmployeeLoan = editingVoucher
+      ? allEmployeeLoans.find(
+          (loan) => loan.id === editingVoucher.employee_loan_id || loan.linked_voucher_id === editingVoucher.id,
+        )
+      : undefined;
+    const legacyLoanNotes = editingVoucher
+      ? String(editingVoucher.description || "").trim() ||
+        `صرف سلفة للموظف ${editingVoucher.employee_name || editingVoucher.beneficiary || ""}`
+      : "";
+    const legacyLoanMatches = editingVoucher && isLoanDisbursement && !linkedEmployeeLoan
+      ? allEmployeeLoans.filter(
+          (loan) =>
+            !loan.linked_voucher_id &&
+            loan.employee_id === editingVoucher.employee_id &&
+            String(loan.date || "").slice(0, 10) === String(editingVoucher.created_at || "").slice(0, 10) &&
+            String(loan.currency || "").toUpperCase() === String(editingVoucher.currency || "").toUpperCase() &&
+            String(loan.treasury_id || "") === String(editingVoucher.treasury_id || "") &&
+            Math.abs(Number(loan.amount || 0) - Number(editingVoucher.paid_amount ?? editingVoucher.amount ?? 0)) < 0.005 &&
+            String(loan.notes || "").trim() === legacyLoanNotes,
+        )
+      : [];
+    if (legacyLoanMatches.length > 1) {
+      toast.error("يوجد أكثر من سجل سلفة قديم مطابق لهذا السند؛ تم إيقاف التعديل لمنع تكرار الخصم.");
+      return;
+    }
+    const matchedLegacyEmployeeLoan = legacyLoanMatches.length === 1 ? legacyLoanMatches[0] : undefined;
+    const currentLinkedLoan = linkedEmployeeLoan || matchedLegacyEmployeeLoan;
+    if (editingVoucher && currentLinkedLoan && !isLoanDisbursement) {
+      toast.error("لا يمكن تحويل سند سلفة مرتبط بقسط قائم إلى مصروف عادي. اعكس السند أولاً ثم أنشئ السند الصحيح.");
+      return;
+    }
+    if (currentLinkedLoan && selectedEmployeeId !== currentLinkedLoan.employee_id && Number(currentLinkedLoan.paid_amount || 0) > 0) {
+      toast.error("لا يمكن تغيير الموظف بعد سداد جزء من السلفة.");
+      return;
+    }
+    if (currentLinkedLoan && paidAmt + 0.005 < Number(currentLinkedLoan.paid_amount || 0)) {
+      toast.error("لا يمكن تخفيض السلفة إلى أقل من المبلغ الذي تم سداده بالفعل.");
+      return;
+    }
 
     try {
       if (editingVoucher) {
@@ -1793,13 +1877,14 @@ export function VouchersLedgerSection({
         }
 
         if (formType === "payment" && isLoanDisbursement && selectedEmployeeId && employeeObj) {
-          erpStore.addLoan(
+          erpStore.syncVoucherEmployeeLoan(
+            updated.id,
             selectedEmployeeId,
             paidAmt,
             formCurrency,
-            1,
+            loanRepaymentMonths,
             autoDescription || `صرف سلفة للموظف ${employeeObj.name}`,
-            formTreasuryId
+            currentLinkedLoan?.id,
           );
         }
 
@@ -1928,13 +2013,13 @@ export function VouchersLedgerSection({
         }
 
         if (formType === "payment" && isLoanDisbursement && selectedEmployeeId && employeeObj) {
-          erpStore.addLoan(
+          erpStore.syncVoucherEmployeeLoan(
+            created.id,
             selectedEmployeeId,
             paidAmt,
             formCurrency,
-            1,
+            loanRepaymentMonths,
             autoDescription || `صرف سلفة للموظف ${employeeObj.name}`,
-            formTreasuryId
           );
         }
 
@@ -4160,6 +4245,28 @@ export function VouchersLedgerSection({
                             #15010240
                           </span>
                         </label>
+                        {isLoanDisbursement && (
+                          <div className="sm:col-span-2 rounded-xl border border-blue-500/30 bg-blue-500/[0.05] p-3 space-y-1.5">
+                            <label className="block text-xs font-black text-foreground">
+                              عدد شهور خصم السلفة من الراتب
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={60}
+                              step={1}
+                              required
+                              value={loanRepaymentMonths}
+                              onChange={(e) => setLoanRepaymentMonths(Number(e.target.value))}
+                              className="h-10 w-full rounded-xl border border-border bg-card px-3 text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500/30"
+                            />
+                            <p className="text-[11px] text-muted-foreground">
+                              القسط الشهري التقريبي: {computedPaidAmount > 0 && loanRepaymentMonths > 0
+                                ? (computedPaidAmount / loanRepaymentMonths).toFixed(2)
+                                : "—"} {formCurrency}
+                            </p>
+                          </div>
+                        )}
                       </div>
                     )}
 
