@@ -942,8 +942,7 @@ export function printEmployeeCustodyDocument(custody: {
       <thead>
         <tr>
           <th style="width:36px;text-align:center;">م</th>
-          <th>البيان / وصف الصنف أو المصروف</th>
-          <th style="width:110px;text-align:center;">الحساب المحاسبي</th>
+          <th>البيان / وصف الصنف أو المصروف والحساب المحاسبي</th>
           <th style="width:85px;text-align:center;">رقم الفاتورة</th>
           <th style="width:85px;text-align:center;">التاريخ</th>
           <th style="width:60px;text-align:center;">الكمية</th>
