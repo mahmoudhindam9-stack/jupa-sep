@@ -784,6 +784,192 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
   }
 }
 
+
+/**
+ * Update the renderer/runtime payload of an installed Windows Setup build without
+ * replacing Electron itself. Portable builds are excluded because their resources
+ * are unpacked from the launcher EXE into a temporary directory on every launch.
+ */
+function copyDirectoryContents(sourceDir, destinationDir, skipRootNames = [], relativePath = "") {
+  fs.mkdirSync(destinationDir, { recursive: true });
+  for (const entry of fs.readdirSync(sourceDir, { withFileTypes: true })) {
+    if (!relativePath && skipRootNames.includes(entry.name)) continue;
+    const sourcePath = path.join(sourceDir, entry.name);
+    const destinationPath = path.join(destinationDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      throw new Error("App update bundle contains an unsupported symbolic link: " + entry.name);
+    }
+    if (entry.isDirectory()) {
+      copyDirectoryContents(sourcePath, destinationPath, [], path.join(relativePath, entry.name));
+    } else if (entry.isFile()) {
+      fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
+      fs.copyFileSync(sourcePath, destinationPath);
+    }
+  }
+}
+
+async function applyPackagedAppUpdateBundle(latestRelease, targetVersion) {
+  const releaseTag = String(latestRelease?.tag_name || "")
+    .replace(/^[vV]/, "")
+    .split("-")[0];
+  if (releaseTag && releaseTag !== targetVersion) {
+    throw new Error("GitHub latest release tag does not match the target application version.");
+  }
+
+  const assetName = "Restocash-ERP-App-" + targetVersion + ".zip";
+  const asset = Array.isArray(latestRelease?.assets)
+    ? latestRelease.assets.find((item) => item?.name === assetName)
+    : null;
+  const downloadUrl =
+    (typeof asset?.browser_download_url === "string" && asset.browser_download_url) ||
+    "https://github.com/" + GITHUB_REPO + "/releases/download/v" +
+      encodeURIComponent(targetVersion) + "/" + encodeURIComponent(assetName);
+
+  const updateDir = path.join(VAULT_DIR, "updates");
+  fs.mkdirSync(updateDir, { recursive: true });
+  const archivePath = path.join(updateDir, assetName);
+  const extractDir = path.join(updateDir, "app-bundle-" + targetVersion.replace(/[^0-9A-Za-z.-]/g, "_"));
+  const packagePath = path.join(BASE_APP_DIR, "package.json");
+  const indexPath = path.join(DIST_DIR, "index.html");
+  const buildMetaPath = path.join(DIST_DIR, "build-meta.json");
+
+  try {
+    lastUpdateStatus = "downloading_app_bundle";
+    appendUpdaterLog("Downloading app-only update bundle " + assetName + " from " + downloadUrl);
+    await downloadFile(downloadUrl, archivePath);
+
+    const stats = fs.statSync(archivePath);
+    if (stats.size < 128 * 1024) {
+      throw new Error("App update ZIP is smaller than the minimum expected size; refusing the update.");
+    }
+    if (Number(asset?.size) > 0 && stats.size !== Number(asset.size)) {
+      throw new Error("App update ZIP size does not match GitHub release metadata.");
+    }
+
+    const fd = fs.openSync(archivePath, "r");
+    const signature = Buffer.alloc(2);
+    fs.readSync(fd, signature, 0, 2, 0);
+    fs.closeSync(fd);
+    if (signature.toString("ascii") !== "PK") {
+      throw new Error("The downloaded app update is not a valid ZIP archive.");
+    }
+
+    if (typeof asset?.digest === "string" && asset.digest.startsWith("sha256:")) {
+      const actualDigest = await hashFileSha256(archivePath);
+      const expectedDigest = asset.digest.slice("sha256:".length).toLowerCase();
+      if (actualDigest.toLowerCase() !== expectedDigest) {
+        throw new Error("SHA-256 verification failed for the app update ZIP.");
+      }
+    }
+
+    fs.rmSync(extractDir, { recursive: true, force: true });
+    fs.mkdirSync(extractDir, { recursive: true });
+    const extraction = await execFileAsync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        "Expand-Archive -LiteralPath " + quotePowerShell(archivePath) +
+          " -DestinationPath " + quotePowerShell(extractDir) + " -Force",
+      ],
+      { timeout: 120000 },
+    );
+    if (!extraction.ok) {
+      throw new Error("Could not extract app update ZIP: " + (extraction.stderr || extraction.error || "PowerShell extraction failed."));
+    }
+
+    const stagedDist = path.join(extractDir, "dist");
+    const stagedPublic = path.join(extractDir, "public");
+    const stagedPackagePath = path.join(extractDir, "package.json");
+    const stagedIndexPath = path.join(stagedDist, "index.html");
+    if (
+      !fs.existsSync(stagedIndexPath) ||
+      !fs.statSync(stagedIndexPath).isFile() ||
+      !fs.existsSync(stagedPublic) ||
+      !fs.statSync(stagedPublic).isDirectory() ||
+      !fs.existsSync(stagedPackagePath)
+    ) {
+      throw new Error("App update ZIP is missing dist/index.html, public/, or package.json.");
+    }
+
+    const stagedPackage = JSON.parse(fs.readFileSync(stagedPackagePath, "utf8"));
+    if (String(stagedPackage?.version || "").trim() !== targetVersion) {
+      throw new Error("App update package version does not match the requested release version.");
+    }
+
+    const previousBuildId = currentBuildId;
+    const previousIndex = fs.readFileSync(indexPath);
+    const previousPackage = fs.readFileSync(packagePath);
+    const hadBuildMeta = fs.existsSync(buildMetaPath);
+    const previousBuildMeta = hadBuildMeta ? fs.readFileSync(buildMetaPath) : null;
+
+    try {
+      lastUpdateStatus = "installing_app_bundle";
+      // Copy assets before switching index.html so the running app never points
+      // at files that have not yet arrived. Old hashed assets may remain harmlessly.
+      copyDirectoryContents(stagedPublic, PUBLIC_DIR);
+      copyDirectoryContents(stagedDist, DIST_DIR, ["index.html", "build-meta.json"]);
+      fs.copyFileSync(stagedIndexPath, indexPath);
+
+      const stagedBuildMeta = path.join(stagedDist, "build-meta.json");
+      if (fs.existsSync(stagedBuildMeta)) {
+        fs.copyFileSync(stagedBuildMeta, buildMetaPath);
+      }
+
+      // package.json is written last so /api/health does not report the new
+      // version until the new renderer payload is already in place.
+      const packageTempPath = packagePath + ".update-" + Date.now();
+      fs.copyFileSync(stagedPackagePath, packageTempPath);
+      fs.copyFileSync(packageTempPath, packagePath);
+      fs.rmSync(packageTempPath, { force: true });
+
+      const installedPackage = JSON.parse(fs.readFileSync(packagePath, "utf8"));
+      if (String(installedPackage?.version || "").trim() !== targetVersion) {
+        throw new Error("Installed package version verification failed after copying the update.");
+      }
+    } catch (installError) {
+      // Restore the entry point/version on failure. New hashed assets can remain
+      // unused; the previous index and package version remain authoritative.
+      fs.writeFileSync(indexPath, previousIndex);
+      if (hadBuildMeta && previousBuildMeta) {
+        fs.writeFileSync(buildMetaPath, previousBuildMeta);
+      } else {
+        fs.rmSync(buildMetaPath, { force: true });
+      }
+      fs.writeFileSync(packagePath, previousPackage);
+      currentBuildId = previousBuildId;
+      throw installError;
+    }
+
+    currentBuildId = getInitialBuildId();
+    if (!currentBuildId || currentBuildId === previousBuildId) {
+      currentBuildId = String(previousBuildId || "build") + "-" + targetVersion;
+    }
+    lastUpdatedAt = new Date().toISOString();
+    lastUpdateStatus = "updated_app_bundle";
+    appendUpdaterLog(
+      "Successfully installed app-only bundle v" + targetVersion +
+        " (build " + currentBuildId + "). The existing Electron EXE was not replaced.",
+    );
+
+    return {
+      updated: true,
+      packaged: true,
+      bundleUpdated: true,
+      buildId: currentBuildId,
+      remoteVersion: targetVersion,
+      installMode: "app_bundle_only",
+      message: "تم تحديث ملفات التطبيق إلى الإصدار v" + targetVersion + " دون استبدال ملف EXE.",
+    };
+  } finally {
+    try { fs.rmSync(archivePath, { force: true }); } catch { /* ignore */ }
+    try { fs.rmSync(extractDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+}
+
 async function checkAndApplyGitHubUpdates(options = {}) {
   const force = Boolean(options.force);
   if (isUpdatingInBackground) {
