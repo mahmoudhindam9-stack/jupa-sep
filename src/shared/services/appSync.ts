@@ -718,7 +718,7 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.payrolls) ? incoming.payrolls : [],
           new Set(),
           undefined,
-          { preferLocalOnTie },
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.payrolls },
         );
 
     const mergedTreasuryTransactions = isAuthoritativeResetOverride
@@ -730,7 +730,7 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.treasuryTransactions) ? incoming.treasuryTransactions : [],
           new Set(),
           undefined,
-          { preferLocalOnTie },
+          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.treasuryTransactions },
         );
 
     const mergedTreasuries = isAuthoritativeResetOverride
