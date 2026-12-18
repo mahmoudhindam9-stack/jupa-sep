@@ -484,15 +484,142 @@ export function EmployeeCustodiesPanel({
     setSettlementNotes(custody.settlement_notes || "");
   };
 
-  const handleApproveAndSettleCustody = () => {
+  const ensureCustodyStockReceipt = async (custody: EmployeeCustody): Promise<EmployeeCustody> => {
+    const stockLines = (custody.purchase_lines || []).filter(
+      (line) => line.line_type === "inventory",
+    );
+    if (stockLines.length === 0 || custody.inventory_receipt_document_id) return custody;
+
+    const existingDocument = (erpStore.getState().inventoryDocuments || []).find(
+      (doc) => String((doc as any).source_custody_id || "") === custody.id,
+    );
+    if (existingDocument && existingDocument.status === "approved") {
+      const updatedExisting = erpStore.updateEmployeeCustody(custody.id, {
+        inventory_receipt_document_id: existingDocument.id,
+        inventory_receipt_reference: existingDocument.doc_number,
+        inventory_received_at: new Date().toISOString(),
+      });
+      setSettlingCustody(updatedExisting);
+      return updatedExisting;
+    }
+
+    for (const [index, line] of stockLines.entries()) {
+      if (!line.inventory_id || !line.warehouse_id || !line.unit || Number(line.quantity) <= 0) {
+        throw new Error(`بيانات الصنف المخزني غير مكتملة في السطر رقم ${line.line_number || index + 1}.`);
+      }
+      await inventoryService.receiveCustodyStockLine({
+        custody_id: custody.id,
+        custody_number: custody.custody_number,
+        line_id: line.id,
+        inventory_id: line.inventory_id,
+        warehouse_id: line.warehouse_id,
+        quantity: Number(line.quantity),
+      });
+    }
+
+    const stockItems = await inventoryService.getInventory();
+    for (const line of stockLines) {
+      const item = stockItems.find((entry) => entry.id === line.inventory_id);
+      if (!item) continue;
+      const ext = erpStore.getExtendedItem(item.id);
+      const previousAverage = Number(ext.average_cost || item.cost || 0);
+      const previousQuantity = Math.max(0, Number(item.quantity || 0) - Number(line.quantity || 0));
+      const receivedQuantity = Number(line.quantity || 0);
+      const unitPrice = Number(line.unit_price || 0);
+      const newAverage =
+        previousQuantity + receivedQuantity > 0
+          ? (previousQuantity * previousAverage + receivedQuantity * unitPrice) /
+            (previousQuantity + receivedQuantity)
+          : unitPrice;
+      erpStore.saveExtendedItem(item.id, {
+        average_cost: Number(newAverage.toFixed(4)),
+        last_purchase_price: unitPrice,
+      });
+    }
+
+    const state = erpStore.getState();
+    const receiptDoc = erpStore.addInventoryDocument({
+      type: "goods_receipt",
+      date: new Date().toISOString(),
+      branch_id: state.currentBranchId,
+      items: stockLines.map((line) => ({
+        inventory_id: String(line.inventory_id),
+        quantity: Number(line.quantity || 0),
+        unit_cost: Number(line.unit_price || 0),
+      })),
+      notes: `سند استلام مشتريات عهدة #${custody.custody_number} — الموظف: ${custody.employee_name}`,
+      status: "approved",
+      source_custody_id: custody.id,
+    } as any);
+
+    const updated = erpStore.updateEmployeeCustody(custody.id, {
+      inventory_receipt_document_id: receiptDoc.id,
+      inventory_receipt_reference: receiptDoc.doc_number,
+      inventory_received_at: new Date().toISOString(),
+    });
+    setSettlingCustody(updated);
+    const refreshedItems = await inventoryService.getInventory();
+    setInventoryItems(refreshedItems || []);
+    return updated;
+  };
+
+  const handleIssueCustodyPurchaseDocument = async () => {
     if (!settlingCustody) return;
+    setIsReceivingCustodyStock(true);
     try {
-      if (!expenseAccounts.some((account) => account.code === settlementExpenseAccountCode)) {
+      const updated = await ensureCustodyStockReceipt(settlingCustody);
+      if (updated.inventory_receipt_document_id) {
+        toast.success(
+          `تم إصدار سند الاستلام المخزني #${updated.inventory_receipt_reference || updated.inventory_receipt_document_id} وتحديث الكميات. لن تُضاف هذه الأصناف مرة أخرى عند التسوية.`,
+        );
+      } else {
+        toast.error("لا توجد أصناف مخزنية في هذه العهدة لإصدار سند استلام.");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر إصدار سند مشتريات مخزني للعهدة.");
+    } finally {
+      setIsReceivingCustodyStock(false);
+    }
+  };
+
+  const handleApproveAndSettleCustody = async () => {
+    if (!settlingCustody || isReceivingCustodyStock) return;
+    setIsReceivingCustodyStock(true);
+    try {
+      const expenseLines = (settlingCustody.purchase_lines || []).filter(
+        (line) => line.line_type !== "inventory",
+      );
+      const stockLines = (settlingCustody.purchase_lines || []).filter(
+        (line) => line.line_type === "inventory",
+      );
+      if (
+        expenseLines.length > 0 &&
+        !expenseAccounts.some(
+          (account) => account.code === settlementExpenseAccountCode && account.status === "active",
+        )
+      ) {
         throw new Error("اختر حساب مصروفات صحيحاً من دليل الحسابات قبل التسوية.");
       }
-      const settled = erpStore.settleEmployeeCustody(settlingCustody.id, {
-        settlement_treasury_id: settlementTreasuryId || settlingCustody.treasury_id,
+      if (stockLines.length > 0) {
+        const validInventoryAccount = (erpStore.getState().accounts || []).some(
+          (account) =>
+            account.code === settlementInventoryAccountCode &&
+            account.type === "asset" &&
+            account.status === "active",
+        );
+        if (!validInventoryAccount) {
+          throw new Error("اختر حساب أصل نشطاً للمخزون قبل تسوية الأصناف المخزنية.");
+        }
+      }
+
+      const custodyForSettlement =
+        stockLines.length > 0
+          ? await ensureCustodyStockReceipt(settlingCustody)
+          : settlingCustody;
+      const settled = erpStore.settleEmployeeCustody(custodyForSettlement.id, {
+        settlement_treasury_id: settlementTreasuryId || custodyForSettlement.treasury_id,
         expense_account_code: settlementExpenseAccountCode,
+        inventory_asset_account_code: settlementInventoryAccountCode || undefined,
         settlement_notes: settlementNotes.trim() || undefined,
       });
       toast.success(
@@ -502,6 +629,8 @@ export function EmployeeCustodiesPanel({
       printEmployeeCustodyDocument(settled);
     } catch (err: any) {
       toast.error(err?.message || "تعذر إتمام تسوية العهدة");
+    } finally {
+      setIsReceivingCustodyStock(false);
     }
   };
 
