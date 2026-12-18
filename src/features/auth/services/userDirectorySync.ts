@@ -149,6 +149,11 @@ export async function pushUsersDirectorySnapshotToSupabase(
         return safeUser as SystemUser;
       });
 
+    // Do not create a new, empty directory row from a blank/unauthenticated device.
+    if (!currentRowResult?.data?.id && localUsers.length === 0 && remoteUsers.length === 0) {
+      return false;
+    }
+
     // Union by username. Existing cloud users absent from this device are preserved.
     // A local profile only replaces the cloud profile when its own update timestamp is newer.
     const usersByName = new Map<string, SystemUser>();
@@ -230,7 +235,11 @@ export async function pushUsersDirectorySnapshotToSupabase(
       return true;
     }
 
-    const nowIso = new Date().toISOString();
+    const priorRevisionMs = currentRowResult?.data?.updated_at
+      ? Date.parse(String(currentRowResult.data.updated_at))
+      : 0;
+    const revisionMs = Math.max(Date.now(), Number.isFinite(priorRevisionMs) ? priorRevisionMs + 1 : 0);
+    const nowIso = new Date(revisionMs).toISOString();
     const snapshotMetadata = {
       ...coreSnapshotPayload,
       updatedAt: Date.now(),
