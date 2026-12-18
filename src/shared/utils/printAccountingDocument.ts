@@ -778,6 +778,7 @@ export function printEmployeeCustodyDocument(custody: {
   purchase_lines: Array<{
     line_number: number;
     description: string;
+    account_code?: string;
     quantity: number;
     unit_price: number;
     total: number;
@@ -829,6 +830,7 @@ export function printEmployeeCustodyDocument(custody: {
         <td style="text-align:center;font-weight:bold;">${line.line_number || idx + 1}</td>
         <td>
           <div style="font-weight:700;color:#000000;">${escapeHtml(line.description)}</div>
+          <div style="font-size:10px;color:#000000;margin-top:2px;">الحساب: ${escapeHtml(line.account_code || "الحساب الافتراضي")}</div>
           ${line.notes ? `<div style="font-size:10px;color:#000000;margin-top:2px;">${escapeHtml(line.notes)}</div>` : ""}
         </td>
         <td style="text-align:center;">${escapeHtml(line.receipt_number || "—")}</td>
@@ -941,6 +943,7 @@ export function printEmployeeCustodyDocument(custody: {
         <tr>
           <th style="width:36px;text-align:center;">م</th>
           <th>البيان / وصف الصنف أو المصروف</th>
+          <th style="width:110px;text-align:center;">الحساب المحاسبي</th>
           <th style="width:85px;text-align:center;">رقم الفاتورة</th>
           <th style="width:85px;text-align:center;">التاريخ</th>
           <th style="width:60px;text-align:center;">الكمية</th>
