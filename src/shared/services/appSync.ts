@@ -1661,13 +1661,8 @@ export async function executeCloudGoLiveReset(_options?: { force?: boolean }): P
 }
 
 /**
- * Purges ALL bloated users-directory sync rows from `shift_audit_logs` AND deletes all
- * test operations, orders, inventory transactions, shifts, vouchers, journals, and shift_logs
- * strictly prior to `cutoffDate` (default `2026-12-04`) across both local storage and Supabase.
- */
-/**
- * The historical pre-Dec-04 purge is retired. Keep this compatibility export
- * as a no-op so old clients or automatic sync startup cannot delete transactions.
+ * The historical pre-Dec-04 purge is retired. This compatibility export is a no-op;
+ * automatic synchronization must never purge historical orders, inventory, HR, or financial records.
  */
 export async function executeCloudPreDec4Cleanup(options?: {
   cutoffDate?: string;
