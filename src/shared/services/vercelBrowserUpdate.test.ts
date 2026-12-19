@@ -45,6 +45,21 @@ describe("Vercel browser updater deployment verification", () => {
     expect(viteConfig).not.toContain("https://juba-aug.vercel.app");
   });
 
+  it("runs GitHub update checks from the single data-sync button and removes the global banner", () => {
+    const navbar = fs.readFileSync("src/components/navigation/AppMainNavbar.tsx", "utf8");
+    const adminShell = fs.readFileSync("src/routes/admin.tsx", "utf8");
+    expect(navbar).toContain("githubUpdateService.checkForUpdates(true)");
+    expect(navbar).toContain("githubUpdateService.performUpdate()");
+    expect(navbar).toContain('<span>{isAr ? "مزامنة" : "Sync"}</span>');
+    expect(adminShell).not.toContain("GitHubUpdateBanner");
+  });
+
+  it("uses Jupa Sep for the default restaurant QR menu URL", () => {
+    const captainRoute = fs.readFileSync("src/routes/captain.tsx", "utf8");
+    expect(captainRoute).toContain('const DEFAULT_CUSTOMER_MENU_URL = "https://jupa-sep.vercel.app";');
+    expect(captainRoute).not.toContain('const DEFAULT_CUSTOMER_MENU_URL = "https://juba-aug.vercel.app";');
+  });
+
   it("deploys only main to Vercel to preserve the daily deployment quota", () => {
     const config = JSON.parse(fs.readFileSync("vercel.json", "utf8"));
     expect(config.git?.deploymentEnabled).toEqual({
