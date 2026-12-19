@@ -69,6 +69,17 @@ describe("Supabase auth token storage", () => {
     expect(storageWindow.localStorage.getItem("sb-juba-aug-auth-token")).toBeNull();
   });
 
+  it("migrates an existing session from the correct Jupa Sep proxy key", () => {
+    const storageWindow = createStorageWindow();
+    storageWindow.localStorage.setItem("remember_me", "true");
+    storageWindow.localStorage.setItem("sb-jupa-sep-auth-token", "jupa-sep-session-token");
+
+    const storage = createSupabaseAuthStorage(storageWindow);
+    expect(storage.getItem(tokenKey)).toBe("jupa-sep-session-token");
+    expect(storageWindow.localStorage.getItem(tokenKey)).toBe("jupa-sep-session-token");
+    expect(storageWindow.localStorage.getItem("sb-jupa-sep-auth-token")).toBeNull();
+  });
+
   it("does not restore a legacy local token when Remember me is disabled", () => {
     const storageWindow = createStorageWindow();
     storageWindow.localStorage.setItem("remember_me", "false");
