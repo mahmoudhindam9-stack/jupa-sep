@@ -654,15 +654,10 @@ export class ERPStore {
             ...s,
             deleted: !!s.deleted,
           })) || DEFAULT_SUPPLIERS;
+        // Do not re-seed default treasury records into an existing saved snapshot.
+        // A missing row may be an intentional historical deletion; preserve exactly what
+        // the snapshot contains. DEFAULT_TREASURIES is used only for a brand-new state.
         const loadedTreasuries = treasuries;
-        DEFAULT_TREASURIES.forEach((dt) => {
-          if (
-            dt.id !== "tr-admin-usd" &&
-            !deletedTreasuryIds.has(dt.id) &&
-            !loadedTreasuries.some((lt) => lt.id === dt.id)
-          )
-            loadedTreasuries.push({ ...dt });
-        });
         loadedTreasuries.forEach((t) => {
           if (!t.account_code) {
             const dt = DEFAULT_TREASURIES.find((d) => d.id === t.id);
