@@ -28,7 +28,7 @@ describe("network cash drawer configuration", () => {
         enabled: true,
         host: " 192.168.1.100 ",
         port: 70000,
-        drawerPin: 8 as 0,
+        drawerPin: 8 as unknown as 0,
       }),
     ).toEqual({
       enabled: true,
