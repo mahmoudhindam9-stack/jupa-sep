@@ -12,6 +12,7 @@ import { convertToInventoryUnit } from "@/shared/utils/inventoryUtils";
 import { erpStore } from "@/shared/services/erpStore";
 import { getRawMaterialSpec } from "@/shared/data/defaultRecipes";
 import { MATERIAL_KEY_TO_REAL_STOCKTAKE_ID } from "@/features/menu/data/realMenuRecipes";
+import { REAL_MENU_ITEMS } from "@/features/menu/data/realMenuCatalog";
 import {
   buildRealStocktakeInventoryItems,
   isLegacyDefaultInventoryItem,
@@ -326,7 +327,8 @@ export const inventoryService = {
       const { data, error } = await query;
       if (error) throw error;
       if (data && data.length > 0) {
-        return data as WarehouseInventory[];
+        localWarehouseStore.applyRemoteSnapshot({ warehouseInventory: data as WarehouseInventory[] });
+        return localWarehouseStore.getWarehouseInventory(warehouseId);
       }
     } catch {
       // Fallback
@@ -342,7 +344,8 @@ export const inventoryService = {
         .order("created_at", { ascending: false });
       if (error) throw error;
       if (data && data.length > 0) {
-        return data as any as WarehouseTransfer[];
+        localWarehouseStore.applyRemoteSnapshot({ warehouseTransfers: data as any as WarehouseTransfer[] });
+        return localWarehouseStore.getWarehouseTransfers();
       }
     } catch {
       // Fallback
@@ -360,7 +363,13 @@ export const inventoryService = {
         p_auto_populate_ingredients: payload.auto_populate_ingredients ?? true,
       });
       if (!error && data && data.success && data.warehouse) {
-        return data.warehouse as Warehouse;
+        const created = data.warehouse as Warehouse;
+        localWarehouseStore.applyRemoteSnapshot({ warehouses: [created] });
+        if (payload.auto_populate_ingredients ?? true) {
+          // Keep local ingredient rows available for POS even if the device goes offline immediately.
+          localWarehouseStore.populateWarehouseIngredients(created.id);
+        }
+        return created;
       }
     } catch {
       // Fallback
@@ -379,7 +388,10 @@ export const inventoryService = {
         .eq("id", id)
         .select()
         .single();
-      if (!error && data) return data as Warehouse;
+      if (!error && data) {
+        localWarehouseStore.applyRemoteSnapshot({ warehouses: [data as Warehouse] });
+        return data as Warehouse;
+      }
     } catch {
       // Fallback
     }
@@ -387,16 +399,21 @@ export const inventoryService = {
   },
 
   async deleteWarehouse(id: string): Promise<void> {
+    // Persist the deletion tombstone locally first. If the network is unavailable,
+    // appSync will carry it in the protected ERP snapshot when connectivity returns.
+    localWarehouseStore.deleteWarehouse(id);
     try {
       const { error } = await (supabase as any).from("warehouses").delete().eq("id", id);
-      if (!error) return;
+      if (error) console.warn("Warehouse deletion remains queued in local ERP state:", error.message);
     } catch {
-      // Fallback
+      // Local deletion tombstone remains queued for the next full-state sync.
     }
-    localWarehouseStore.deleteWarehouse(id);
   },
 
   async transferInventory(payload: TransferInventoryPayload): Promise<void> {
+    // Apply locally first so the transfer is immediately usable offline and visible
+    // to the kitchen/POS on this device. The ERP snapshot is the durable retry path.
+    localWarehouseStore.transferInventory(payload);
     try {
       const { data, error } = await (supabase.rpc as any)("transfer_inventory", {
         p_source_warehouse_id: payload.source_warehouse_id,
@@ -405,13 +422,19 @@ export const inventoryService = {
         p_quantity: payload.quantity,
         p_notes: payload.notes || null,
       });
-      if (!error && data && data.success) {
-        return;
+      if (error || !data?.success) {
+        console.warn("Warehouse transfer saved locally; cloud snapshot will retry:", error?.message || data?.message);
+      } else {
+        // Refresh and merge the authoritative remote rows back into the local cache.
+        await Promise.all([
+          this.getWarehouseInventory(),
+          this.getWarehouseTransfers(),
+          this.getTransactions(),
+        ]);
       }
     } catch {
-      // Fallback
+      // Local transaction remains saved and will be synchronized on reconnect.
     }
-    localWarehouseStore.transferInventory(payload);
   },
 
   async getTransactions(warehouseId?: string): Promise<InventoryTransaction[]> {
@@ -421,7 +444,12 @@ export const inventoryService = {
         query = query.eq("warehouse_id" as any, warehouseId);
       }
       const { data, error } = await query.order("created_at", { ascending: false });
-      if (!error && data) return data as unknown as InventoryTransaction[];
+      if (!error && data) {
+        if (data.length > 0) {
+          localWarehouseStore.applyRemoteSnapshot({ warehouseTransactions: data as unknown as InventoryTransaction[] });
+        }
+        return localWarehouseStore.getTransactions(warehouseId);
+      }
     } catch {
       // Fallback
     }
@@ -470,6 +498,9 @@ export const inventoryService = {
             { onConflict: "warehouse_id,inventory_id" },
           );
         }
+        // Keep the local copy current even when the cloud write succeeded. This is
+        // the copy used by POS when the connection drops later in the shift.
+        localWarehouseStore.upsertInventoryItem(payload, item.id, targetWhId);
         return item;
       }
     } catch {
@@ -487,13 +518,14 @@ export const inventoryService = {
   },
 
   async deleteInventoryItem(id: string): Promise<void> {
+    // Local tombstone is applied first and is included in the ERP snapshot.
+    localWarehouseStore.deleteInventoryItem(id);
     try {
       const { error } = await supabase.from("inventory").delete().eq("id", id);
-      if (!error) return;
+      if (error) console.warn("Inventory deletion remains queued in local ERP state:", error.message);
     } catch {
-      // Fallback
+      // Keep the local tombstone until the next successful full-state sync.
     }
-    localWarehouseStore.deleteInventoryItem(id);
     try {
       erpStore.recalculateAccountBalances();
       erpStore.notify();
@@ -743,7 +775,45 @@ export const inventoryService = {
 
       // 1. Resolve ingredients (and inventory-linked additions) for all items
       const menuItems = isOffline
-        ? JSON.parse((typeof localStorage !== "undefined" && localStorage.getItem("local_menu_items")) || "[]")
+        ? (() => {
+            const customRaw = typeof localStorage !== "undefined"
+              ? localStorage.getItem("local_custom_menu_items")
+              : null;
+            const legacyRaw = typeof localStorage !== "undefined"
+              ? localStorage.getItem("local_menu_items")
+              : null;
+            let customItems: any[] = [];
+            let legacyItems: any[] = [];
+            try {
+              const parsed = customRaw ? JSON.parse(customRaw) : {};
+              customItems = Array.isArray(parsed) ? parsed : Object.values(parsed || {});
+            } catch {
+              customItems = [];
+            }
+            try {
+              const parsed = legacyRaw ? JSON.parse(legacyRaw) : [];
+              legacyItems = Array.isArray(parsed) ? parsed : [];
+            } catch {
+              legacyItems = [];
+            }
+            let recipes: Record<string, any[]> = {};
+            try {
+              recipes = JSON.parse(localStorage.getItem("local_menu_ingredients") || "{}");
+            } catch {
+              recipes = {};
+            }
+            const byId = new Map<string, any>();
+            for (const item of REAL_MENU_ITEMS) byId.set(item.id, item);
+            for (const item of customItems) if (item?.id) byId.set(String(item.id), item);
+            for (const item of legacyItems) if (item?.id) byId.set(String(item.id), item);
+            return Array.from(byId.values()).map((item) => ({
+              ...item,
+              ingredients:
+                Array.isArray(item.ingredients) && item.ingredients.length > 0
+                  ? item.ingredients
+                  : recipes[item.id] || [],
+            }));
+          })()
         : await menuService.getMenuItems();
       const menuMap = Object.fromEntries((Array.isArray(menuItems) ? menuItems : []).map((m: any) => [m.id, m]));
 
