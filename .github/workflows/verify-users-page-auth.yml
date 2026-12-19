@@ -33,6 +33,8 @@ jobs:
           fi
       - name: Managed-user, Studio, Scanner, and offline-login integrity tests
         run: npm test -- --run src/features/auth/services/managedUserValidation.test.ts src/features/auth/services/offlineLogin.test.ts src/features/developer-studio/__tests__/studioIntegrity.test.ts src/shared/services/documentScannerService.test.ts
+      - name: Supabase auth session storage migration
+        run: npm test -- --run src/integrations/supabase/client.storage.test.ts
       - name: Cloud sync authentication, conflict safety, and offline-retention tests
         run: npm test -- --run src/shared/services/appSyncAuthentication.test.ts src/shared/services/appSyncConflictSafety.test.ts
       - name: Voucher auto-save and treasury idempotency regression test

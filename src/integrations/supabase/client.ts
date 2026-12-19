@@ -102,18 +102,49 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
  * When "Remember me" is disabled, sessionStorage is authoritative and stale
  * localStorage tokens must never shadow the newer session token.
  */
+const SUPABASE_PROJECT_REF = "myqtvbfibvgxkqwxvuru";
+const SUPABASE_AUTH_STORAGE_KEY = `sb-${SUPABASE_PROJECT_REF}-auth-token`;
+// Existing desktop/browser sessions were stored under this key when Supabase was
+// temporarily addressed through the Vercel hostname. Migrate it without signing users out.
+const LEGACY_PROXY_AUTH_STORAGE_KEYS = ["sb-juba-aug-auth-token"];
+
 export function createSupabaseAuthStorage(storageWindow: {
   localStorage: Storage;
   sessionStorage: Storage;
 }) {
   const rememberSession = () => storageWindow.localStorage.getItem("remember_me") !== "false";
 
+  const migrateLegacySession = (remember: boolean): string | null => {
+    for (const legacyKey of LEGACY_PROXY_AUTH_STORAGE_KEYS) {
+      const value = remember
+        ? storageWindow.localStorage.getItem(legacyKey) ?? storageWindow.sessionStorage.getItem(legacyKey)
+        : storageWindow.sessionStorage.getItem(legacyKey);
+      if (!value) continue;
+
+      if (remember) {
+        storageWindow.sessionStorage.removeItem(SUPABASE_AUTH_STORAGE_KEY);
+        storageWindow.localStorage.setItem(SUPABASE_AUTH_STORAGE_KEY, value);
+      } else {
+        storageWindow.localStorage.removeItem(SUPABASE_AUTH_STORAGE_KEY);
+        storageWindow.sessionStorage.setItem(SUPABASE_AUTH_STORAGE_KEY, value);
+      }
+
+      storageWindow.localStorage.removeItem(legacyKey);
+      storageWindow.sessionStorage.removeItem(legacyKey);
+      return value;
+    }
+    return null;
+  };
+
   return {
     getItem(key: string) {
-      if (rememberSession()) {
-        return storageWindow.localStorage.getItem(key) ?? storageWindow.sessionStorage.getItem(key);
-      }
-      return storageWindow.sessionStorage.getItem(key);
+      const remember = rememberSession();
+      const currentValue = remember
+        ? storageWindow.localStorage.getItem(key) ?? storageWindow.sessionStorage.getItem(key)
+        : storageWindow.sessionStorage.getItem(key);
+      if (currentValue !== null) return currentValue;
+
+      return key === SUPABASE_AUTH_STORAGE_KEY ? migrateLegacySession(remember) : null;
     },
     setItem(key: string, value: string) {
       if (rememberSession()) {
@@ -123,10 +154,19 @@ export function createSupabaseAuthStorage(storageWindow: {
         storageWindow.localStorage.removeItem(key);
         storageWindow.sessionStorage.setItem(key, value);
       }
+
+      for (const legacyKey of LEGACY_PROXY_AUTH_STORAGE_KEYS) {
+        storageWindow.localStorage.removeItem(legacyKey);
+        storageWindow.sessionStorage.removeItem(legacyKey);
+      }
     },
     removeItem(key: string) {
       storageWindow.localStorage.removeItem(key);
       storageWindow.sessionStorage.removeItem(key);
+      for (const legacyKey of LEGACY_PROXY_AUTH_STORAGE_KEYS) {
+        storageWindow.localStorage.removeItem(legacyKey);
+        storageWindow.sessionStorage.removeItem(legacyKey);
+      }
     },
   };
 }
@@ -136,7 +176,7 @@ const customStorage =
 
 function createSupabaseClient() {
   const DEFAULT_SUPABASE_URL = "https://myqtvbfibvgxkqwxvuru.supabase.co";
-  const MYQTV_PROJECT_REF = "myqtvbfibvgxkqwxvuru";
+  const MYQTV_PROJECT_REF = SUPABASE_PROJECT_REF;
   const MYQTV_ANON_KEY =
     "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im15cXR2YmZpYnZneGtxd3h2dXJ1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MjY0NjgsImV4cCI6MjEwMDQwMjQ2OH0.LDFW826N2GRzG9WnLHgYxoeOcTkDOeLjTiFK6aQ-BSE";
 
@@ -203,6 +243,9 @@ const customStorage =
       fetch: createSupabaseFetch(SUPABASE_PUBLISHABLE_KEY),
     },
     auth: {
+      // Keep the same key used before the Vercel proxy, so existing authenticated
+      // browser and EXE sessions remain readable after changing the API hostname.
+      storageKey: SUPABASE_AUTH_STORAGE_KEY,
       storage: customStorage,
       persistSession: true,
       autoRefreshToken: true,
