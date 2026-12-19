@@ -26,13 +26,8 @@ if (-not (Test-RestocashServer)) {
     if (Test-RestocashServer) { break }
   }
 } else {
-  # Server already running: fire a non-blocking update check so latest GitHub updates arrive immediately
-  try {
-    Start-Job -ScriptBlock {
-      param($u)
-      try { Invoke-WebRequest -Uri "$u/api/check-update" -UseBasicParsing -TimeoutSec 5 | Out-Null } catch {}
-    } -ArgumentList $AppUrl | Out-Null
-  } catch {}
+  # Server already running: keep the existing source tree untouched.
+  # GitHub updates are applied only through an explicit, verified installer.
 }
 
 # 1. Preferred: Launch built-in standalone Electron desktop window (NO external browser required)
