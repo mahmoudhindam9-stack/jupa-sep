@@ -1632,7 +1632,13 @@ async function resolveAndLinkSingleCloudUser(sessionUserId?: string | null): Pro
  * - Replaces employees with ONLY Mahmoud Hendam (25,000 EGP) linked to the current user
  * - Overwrites Supabase erp_store_state & broadcasts clean state to all connected Vercel/Preview clients
  */
-export async function executeCloudGoLiveReset(options?: { force?: boolean }): Promise<{
+/**
+ * Production Go-Live was completed on 2026-12-06.
+ * This legacy entry point is retained for compatibility, but it must never
+ * reset local or cloud business data again (even when an old client passes force=true).
+ * It may only refresh the primary employee/user link.
+ */
+export async function executeCloudGoLiveReset(_options?: { force?: boolean }): Promise<{
   executed: boolean;
   linkedUserEmail?: string | null;
 }> {
@@ -1640,180 +1646,16 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
     const {
       data: { session },
     } = await supabase.auth.getSession();
-    if (!session?.user?.id) {
-      return { executed: false };
-    }
-
-    if (options?.force && !hasConfirmedRemoteSnapshot) {
-      const confirmed = await pullGlobalErpStateFromSupabase({ force: true });
-      if (!confirmed.ok) return { executed: false };
-    }
-
-    if (!options?.force) {
-      const localState = erpStore.getState() as any;
-      const hasLocalOperationalData =
-        Boolean(localState?.production_golive_reset_2026_12_06) &&
-        ((localState?.vouchers?.length || 0) > 0 ||
-          (localState?.employeeCustodies?.length || 0) > 0 ||
-          (localState?.reservations?.length || 0) > 0 ||
-          (localState?.restaurantShifts?.length || 0) > 0 ||
-          (localState?.parkShifts?.length || 0) > 0 ||
-          (localState?.journalEntries?.length || 0) > 0 ||
-          (localState?.employees?.length || 0) > 1 ||
-          (localState?.users?.length || 0) > 1);
-
-      const [markerResult, globalResult, legacyResult] = await Promise.all([
-        (supabase as any)
-          .from("erp_store_state")
-          .select("id, state")
-          .eq("id", GOLIVE_RESET_CLOUD_MARKER_ID)
-          .maybeSingle(),
-        (supabase as any)
-          .from("erp_store_state")
-          .select("id, state")
-          .eq("id", GLOBAL_ERP_STATE_ROW_ID)
-          .maybeSingle(),
-        (supabase as any)
-          .from("erp_store_state")
-          .select("id, state")
-          .eq("id", "default")
-          .maybeSingle(),
-      ]);
-
-      if (markerResult.error || globalResult.error || legacyResult.error) {
-        // A failed cloud read must never be mistaken for an empty/new database.
-        return { executed: false };
-      }
-
-      const markerRow = markerResult.data;
-      const cloudStateRow = globalResult.data || legacyResult.data;
-      const hasConfirmedCloudSnapshot = Boolean(
-        cloudStateRow?.state && typeof cloudStateRow.state === "object",
-      );
-
-      if (
-        markerRow?.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
-        hasLocalOperationalData ||
-        hasConfirmedCloudSnapshot ||
-        Boolean(localState?.production_golive_reset_2026_12_06)
-      ) {
-        cloudGoLiveResetChecked = true;
-        if (markerRow?.id !== GOLIVE_RESET_CLOUD_MARKER_ID) {
-          const nowIso = new Date().toISOString();
-          await (supabase as any)
-            .from("erp_store_state")
-            .upsert(
-              {
-                id: GOLIVE_RESET_CLOUD_MARKER_ID,
-                state: {
-                  executed: true,
-                  executed_at: nowIso,
-                  executed_by: session.user.id,
-                  productionResetEpoch:
-                    cloudStateRow?.state?.productionResetEpoch ||
-                    localState?.productionResetEpoch ||
-                    PRODUCTION_GOLIVE_RESET_EPOCH,
-                  primaryEmployeeId: MAHMOUD_HENDAM_EMPLOYEE_ID,
-                  linkedUserId: session.user.id,
-                },
-                updated_at: nowIso,
-                updated_by: session.user.id,
-              },
-              { onConflict: "id" },
-            )
-            .catch(() => undefined);
-        }
-        const linkedProfile = await resolveAndLinkSingleCloudUser(session.user.id);
-        return { executed: false, linkedUserEmail: linkedProfile?.email || null };
-      }
-    }
+    if (!session?.user?.id) return { executed: false };
 
     const primaryProfile = await resolveAndLinkSingleCloudUser(session.user.id);
-    const stateBeforeReset = JSON.parse(JSON.stringify(erpStore.getState()));
-
-    // Only a confirmed empty cloud reaches this first-run reset path. The resulting
-    // reset snapshot must pass the same compare-and-swap barrier as every other write.
-    const resetResult = erpStore.applyProductionGoLiveReset({
-      save: true,
-      linkedUser: primaryProfile
-        ? {
-            id: primaryProfile.id,
-            username: primaryProfile.username || undefined,
-            email: primaryProfile.email || undefined,
-            full_name: primaryProfile.full_name || undefined,
-            phone: primaryProfile.phone || undefined,
-            employee_code: primaryProfile.employee_code || "1000",
-          }
-        : null,
-    });
-
-    const protectedWrite = await pushGlobalErpStateToSupabase({ force: true });
-    if (!protectedWrite.ok) {
-      // Restore the prior local snapshot; do not delete operational SQL rows or stamp
-      // a marker when the protected global snapshot write did not succeed.
-      erpStore.state = stateBeforeReset;
-      try {
-        window.localStorage.setItem("erp_store_state", JSON.stringify(stateBeforeReset));
-      } catch {
-        // IndexedDB backup remains available.
-      }
-      await erpStore.saveToIDB?.(stateBeforeReset);
-      erpStore.notify();
-      const latest = await pullGlobalErpStateFromSupabase({ force: true });
-      if (latest.ok) setPendingOfflineChanges(true);
-      return { executed: false };
-    }
-
-    // Global reset snapshot is committed against the exact cloud revision. Only now
-    // clean the legacy transactional tables and stamp the one-time marker.
-    const NIL_UUID = "00000000-0000-0000-0000-000000000000";
-    await Promise.allSettled([
-      supabase.from("orders").delete().neq("id", NIL_UUID),
-      supabase.from("shift_audit_logs").delete().neq("id", NIL_UUID),
-      supabase.from("inventory_transactions").delete().neq("id", NIL_UUID),
-      supabase.from("tables").update({ status: "available" } as any).neq("id", NIL_UUID),
-    ]);
-
-    const cleanPayload = buildCompactErpPayload();
-    const nowIso = new Date().toISOString();
-    await Promise.allSettled([
-      (supabase as any).from("erp_store_state").delete().eq("id", "default"),
-      (supabase as any).from("erp_store_state").upsert(
-        {
-          id: GOLIVE_RESET_CLOUD_MARKER_ID,
-          state: {
-            executed: true,
-            executed_at: nowIso,
-            executed_by: session.user.id,
-            productionResetEpoch: resetResult.productionResetEpoch,
-            primaryEmployeeId: MAHMOUD_HENDAM_EMPLOYEE_ID,
-            linkedUserId: primaryProfile?.id || session.user.id,
-          },
-          updated_at: nowIso,
-          updated_by: session.user.id,
-        },
-        { onConflict: "id" },
-      ),
-      pushUsersDirectorySnapshotToSupabase(
-        erpStore.getUsers(),
-        erpStore.getState().userPermissions,
-      ),
-    ]);
-
-    // 4. Broadcast clean Go-Live payload to all open Vercel / AI Studio tabs immediately
-    await sendRealtimeBroadcast("erp_sync", cleanPayload);
     cloudGoLiveResetChecked = true;
-    broadcastAppSync();
-    if (activeQueryClient) {
-      activeQueryClient.invalidateQueries();
-    }
-
     return {
-      executed: true,
+      executed: false,
       linkedUserEmail: primaryProfile?.email || session.user.email || null,
     };
   } catch (err) {
-    console.warn("[AppSync] Cloud Go-Live reset notice:", err);
+    console.warn("[AppSync] Retired Go-Live reset was safely skipped:", err);
     return { executed: false };
   }
 }
@@ -1822,6 +1664,10 @@ export async function executeCloudGoLiveReset(options?: { force?: boolean }): Pr
  * Purges ALL bloated users-directory sync rows from `shift_audit_logs` AND deletes all
  * test operations, orders, inventory transactions, shifts, vouchers, journals, and shift_logs
  * strictly prior to `cutoffDate` (default `2026-12-04`) across both local storage and Supabase.
+ */
+/**
+ * The historical pre-Dec-04 purge is retired. Keep this compatibility export
+ * as a no-op so old clients or automatic sync startup cannot delete transactions.
  */
 export async function executeCloudPreDec4Cleanup(options?: {
   cutoffDate?: string;
@@ -1835,132 +1681,13 @@ export async function executeCloudPreDec4Cleanup(options?: {
   const cutoffDate = /^\d{4}-\d{2}-\d{2}$/.test(String(options?.cutoffDate || "").trim())
     ? String(options?.cutoffDate).trim()
     : "2026-12-04";
-  const cutoffIso = `${cutoffDate}T00:00:00.000Z`;
-
-  try {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
-
-    if (!options?.force) {
-      const localState = erpStore.getState() as any;
-      if (localState?.pre_dec4_cleanup_2026_12_04 && cloudPreDec4CleanupChecked) {
-        return { executed: false, cutoffDate, localRemoved: 0, cloudPurged: false };
-      }
-      if (session?.user?.id) {
-        const { data: markerRow } = await (supabase as any)
-          .from("erp_store_state")
-          .select("id")
-          .eq("id", PRE_DEC4_CLEANUP_CLOUD_MARKER_ID)
-          .maybeSingle();
-        if (markerRow?.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID) {
-          cloudPreDec4CleanupChecked = true;
-          if (!localState?.pre_dec4_cleanup_2026_12_04) {
-            erpStore.purgeOperationsBeforeDate(cutoffDate, { save: true });
-          }
-          return { executed: false, cutoffDate, localRemoved: 0, cloudPurged: false };
-        }
-      }
-    }
-
-    // 1. Purge local operational records prior to cutoffDate + legacy shift_log bloat
-    const localSummary = erpStore.purgeOperationsBeforeDate(cutoffDate, { save: true });
-
-    let cloudPurged = false;
-    if (session?.user?.id) {
-      // 2. Commit the purged snapshot using the same revision guard. If another device
-      // changes the cloud while cleanup is running, re-read and merge before retrying.
-      let protectedWrite: GlobalPushResult | null = null;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        protectedWrite = await pushGlobalErpStateToSupabase({ force: true });
-        if (protectedWrite.ok) break;
-        if (!protectedWrite.conflict) break;
-
-        const refreshed = await pullGlobalErpStateFromSupabase({ force: true });
-        if (!refreshed.ok) break;
-        erpStore.purgeOperationsBeforeDate(cutoffDate, { save: true });
-      }
-
-      if (!protectedWrite?.ok) {
-        setPendingOfflineChanges(true);
-        emitSyncStatusChanged();
-        return {
-          executed: false,
-          cutoffDate,
-          localRemoved: localSummary.totalRemoved,
-          cloudPurged: false,
-        };
-      }
-
-      // The shared ERP snapshot is now safely committed. Apply the legacy SQL cleanup
-      // and marker only after that confirmation.
-      const results = await Promise.allSettled([
-        supabase
-          .from("shift_audit_logs")
-          .delete()
-          .eq("shift_id", "GLOBAL_USERS_DIRECTORY_SYNC_V1"),
-        supabase
-          .from("shift_audit_logs")
-          .delete()
-          .eq("shift_number", "USERS_DIRECTORY_SYNC"),
-        supabase
-          .from("shift_audit_logs")
-          .delete()
-          .eq("cashier_name", "UsersDirectorySync"),
-        supabase.from("shift_audit_logs").delete().lt("created_at", cutoffIso),
-        supabase.from("orders").delete().lt("created_at", cutoffIso),
-        supabase.from("inventory_transactions").delete().lt("created_at", cutoffIso),
-      ]);
-
-      cloudPurged = results.some(
-        (r) => r.status === "fulfilled" && !(r.value as any)?.error,
-      );
-
-      const cleanPayload = buildCompactErpPayload();
-      const nowIso = new Date().toISOString();
-      await Promise.allSettled([
-        (supabase as any).from("erp_store_state").delete().eq("id", "default"),
-        (supabase as any).from("erp_store_state").upsert(
-          {
-            id: PRE_DEC4_CLEANUP_CLOUD_MARKER_ID,
-            state: {
-              executed: true,
-              cutoffDate,
-              cutoffIso,
-              executed_at: nowIso,
-              executed_by: session.user.id,
-              localRemoved: localSummary.totalRemoved,
-            },
-            updated_at: nowIso,
-            updated_by: session.user.id,
-          },
-          { onConflict: "id" },
-        ),
-        pushUsersDirectorySnapshotToSupabase(
-          erpStore.getUsers(),
-          erpStore.getState().userPermissions,
-        ),
-      ]);
-
-      await sendRealtimeBroadcast("erp_sync", cleanPayload);
-    }
-
-    cloudPreDec4CleanupChecked = true;
-    broadcastAppSync();
-    if (activeQueryClient) {
-      activeQueryClient.invalidateQueries();
-    }
-
-    return {
-      executed: true,
-      cutoffDate,
-      localRemoved: localSummary.totalRemoved,
-      cloudPurged,
-    };
-  } catch (err) {
-    console.warn("[AppSync] Pre-Dec4 cleanup notice:", err);
-    return { executed: false, cutoffDate, localRemoved: 0, cloudPurged: false };
-  }
+  cloudPreDec4CleanupChecked = true;
+  return {
+    executed: false,
+    cutoffDate,
+    localRemoved: 0,
+    cloudPurged: false,
+  };
 }
 
 /**
