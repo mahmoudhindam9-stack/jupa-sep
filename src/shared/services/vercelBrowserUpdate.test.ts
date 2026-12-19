@@ -66,7 +66,8 @@ describe("Vercel browser updater deployment verification", () => {
   it("uses Jupa Sep for the default restaurant QR menu URL", () => {
     const captainRoute = fs.readFileSync("src/routes/captain.tsx", "utf8");
     expect(captainRoute).toContain('const DEFAULT_CUSTOMER_MENU_URL = "https://jupa-sep.vercel.app";');
-    expect(captainRoute).not.toContain('const DEFAULT_CUSTOMER_MENU_URL = "https://juba-aug.vercel.app";');
+    expect(captainRoute).toContain('placeholder="https://jupa-sep.vercel.app"');
+    expect(captainRoute).not.toContain("https://juba-aug.vercel.app");
   });
 
   it("deploys only main to Vercel to preserve the daily deployment quota", () => {

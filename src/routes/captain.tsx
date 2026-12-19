@@ -2179,7 +2179,7 @@ function CaptainPage() {
                             );
                           }
                         }}
-                        placeholder="https://juba-aug.vercel.app"
+                        placeholder="https://jupa-sep.vercel.app"
                         className="h-8 text-xs font-mono"
                       />
                     </div>
