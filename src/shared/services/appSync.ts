@@ -795,6 +795,17 @@ export function applyIncomingErpPayload(
             (a: any) => a?.code && !mergedDeletedEntities.accounts?.[String(a.code)],
           );
 
+    const archivedTreasuryAccountCodes = new Set(
+      (mergedTreasuries || [])
+        .filter((treasury: any) => treasury?.deleted && treasury?.account_code)
+        .map((treasury: any) => String(treasury.account_code)),
+    );
+    const normalizedAccounts = (mergedAccounts || []).map((account: any) =>
+      archivedTreasuryAccountCodes.has(String(account?.code || ""))
+        ? { ...account, status: "inactive" }
+        : account,
+    );
+
     const mergedSuppliers = isAuthoritativeResetOverride
       ? Array.isArray(incoming.suppliers)
         ? incoming.suppliers
@@ -1140,7 +1151,7 @@ export function applyIncomingErpPayload(
         current.pre_dec4_cleanup_2026_12_04 || incoming.pre_dec4_cleanup_2026_12_04,
       ),
       deletedEntities: mergedDeletedEntities,
-      accounts: mergedAccounts,
+      accounts: normalizedAccounts,
       employees: mergedEmployees,
       deletedEmployeeIds: Array.from(deletedEmpIds),
       users: mergedUsers,
