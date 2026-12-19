@@ -22,6 +22,7 @@ import {
   Calculator,
   Percent,
   Truck,
+  Network,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -50,6 +51,12 @@ import {
   DEFAULT_RECEIPT_SETTINGS,
 } from "@/shared/services/receiptSettings";
 import { printerService } from "@/shared/services/printerService";
+import {
+  getNetworkCashDrawerSettings,
+  saveNetworkCashDrawerSettings,
+  testNetworkCashDrawer,
+  type NetworkCashDrawerSettings,
+} from "@/shared/services/cashDrawerService";
 
 export const Route = createFileRoute("/admin/receipts")({
   head: () => ({
@@ -66,6 +73,10 @@ function ReceiptDesignerPage() {
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [activeTab, setActiveTab] = useState("sales");
   const [isPrinterConnected, setIsPrinterConnected] = useState(false);
+  const [cashDrawerSettings, setCashDrawerSettings] = useState<NetworkCashDrawerSettings>(
+    () => getNetworkCashDrawerSettings(),
+  );
+  const [isCashDrawerTesting, setIsCashDrawerTesting] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
 
   useEffect(() => {
@@ -108,6 +119,27 @@ function ReceiptDesignerPage() {
       await printerService.disconnectPrinter();
     } else {
       await printerService.connectThermalPrinter();
+    }
+  };
+
+  const updateCashDrawerSettings = (patch: Partial<NetworkCashDrawerSettings>) => {
+    const next = saveNetworkCashDrawerSettings({ ...cashDrawerSettings, ...patch });
+    setCashDrawerSettings(next);
+  };
+
+  const handleCashDrawerTest = async () => {
+    setIsCashDrawerTesting(true);
+    try {
+      const result = await testNetworkCashDrawer(cashDrawerSettings);
+      if (result.success) {
+        toast.success("تم إرسال أمر فتح تجريبي إلى درج الكاشير.");
+      } else {
+        toast.error(result.message);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذر اختبار درج الكاشير.");
+    } finally {
+      setIsCashDrawerTesting(false);
     }
   };
 
@@ -206,6 +238,97 @@ function ReceiptDesignerPage() {
           </div>
         )}
       </div>
+
+      <Card
+        data-testid="cash-drawer-network-settings"
+        className="rounded-2xl border-border/70 shadow-sm overflow-hidden"
+      >
+        <CardHeader className="bg-muted/40 border-b border-border/60 pb-3">
+          <CardTitle className="text-base font-black flex items-center gap-2">
+            <Network className="w-5 h-5 text-primary" />
+            فتح درج الكاشير عبر الشبكة
+          </CardTitle>
+          <p className="text-xs text-muted-foreground leading-6">
+            إعداد محلي لهذا الجهاز فقط. أدخل عنوان IP للطابعة الحرارية المتصلة بالشبكة، ويجب أن يكون درج النقد موصولاً بالطابعة من منفذ درج النقد RJ11/RJ12.
+          </p>
+        </CardHeader>
+        <CardContent className="p-4 sm:p-5 space-y-4">
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-border/70 bg-muted/20 p-3">
+            <div className="space-y-1">
+              <Label className="text-sm font-black">فتح الدرج تلقائياً بعد إتمام البيع</Label>
+              <p className="text-[11px] text-muted-foreground">
+                يفتح مرة واحدة بعد نجاح عملية البيع في كاشير المطعم أو الحديقة.
+              </p>
+            </div>
+            <Switch
+              checked={cashDrawerSettings.enabled}
+              onCheckedChange={(checked) => updateCashDrawerSettings({ enabled: checked })}
+              aria-label="تفعيل فتح درج الكاشير تلقائياً"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="space-y-1.5 sm:col-span-1">
+              <Label htmlFor="cash-drawer-host" className="text-xs font-bold">عنوان IP للطابعة</Label>
+              <Input
+                id="cash-drawer-host"
+                value={cashDrawerSettings.host}
+                onChange={(event) => updateCashDrawerSettings({ host: event.target.value })}
+                placeholder="192.168.1.100"
+                dir="ltr"
+                inputMode="decimal"
+                autoComplete="off"
+                className="font-mono text-left"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="cash-drawer-port" className="text-xs font-bold">منفذ الشبكة (TCP)</Label>
+              <Input
+                id="cash-drawer-port"
+                type="number"
+                min={1}
+                max={65535}
+                value={cashDrawerSettings.port}
+                onChange={(event) =>
+                  updateCashDrawerSettings({ port: Number(event.target.value) || 9100 })
+                }
+                dir="ltr"
+                className="font-mono text-left"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="cash-drawer-pin" className="text-xs font-bold">مخرج درج النقد</Label>
+              <select
+                id="cash-drawer-pin"
+                value={cashDrawerSettings.drawerPin}
+                onChange={(event) =>
+                  updateCashDrawerSettings({ drawerPin: Number(event.target.value) === 1 ? 1 : 0 })
+                }
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm font-bold"
+              >
+                <option value={0}>خرج 1 (Pin 0)</option>
+                <option value={1}>خرج 2 (Pin 1)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-[11px] text-muted-foreground leading-5 max-w-2xl">
+              المنفذ الافتراضي 9100 وأمر الفتح ESC/POS. هذه الميزة تعمل من نسخة Windows المحلية؛ المتصفح على Vercel لا يستطيع فتح اتصال TCP مباشر بأجهزة الشبكة المحلية.
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleCashDrawerTest}
+              disabled={isCashDrawerTesting || !cashDrawerSettings.host.trim()}
+              className="rounded-xl font-bold gap-2 shrink-0"
+            >
+              <Network size={15} />
+              {isCashDrawerTesting ? "جارٍ الاختبار..." : "اختبار فتح الدرج"}
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Main Grid Layout: Form Controls (Left/Center) & Live Preview Sticky (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">

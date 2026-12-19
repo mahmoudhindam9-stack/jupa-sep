@@ -53,6 +53,7 @@ import { RestaurantShiftLauncherModal } from "@/components/restaurant/Restaurant
 import { RestaurantShiftClosingReportModal } from "@/components/restaurant/RestaurantShiftClosingReportModal";
 import { RestaurantCashierTreasuryModal } from "@/components/restaurant/RestaurantCashierTreasuryModal";
 import { printerService } from "@/shared/services/printerService";
+import { openCashDrawerForCompletedSale } from "@/shared/services/cashDrawerService";
 import { buildDreamParkJubaLogoSvg } from "@/shared/utils/dreamParkLogo";
 import * as XLSX from "xlsx";
 import { useSettings, translations } from "@/hooks/use-settings";
@@ -1635,6 +1636,8 @@ function Index() {
       }
 
       const completedOrderId = (order as CompletedOrder & { id?: string })?.id || null;
+      // Trigger the network cash drawer only after the sale mutation has succeeded.
+      void openCashDrawerForCompletedSale("restaurant", String(order.order_number));
       tableOrdersStore.completeCashierOrder({
         orderId: activeTableOrderId || completedOrderId,
         kitchenOrderId: activeTableKitchenOrderId || completedOrderId,

@@ -95,6 +95,7 @@ import {
 } from "@/shared/services/userAuthorization";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
 import { printerService } from "@/shared/services/printerService";
+import { openCashDrawerForCompletedSale } from "@/shared/services/cashDrawerService";
 import { RestocashLogo } from "@/components/RestocashLogo";
 import { ChefDishIcon } from "@/components/icons/ChefDishIcon";
 import { ParkShiftLauncherModal } from "@/components/mall/ParkShiftLauncherModal";
@@ -606,6 +607,9 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
           employeeDiscountUsd > 0 ? discountCalc.employeeTargetItemName || undefined : undefined,
         cash_settlement: cashSettlement,
       });
+
+      // The synchronous sale call completed successfully; now pulse the network drawer once.
+      void openCashDrawerForCompletedSale("park", String(res.transaction?.tx_number || ""));
 
       if (resolvedEmployeeName && employeeDiscountUsd > 0) {
         recordEmployeeDailyDiscountUsage({
