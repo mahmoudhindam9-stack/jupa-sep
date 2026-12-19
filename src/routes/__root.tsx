@@ -244,11 +244,11 @@ function RootComponent() {
           .keys()
           .then(async (keys) => {
             const stale = keys.filter(
-              (k) => k.startsWith("restocash-erp-offline-") && k !== "restocash-erp-offline-v10",
+              (k) => k.startsWith("restocash-erp-offline-") && k !== "restocash-erp-offline-v11",
             );
             if (stale.length > 0) {
               await Promise.all(stale.map((k) => window.caches.delete(k)));
-              const reloadGuardKey = "restocash_sw_v10_purged";
+              const reloadGuardKey = "restocash_sw_v11_purged";
               if (!window.sessionStorage.getItem(reloadGuardKey)) {
                 window.sessionStorage.setItem(reloadGuardKey, "1");
                 window.location.reload();
@@ -260,7 +260,7 @@ function RootComponent() {
       if ("serviceWorker" in navigator && window.isSecureContext) {
         navigator.serviceWorker.addEventListener("message", (event) => {
           if (event.data?.type === "RESTOCASH_SW_PURGED_RELOAD") {
-            const reloadGuardKey = "restocash_sw_v10_purged";
+            const reloadGuardKey = "restocash_sw_v11_purged";
             if (!window.sessionStorage.getItem(reloadGuardKey)) {
               window.sessionStorage.setItem(reloadGuardKey, "1");
               window.location.reload();
@@ -268,7 +268,7 @@ function RootComponent() {
           }
         });
         navigator.serviceWorker
-          .register("/sw.js?v=10", { scope: "/", updateViaCache: "none" })
+          .register("/sw.js?v=11", { scope: "/", updateViaCache: "none" })
           .then((reg) => {
             reg.update().catch(() => {});
           })
