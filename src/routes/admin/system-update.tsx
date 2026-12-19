@@ -572,7 +572,7 @@ function SystemUpdatePage() {
     const updated = githubUpdateService.saveSettings({ autoCheck: enabled });
     setUpdateSettings(updated);
     toast({
-      title: enabled ? "تم تفعيل التحديث التلقائي" : "تم تعطيل التحديث التلقائي",
+      title: enabled ? "تم تفعيل تنبيه التحديثات" : "تم تعطيل تنبيه التحديثات",
       description: enabled
         ? "سيتم فحص رقم الإصدار وعرض تنبيه فقط؛ لن يتم سحب أو استبدال ملفات المصدر تلقائياً"
         : "يمكنك دائماً البحث عن التحديثات يدوياً بالضغط على زر البحث عن التحديثات",
