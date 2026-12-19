@@ -122,7 +122,8 @@ export function AccountsPage() {
   // Filtering & View state
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedType, setSelectedType] = useState<string>("all");
-  const [selectedStatus, setSelectedStatus] = useState<string>("all");
+  // Show only active accounts by default; archived accounts remain available via the status filter.
+  const [selectedStatus, setSelectedStatus] = useState<string>("active");
   const [selectedLevel, setSelectedLevel] = useState<string>("all");
   const [viewMode, setViewMode] = useState<"tree" | "table">("tree");
 

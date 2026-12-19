@@ -40,13 +40,22 @@ jobs:
           ! grep -q "/api/check-update" installer/launch-linux.sh
           ! grep -q "git reset --hard" installer/run-local-server.mjs
           bash -n installer/launch-linux.sh
+      - name: Validate offline shell and build tooling syntax
+        run: |
+          node --check public/sw.js
+          node --check scripts/build-complete.js
       - name: Employee custody and inventory receipt regression tests
         run: npm test -- --run src/shared/services/employeeCustody.test.ts
+      - name: Offline menu, recipe, and warehouse regression tests
+        run: npm test -- --run src/features/menu/data/menuWarehousePosLink.test.ts
       - name: Production reset and legacy snapshot data-retention regression tests
         run: npm test -- --run src/shared/services/productionGoLiveReset.test.ts
       - name: Desktop sync and manual updater safety regression tests
         run: npm test -- --run src/shared/services/desktopSyncAndUpdate.test.ts
-      - name: Production build (generates the latest TanStack route tree)
+      - name: Production build (generates the latest TanStack route tree and offline bundle manifest)
         run: npm run build
+      - name: Verify every lazy application bundle is listed for offline installation
+        run: |
+          node -e 'const fs=require("node:fs");const p="dist/offline-precache.json";if(!fs.existsSync(p))throw new Error("offline-precache.json was not generated");const m=JSON.parse(fs.readFileSync(p,"utf8"));if(!Array.isArray(m.assets)||!m.assets.some(x=>x.endsWith(".js"))||!m.assets.some(x=>x.endsWith(".css")))throw new Error("Offline app bundle manifest is incomplete");console.log("Offline precache assets:",m.assets.length)'
       - name: TypeScript typecheck
         run: npm run typecheck

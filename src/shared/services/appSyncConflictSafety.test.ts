@@ -170,6 +170,176 @@ describe("global ERP snapshot conflict safety", () => {
     );
   });
 
+  it("keeps archived soft-deleted treasuries when restoring a local snapshot", () => {
+    const deletedAt = Date.parse("2026-12-16T10:00:00.000Z");
+    const localTombstones = Object.fromEntries(
+      Array.from({ length: 25 }, (_, index) => [`treasury-${index + 1}`, deletedAt]),
+    );
+    const snapshot = {
+      ...(erpStore.getDefaultState() as any),
+      treasuries: [
+        {
+          id: "tr-1",
+          name_ar: "خزينة الكاشير",
+          account_code: "13010130",
+          deleted: false,
+          updated_at: "2026-12-18T10:00:00.000Z",
+        },
+        ...Array.from({ length: 27 }, (_, index) => ({
+          id: `treasury-${index + 1}`,
+          name_ar: `Treasury ${index + 1}`,
+          deleted: index < 25,
+          updated_at: index < 25 ? "2026-12-15T10:00:00.000Z" : "2026-12-18T10:00:00.000Z",
+        })),
+      ],
+      deletedEntities: { treasuries: localTombstones },
+    };
+    localStorage.setItem("erp_store_state", JSON.stringify(snapshot));
+
+    const restored = erpStore.loadState() as any;
+    const snapshotTreasuryIds = new Set(snapshot.treasuries.map((item: any) => item.id));
+    const restoredSnapshotRows = restored.treasuries.filter((item: any) => snapshotTreasuryIds.has(item.id));
+    expect(restoredSnapshotRows).toHaveLength(snapshot.treasuries.length);
+    expect(restoredSnapshotRows.filter((item: any) => item.deleted)).toHaveLength(25);
+    expect(new Set(restored.treasuries.map((item: any) => item.id)).size).toBe(restored.treasuries.length);
+    expect(restoredSnapshotRows.some((item: any) => item.id === "treasury-1" && item.deleted)).toBe(true);
+  });
+
+  it("keeps a deleted treasury ledger account inactive through direct account edits", () => {
+    const previousState = erpStore.state;
+    const fresh = erpStore.getDefaultState() as any;
+    fresh.treasuries = [
+      {
+        id: "archived-treasury",
+        account_code: "13010156",
+        deleted: true,
+        balance: 635000,
+      },
+    ];
+    fresh.accounts = [
+      {
+        code: "13010156",
+        name_ar: "خزينة سوداني مؤرشفة",
+        type: "asset",
+        level: 4,
+        parent_code: "13010",
+        balance: 635000,
+        initial_balance: 0,
+        status: "inactive",
+        system_binding: "cash_treasury",
+      },
+    ];
+    erpStore.state = fresh;
+
+    try {
+      erpStore.updateAccountStatus("13010156", "active");
+      expect(erpStore.state.accounts[0].status).toBe("inactive");
+
+      erpStore.updateAccount("13010156", {
+        name_ar: "خزينة مؤرشفة بعد تعديل الاسم",
+        status: "active",
+      });
+      expect(erpStore.state.accounts[0].status).toBe("inactive");
+
+      expect(() =>
+        erpStore.updateAccount("13010156", { code: "13010999" }),
+      ).toThrow("لا يمكن تغيير كود حساب خزينة مؤرشفة");
+
+      // A code that is also referenced by an active treasury is not globally archived.
+      erpStore.state.treasuries.push({
+        id: "active-treasury-same-code",
+        account_code: "13010156",
+        deleted: false,
+        balance: 0,
+      } as any);
+      erpStore.updateAccountStatus("13010156", "active");
+      expect(erpStore.state.accounts[0].status).toBe("active");
+    } finally {
+      erpStore.state = previousState;
+      localStorage.removeItem("erp_store_state");
+    }
+  });
+
+  it("retains soft-deleted treasury rows when older local tombstones meet the cloud snapshot", async () => {
+    const deletedAt = Date.parse("2026-12-16T10:00:00.000Z");
+    const localTombstones = Object.fromEntries(
+      Array.from({ length: 25 }, (_, index) => [`treasury-${index + 1}`, deletedAt]),
+    );
+    const fresh = erpStore.getDefaultState() as any;
+    fresh._updatedAt = Date.now() - 10_000;
+    fresh.productionResetEpoch = Number(fresh.productionResetEpoch || 0);
+    fresh.treasuries = [];
+    fresh.deletedEntities = { treasuries: localTombstones };
+    erpStore.state = fresh;
+
+    const cloudTreasuries = Array.from({ length: 28 }, (_, index) => ({
+      id: `treasury-${index + 1}`,
+      name_ar: `Treasury ${index + 1}`,
+      deleted: index < 25,
+      updated_at: index < 25 ? "2026-12-15T10:00:00.000Z" : "2026-12-18T10:00:00.000Z",
+    }));
+    database.row = {
+      id: "global_erp_state",
+      updated_at: "2026-12-18T10:00:00.000Z",
+      state: {
+        _updatedAt: Date.now() - 5_000,
+        productionResetEpoch: Number(fresh.productionResetEpoch || 0),
+        deletedEntities: {},
+        treasuries: cloudTreasuries,
+      },
+    };
+
+    const pulled = await pullGlobalErpStateFromSupabase({ force: true });
+    expect(pulled.ok).toBe(true);
+
+    const mergedTreasuries = erpStore.getState().treasuries as any[];
+    expect(mergedTreasuries).toHaveLength(28);
+    expect(mergedTreasuries.filter((item) => item.deleted)).toHaveLength(25);
+    expect(mergedTreasuries.some((item) => item.id === "treasury-1" && item.deleted)).toBe(true);
+    expect(mergedTreasuries.some((item) => item.id === "treasury-28" && !item.deleted)).toBe(true);
+
+    const pushed = await pushGlobalErpStateToSupabase({ force: true });
+    expect(pushed.ok).toBe(true);
+    expect(database.row.state.treasuries).toHaveLength(28);
+    expect(database.row.state.treasuries.filter((item: any) => item.deleted)).toHaveLength(25);
+  });
+
+  it("treats the database full-snapshot retention guard as a retryable conflict", async () => {
+    database.row = {
+      id: "global_erp_state",
+      updated_at: "2026-12-18T10:00:00.000Z",
+      state: {
+        _updatedAt: Date.now() - 5_000,
+        productionResetEpoch: Number((erpStore.getState() as any).productionResetEpoch || 0),
+        deletedEntities: {},
+        treasuries: [{ id: "treasury-from-cloud", deleted: true }],
+      },
+    };
+    const pulled = await pullGlobalErpStateFromSupabase({ force: true });
+    expect(pulled.ok).toBe(true);
+
+    mockFrom.mockImplementationOnce(() => {
+      const builder: any = {};
+      builder.update = vi.fn(() => builder);
+      builder.eq = vi.fn(() => builder);
+      builder.is = vi.fn(() => builder);
+      builder.select = vi.fn(() => builder);
+      builder.maybeSingle = vi.fn(async () => ({
+        data: null,
+        error: {
+          code: "23514",
+          message:
+            'Blocked possible stale/full-state overwrite: key "treasuries" would shrink from 28 to 3.',
+        },
+      }));
+      return builder;
+    });
+
+    const rejected = await pushGlobalErpStateToSupabase({ force: true });
+    expect(rejected.ok).toBe(false);
+    expect(rejected.conflict).toBe(true);
+  });
+
   it("rejects a stale revision, pulls the concurrent update, and saves the merged result", async () => {
     database.row = {
       id: "global_erp_state",

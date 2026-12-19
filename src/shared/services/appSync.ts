@@ -754,7 +754,9 @@ export function applyIncomingErpPayload(
     const mergedTreasuries = isAuthoritativeResetOverride
       ? Array.isArray(incoming.treasuries)
         ? incoming.treasuries.filter(
-            (t: any) => t?.id && !mergedDeletedEntities.treasuries?.[String(t.id)],
+            (t: any) =>
+              t?.id &&
+              (!mergedDeletedEntities.treasuries?.[String(t.id)] || Boolean(t.deleted)),
           )
         : current.treasuries || []
       : mergeById(
@@ -762,7 +764,13 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.treasuries) ? incoming.treasuries : [],
           new Set(),
           undefined,
-          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.treasuries },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.treasuries,
+            // Keep archived soft-deleted treasury rows in the snapshot while keeping them inactive.
+            // This prevents older local tombstones from hiding cloud history and shrinking full-state uploads.
+            preserveSoftDeleted: true,
+          },
         );
 
     const mergedAccounts = isAuthoritativeResetOverride
@@ -786,6 +794,25 @@ export function applyIncomingErpPayload(
         : (current.accounts || []).filter(
             (a: any) => a?.code && !mergedDeletedEntities.accounts?.[String(a.code)],
           );
+
+    const archivedTreasuryAccountCodes = new Set(
+      (mergedTreasuries || [])
+        .filter(
+          (treasury: any) =>
+            treasury?.deleted &&
+            treasury?.account_code &&
+            !(mergedTreasuries || []).some(
+              (candidate: any) =>
+                candidate?.account_code === treasury.account_code && !candidate?.deleted,
+            ),
+        )
+        .map((treasury: any) => String(treasury.account_code)),
+    );
+    const normalizedAccounts = (mergedAccounts || []).map((account: any) =>
+      archivedTreasuryAccountCodes.has(String(account?.code || ""))
+        ? { ...account, status: "inactive" }
+        : account,
+    );
 
     const mergedSuppliers = isAuthoritativeResetOverride
       ? Array.isArray(incoming.suppliers)
@@ -1132,7 +1159,7 @@ export function applyIncomingErpPayload(
         current.pre_dec4_cleanup_2026_12_04 || incoming.pre_dec4_cleanup_2026_12_04,
       ),
       deletedEntities: mergedDeletedEntities,
-      accounts: mergedAccounts,
+      accounts: normalizedAccounts,
       employees: mergedEmployees,
       deletedEmployeeIds: Array.from(deletedEmpIds),
       users: mergedUsers,
@@ -1377,7 +1404,9 @@ export async function pushGlobalErpStateToSupabase(
           error.code === "PGRST116" ||
           error.code === "40001" ||
           errorMessage.includes("ERP_SYNC_STALE_SNAPSHOT_REJECTED") ||
-          errorMessage.includes("ERP_SYNC_EMPTY_SNAPSHOT_REJECTED");
+          errorMessage.includes("ERP_SYNC_EMPTY_SNAPSHOT_REJECTED") ||
+          // The database retention guard also signals a stale/truncated full snapshot with 23514.
+          errorMessage.includes("Blocked possible stale/full-state overwrite");
         console.warn("[AppSync] Conditional cloud ERP update failed:", error.message || error.code || "Unknown Supabase error");
         return {
           ok: false,
@@ -1788,6 +1817,12 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     }
     const didPull = initialPull.applied;
 
+    // Replay queued POS orders only after the newest cloud snapshot has been read.
+    // Each operation is idempotent by order ID and remains queued when not confirmed.
+    if (isNavigatorOnline()) {
+      await tableOrdersStore.flushOfflineOrderQueue();
+    }
+
     // 0. One-time cleanup runs only after the current cloud snapshot has been merged locally.
     if (!cloudGoLiveResetChecked || options?.manual) {
       await executeCloudGoLiveReset({ force: false });
@@ -2061,6 +2096,8 @@ export function createAppSync(queryClient: QueryClient) {
   };
   const onOnline = () => {
     emitSyncStatusChanged();
+    window.dispatchEvent(new Event("restocash-flush-menu-sync"));
+    window.dispatchEvent(new Event("restocash-flush-offline-orders"));
     if (!isRealtimeSubscribed) {
       scheduleRealtimeReconnect("network restored");
     }
@@ -2088,6 +2125,8 @@ export function createAppSync(queryClient: QueryClient) {
     const hasQueuedLocalWork = hasLocalUnsyncedMutation || hasPendingOfflineChanges();
     if (session?.user?.id && (event === "INITIAL_SESSION" || event === "SIGNED_IN" || hasQueuedLocalWork)) {
       window.setTimeout(() => {
+        window.dispatchEvent(new Event("restocash-flush-menu-sync"));
+        window.dispatchEvent(new Event("restocash-flush-offline-orders"));
         void syncNowWithCloud().catch((error) => {
           console.warn("[AppSync] Sync after authentication restoration failed:", error);
           setPendingOfflineChanges(true);
@@ -2406,6 +2445,13 @@ export const DESKTOP_VAULT_EXTRA_KEYS = [
   "restocash_users_directory_v1",
   "restocash_deleted_usernames_v1",
   "restocash_settings_v1",
+  "local_custom_menu_items",
+  "local_deleted_menu_items",
+  "local_custom_categories",
+  "local_deleted_categories",
+  "local_menu_ingredients",
+  "local_inventory_tracking",
+  "restocash_offline_menu_sync_v1",
 ];
 
 /**

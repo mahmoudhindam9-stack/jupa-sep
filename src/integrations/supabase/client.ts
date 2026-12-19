@@ -73,7 +73,7 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
     }
 
     // Prevent any Supabase request from hanging indefinitely when offline or unreachable
-    const TIMEOUT_MS = 10_000;
+    const TIMEOUT_MS = 6_000;
     const controller = new AbortController();
     const existingSignal = init?.signal;
     if (existingSignal) {

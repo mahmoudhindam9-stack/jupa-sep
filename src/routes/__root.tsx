@@ -237,30 +237,14 @@ function RootComponent() {
     } catch {
       // ignore
     }
-    // Register offline-first Service Worker and purge any legacy cache-first buckets (< v10)
+    // Register the new offline-first worker. The previous cache is retained until
+    // the new worker has installed and precached its complete app shell; the worker's
+    // activate handler removes old cache versions only after that handoff succeeds.
     if (typeof window !== "undefined") {
-      if ("caches" in window) {
-        window.caches
-          .keys()
-          .then(async (keys) => {
-            const stale = keys.filter(
-              (k) => k.startsWith("restocash-erp-offline-") && k !== "restocash-erp-offline-v10",
-            );
-            if (stale.length > 0) {
-              await Promise.all(stale.map((k) => window.caches.delete(k)));
-              const reloadGuardKey = "restocash_sw_v10_purged";
-              if (!window.sessionStorage.getItem(reloadGuardKey)) {
-                window.sessionStorage.setItem(reloadGuardKey, "1");
-                window.location.reload();
-              }
-            }
-          })
-          .catch(() => {});
-      }
       if ("serviceWorker" in navigator && window.isSecureContext) {
         navigator.serviceWorker.addEventListener("message", (event) => {
           if (event.data?.type === "RESTOCASH_SW_PURGED_RELOAD") {
-            const reloadGuardKey = "restocash_sw_v10_purged";
+            const reloadGuardKey = "restocash_sw_v11_purged";
             if (!window.sessionStorage.getItem(reloadGuardKey)) {
               window.sessionStorage.setItem(reloadGuardKey, "1");
               window.location.reload();
@@ -268,7 +252,7 @@ function RootComponent() {
           }
         });
         navigator.serviceWorker
-          .register("/sw.js?v=10", { scope: "/", updateViaCache: "none" })
+          .register("/sw.js?v=11", { scope: "/", updateViaCache: "none" })
           .then((reg) => {
             reg.update().catch(() => {});
           })
