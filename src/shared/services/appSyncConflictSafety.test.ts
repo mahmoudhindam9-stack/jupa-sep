@@ -170,6 +170,29 @@ describe("global ERP snapshot conflict safety", () => {
     );
   });
 
+  it("keeps archived soft-deleted treasuries when restoring a local snapshot", () => {
+    const deletedAt = Date.parse("2026-12-16T10:00:00.000Z");
+    const localTombstones = Object.fromEntries(
+      Array.from({ length: 25 }, (_, index) => [`treasury-${index + 1}`, deletedAt]),
+    );
+    const snapshot = {
+      ...(erpStore.getDefaultState() as any),
+      treasuries: Array.from({ length: 28 }, (_, index) => ({
+        id: `treasury-${index + 1}`,
+        name_ar: `Treasury ${index + 1}`,
+        deleted: index < 25,
+        updated_at: index < 25 ? "2026-12-15T10:00:00.000Z" : "2026-12-18T10:00:00.000Z",
+      })),
+      deletedEntities: { treasuries: localTombstones },
+    };
+    localStorage.setItem("erp_store_state", JSON.stringify(snapshot));
+
+    const restored = erpStore.loadState() as any;
+    expect(restored.treasuries).toHaveLength(28);
+    expect(restored.treasuries.filter((item: any) => item.deleted)).toHaveLength(25);
+    expect(restored.treasuries.some((item: any) => item.id === "treasury-1" && item.deleted)).toBe(true);
+  });
+
   it("retains soft-deleted treasury rows when older local tombstones meet the cloud snapshot", async () => {
     const deletedAt = Date.parse("2026-12-16T10:00:00.000Z");
     const localTombstones = Object.fromEntries(
