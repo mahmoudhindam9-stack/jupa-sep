@@ -54,6 +54,15 @@ describe("Vercel browser updater deployment verification", () => {
     expect(adminShell).not.toContain("GitHubUpdateBanner");
   });
 
+  it("shows a manual cash drawer control in restaurant and park cashiers", () => {
+    const restaurantPos = fs.readFileSync("src/routes/pos.tsx", "utf8");
+    const parkPos = fs.readFileSync("src/components/mall/ParkTicketsPOS.tsx", "utf8");
+    expect(restaurantPos).toContain('data-testid="restaurant-open-cash-drawer"');
+    expect(restaurantPos).toContain("openNetworkCashDrawerManually()");
+    expect(parkPos).toContain('data-testid="park-open-cash-drawer"');
+    expect(parkPos).toContain("openNetworkCashDrawerManually()");
+  });
+
   it("uses Jupa Sep for the default restaurant QR menu URL", () => {
     const captainRoute = fs.readFileSync("src/routes/captain.tsx", "utf8");
     expect(captainRoute).toContain('const DEFAULT_CUSTOMER_MENU_URL = "https://jupa-sep.vercel.app";');
