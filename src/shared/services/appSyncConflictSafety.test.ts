@@ -170,6 +170,86 @@ describe("global ERP snapshot conflict safety", () => {
     );
   });
 
+  it("retains soft-deleted treasury rows when older local tombstones meet the cloud snapshot", async () => {
+    const deletedAt = Date.parse("2026-12-16T10:00:00.000Z");
+    const localTombstones = Object.fromEntries(
+      Array.from({ length: 25 }, (_, index) => [`treasury-${index + 1}`, deletedAt]),
+    );
+    const fresh = erpStore.getDefaultState() as any;
+    fresh._updatedAt = Date.now() - 10_000;
+    fresh.productionResetEpoch = Number(fresh.productionResetEpoch || 0);
+    fresh.treasuries = [];
+    fresh.deletedEntities = { treasuries: localTombstones };
+    erpStore.state = fresh;
+
+    const cloudTreasuries = Array.from({ length: 28 }, (_, index) => ({
+      id: `treasury-${index + 1}`,
+      name_ar: `Treasury ${index + 1}`,
+      deleted: index < 25,
+      updated_at: index < 25 ? "2026-12-15T10:00:00.000Z" : "2026-12-18T10:00:00.000Z",
+    }));
+    database.row = {
+      id: "global_erp_state",
+      updated_at: "2026-12-18T10:00:00.000Z",
+      state: {
+        _updatedAt: Date.now() - 5_000,
+        productionResetEpoch: Number(fresh.productionResetEpoch || 0),
+        deletedEntities: {},
+        treasuries: cloudTreasuries,
+      },
+    };
+
+    const pulled = await pullGlobalErpStateFromSupabase({ force: true });
+    expect(pulled.ok).toBe(true);
+
+    const mergedTreasuries = erpStore.getState().treasuries as any[];
+    expect(mergedTreasuries).toHaveLength(28);
+    expect(mergedTreasuries.filter((item) => item.deleted)).toHaveLength(25);
+    expect(mergedTreasuries.some((item) => item.id === "treasury-1" && item.deleted)).toBe(true);
+    expect(mergedTreasuries.some((item) => item.id === "treasury-28" && !item.deleted)).toBe(true);
+
+    const pushed = await pushGlobalErpStateToSupabase({ force: true });
+    expect(pushed.ok).toBe(true);
+    expect(database.row.state.treasuries).toHaveLength(28);
+    expect(database.row.state.treasuries.filter((item: any) => item.deleted)).toHaveLength(25);
+  });
+
+  it("treats the database full-snapshot retention guard as a retryable conflict", async () => {
+    database.row = {
+      id: "global_erp_state",
+      updated_at: "2026-12-18T10:00:00.000Z",
+      state: {
+        _updatedAt: Date.now() - 5_000,
+        productionResetEpoch: Number((erpStore.getState() as any).productionResetEpoch || 0),
+        deletedEntities: {},
+        treasuries: [{ id: "treasury-from-cloud", deleted: true }],
+      },
+    };
+    const pulled = await pullGlobalErpStateFromSupabase({ force: true });
+    expect(pulled.ok).toBe(true);
+
+    mockFrom.mockImplementationOnce(() => {
+      const builder: any = {};
+      builder.update = vi.fn(() => builder);
+      builder.eq = vi.fn(() => builder);
+      builder.is = vi.fn(() => builder);
+      builder.select = vi.fn(() => builder);
+      builder.maybeSingle = vi.fn(async () => ({
+        data: null,
+        error: {
+          code: "23514",
+          message:
+            'Blocked possible stale/full-state overwrite: key "treasuries" would shrink from 28 to 3.',
+        },
+      }));
+      return builder;
+    });
+
+    const rejected = await pushGlobalErpStateToSupabase({ force: true });
+    expect(rejected.ok).toBe(false);
+    expect(rejected.conflict).toBe(true);
+  });
+
   it("rejects a stale revision, pulls the concurrent update, and saves the merged result", async () => {
     database.row = {
       id: "global_erp_state",
