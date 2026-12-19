@@ -742,12 +742,16 @@ export const inventoryService = {
     const OPERATIONAL_WH = isOffline
       ? (() => {
           const whs = localWarehouseStore.getWarehouses();
-          const kitchen = whs.find(
-            (w) =>
-              w.is_active !== false &&
-              (w.name.includes("الفرن") || w.name.includes("مطبخ") || w.name.toLowerCase().includes("kitchen")),
-          );
-          return kitchen?.id || whs[0]?.id || "wh-sub-kitchen";
+          const kitchen =
+            whs.find((w) => w.is_active !== false && w.id === "wh-sub-kitchen") ||
+            whs.find(
+              (w) =>
+                w.is_active !== false &&
+                (String(w.name || "").includes("الفرن") ||
+                  String(w.name || "").includes("مطبخ") ||
+                  String(w.name || "").toLowerCase().includes("kitchen")),
+            );
+          return kitchen?.id || whs.find((w) => w.is_active !== false && !w.is_default)?.id || "wh-sub-kitchen";
         })()
       : await this.getOperationalWarehouseId();
     try {
