@@ -2097,7 +2097,6 @@ export function createAppSync(queryClient: QueryClient) {
   const onOnline = () => {
     emitSyncStatusChanged();
     window.dispatchEvent(new Event("restocash-flush-menu-sync"));
-    window.dispatchEvent(new Event("restocash-flush-offline-orders"));
     if (!isRealtimeSubscribed) {
       scheduleRealtimeReconnect("network restored");
     }
@@ -2126,7 +2125,6 @@ export function createAppSync(queryClient: QueryClient) {
     if (session?.user?.id && (event === "INITIAL_SESSION" || event === "SIGNED_IN" || hasQueuedLocalWork)) {
       window.setTimeout(() => {
         window.dispatchEvent(new Event("restocash-flush-menu-sync"));
-        window.dispatchEvent(new Event("restocash-flush-offline-orders"));
         void syncNowWithCloud().catch((error) => {
           console.warn("[AppSync] Sync after authentication restoration failed:", error);
           setPendingOfflineChanges(true);

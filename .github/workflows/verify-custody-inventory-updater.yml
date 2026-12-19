@@ -48,6 +48,8 @@ jobs:
         run: npm test -- --run src/shared/services/employeeCustody.test.ts
       - name: Offline menu, recipe, and warehouse regression tests
         run: npm test -- --run src/features/menu/data/menuWarehousePosLink.test.ts
+      - name: Authenticated POS offline outbox replay regression tests
+        run: npm test -- --run src/shared/services/tableOrdersStoreOfflineQueue.test.ts
       - name: Production reset and legacy snapshot data-retention regression tests
         run: npm test -- --run src/shared/services/productionGoLiveReset.test.ts
       - name: Desktop sync and manual updater safety regression tests
