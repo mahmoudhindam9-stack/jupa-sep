@@ -676,7 +676,15 @@ export class ERPStore {
         // never appear active in the current account tree.
         const archivedTreasuryAccountCodes = new Set(
           loadedTreasuries
-            .filter((treasury: any) => treasury?.deleted && treasury?.account_code)
+            .filter(
+              (treasury: any) =>
+                treasury?.deleted &&
+                treasury?.account_code &&
+                !loadedTreasuries.some(
+                  (candidate: any) =>
+                    candidate?.account_code === treasury.account_code && !candidate?.deleted,
+                ),
+            )
             .map((treasury: any) => String(treasury.account_code)),
         );
         for (const account of loadedAccounts) {
@@ -2934,12 +2942,13 @@ export class ERPStore {
     const tr = this.state.treasuries.find((t) => t.id === id);
     if (tr) {
       Object.assign(tr, payload, { updated_at: new Date().toISOString() });
-      if (tr.account_code && payload?.deleted === true) {
+      if (tr.account_code && Object.prototype.hasOwnProperty.call(payload || {}, "deleted")) {
         const linkedAccount = this.state.accounts.find((account) => account.code === tr.account_code);
-        if (linkedAccount) linkedAccount.status = "inactive";
-      } else if (tr.account_code && payload?.deleted === false) {
-        const linkedAccount = this.state.accounts.find((account) => account.code === tr.account_code);
-        if (linkedAccount) linkedAccount.status = "active";
+        if (linkedAccount) {
+          linkedAccount.status = this.isArchivedTreasuryAccountCode(tr.account_code)
+            ? "inactive"
+            : "active";
+        }
       }
       if (tr.account_code && payload?.name_ar) {
         const linkedAcc = this.state.accounts.find((a) => a.code === tr.account_code);
