@@ -72,8 +72,17 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
       throw new Error("Supabase offline: browser is currently offline");
     }
 
-    // Prevent any Supabase request from hanging indefinitely when offline or unreachable
-    const TIMEOUT_MS = 6_000;
+    // Auth token requests can take longer than ordinary data reads during a transient
+    // Supabase Auth/database slowdown. Keep a dedicated 30s ceiling so a slow valid
+    // login is not cancelled by the 6s data-request timeout.
+    const requestUrl =
+      typeof input === "string"
+        ? input
+        : typeof Request !== "undefined" && input instanceof Request
+          ? input.url
+          : String(input);
+    const isAuthRequest = /\/auth\/v1\//i.test(requestUrl);
+    const TIMEOUT_MS = isAuthRequest ? 30_000 : 6_000;
     const controller = new AbortController();
     const existingSignal = init?.signal;
     if (existingSignal) {
