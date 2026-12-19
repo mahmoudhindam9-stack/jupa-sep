@@ -54,6 +54,12 @@ let lastCloudSessionUserId = "";
 let lastLinkedProfileUserId = "";
 let lastFocusCloudSyncAt = 0;
 let hasLocalUnsyncedMutation = false;
+let activeCloudSyncPromise: Promise<any> | null = null;
+let backgroundCloudSyncQueued = false;
+let manualCloudSyncQueued = false;
+let consecutiveCloudSyncFailures = 0;
+let nextBackgroundCloudSyncAt = 0;
+const BACKGROUND_SYNC_BACKOFF_MS = [5_000, 10_000, 20_000, 30_000, 60_000] as const;
 
 function computePayloadFingerprint(payload: Record<string, any>): string {
   try {
@@ -73,6 +79,10 @@ export function resetCloudSyncCaches(): void {
   lastCloudSessionUserId = "";
   lastLinkedProfileUserId = "";
   hasLocalUnsyncedMutation = false;
+  backgroundCloudSyncQueued = false;
+  manualCloudSyncQueued = false;
+  consecutiveCloudSyncFailures = 0;
+  nextBackgroundCloudSyncAt = 0;
 }
 
 function isNavigatorOnline(): boolean {
@@ -1718,11 +1728,11 @@ export async function executeCloudPreDec4Cleanup(options?: {
  * Performs an immediate full bidirectional synchronization across:
  * 1. One-time Cloud Go-Live production reset & single-user employee linking
  * 2. Pending user queue -> Supabase RPCs & profiles
- * 3. Users Directory & HR Employees -> Supabase `shift_audit_logs` & `erp_store_state`
+ * 3. Users Directory & HR Employees -> Supabase `profiles` & `erp_store_state`
  * 4. Full ERP Store State -> Supabase `erp_store_state`
  * 5. Instant Realtime Broadcast (`restocash-live-sync`) to all open Vercel / Preview tabs
  */
-export async function syncNowWithCloud(options?: { manual?: boolean }) {
+async function performCloudSync(options?: { manual?: boolean }) {
   if (isSyncingNow && !options?.manual) {
     // A concurrent edit remains queued; never report it as synchronized just because
     // another request is currently running.
@@ -1824,7 +1834,7 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     }
 
     // 0. One-time cleanup runs only after the current cloud snapshot has been merged locally.
-    if (!cloudGoLiveResetChecked || options?.manual) {
+    if (!cloudGoLiveResetChecked) {
       await executeCloudGoLiveReset({ force: false });
     }
     if (!cloudPreDec4CleanupChecked) {
@@ -1841,18 +1851,21 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
 
     // 1. Flush pending user changes only after the cloud snapshot is known.
     const pendingSummary = await syncPendingUserChanges().catch(() => ({
+      pendingCount: 0,
       syncedCount: 0,
-      remainingCount: 0,
+      errorCount: 0,
     }));
 
     // 2. Reconcile Users Directory & HR Employees from their cloud-backed source.
-    if (options?.manual || !lastLinkedProfileUserId || hasPendingOfflineChanges()) {
+    if (
+      options?.manual ||
+      !lastLinkedProfileUserId ||
+      pendingSummary.syncedCount > 0 ||
+      pendingSummary.pendingCount > 0
+    ) {
       await syncUsersDirectoryWithDatabase().catch(() => null);
     }
-    if (
-      session?.user?.id &&
-      (options?.manual || lastLinkedProfileUserId !== session.user.id)
-    ) {
+    if (session?.user?.id && (options?.manual || !lastLinkedProfileUserId)) {
       await resolveAndLinkSingleCloudUser(session.user.id);
       lastLinkedProfileUserId = session.user.id;
     }
@@ -1860,7 +1873,9 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     // 3. Conditional full-state write. On a revision conflict, pull/merge the latest
     // cloud state and retry; never retry the same stale snapshot.
     const shouldPush =
-      Boolean(options?.manual) || hasLocalUnsyncedMutation || hasPendingOfflineChanges();
+      hasLocalUnsyncedMutation ||
+      hasPendingOfflineChanges() ||
+      pendingSummary.syncedCount > 0;
     let pushedState = false;
     let lastPushFailure: GlobalPushResult | null = null;
 
@@ -1949,6 +1964,91 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     isSyncingNow = false;
     emitSyncStatusChanged();
   }
+}
+
+
+/**
+ * Serialize every cloud sync request, including manual requests.
+ *
+ * A manual request arriving during an automatic pass is coalesced into one
+ * follow-up pass after the active pass completes. This prevents parallel
+ * Supabase reads/writes while preserving the user's explicit sync action.
+ */
+export function syncNowWithCloud(options?: { manual?: boolean }): Promise<any> {
+  if (activeCloudSyncPromise) {
+    if (options?.manual) {
+      manualCloudSyncQueued = true;
+      backgroundCloudSyncQueued = true;
+    } else if (hasLocalUnsyncedMutation || hasPendingOfflineChanges()) {
+      backgroundCloudSyncQueued = true;
+    }
+    return activeCloudSyncPromise;
+  }
+
+  if (!options?.manual && Date.now() < nextBackgroundCloudSyncAt) {
+    return Promise.resolve({
+      ok: false,
+      skipped: true,
+      retryBackoff: true,
+      retryAt: new Date(nextBackgroundCloudSyncAt).toISOString(),
+      mode: getAppSyncStatus().mode,
+      usersCount: erpStore.getUsers().length,
+      employeesCount: (erpStore.getState().employees || []).length,
+      syncedPendingUsers: 0,
+      timestamp: lastSyncAtIso || new Date().toISOString(),
+    });
+  }
+
+  const run = async () => {
+    let nextOptions = options;
+    let result: any;
+    do {
+      backgroundCloudSyncQueued = false;
+      manualCloudSyncQueued = false;
+      try {
+        result = await performCloudSync(nextOptions);
+      } catch (error) {
+        consecutiveCloudSyncFailures += 1;
+        const delay =
+          BACKGROUND_SYNC_BACKOFF_MS[
+            Math.min(consecutiveCloudSyncFailures - 1, BACKGROUND_SYNC_BACKOFF_MS.length - 1)
+          ];
+        nextBackgroundCloudSyncAt = Date.now() + delay;
+        throw error;
+      }
+
+      if (result?.ok) {
+        consecutiveCloudSyncFailures = 0;
+        nextBackgroundCloudSyncAt = 0;
+      } else if (result?.syncFailed) {
+        consecutiveCloudSyncFailures += 1;
+        const delay =
+          BACKGROUND_SYNC_BACKOFF_MS[
+            Math.min(consecutiveCloudSyncFailures - 1, BACKGROUND_SYNC_BACKOFF_MS.length - 1)
+          ];
+        nextBackgroundCloudSyncAt = Date.now() + delay;
+      }
+
+      nextOptions = manualCloudSyncQueued ? { manual: true } : undefined;
+    } while (backgroundCloudSyncQueued);
+
+    return result;
+  };
+
+  const tracked = run().finally(() => {
+    activeCloudSyncPromise = null;
+    // Cover a manual click at the completion boundary without starting parallel work.
+    if (backgroundCloudSyncQueued || manualCloudSyncQueued) {
+      const queuedAsManual = manualCloudSyncQueued;
+      backgroundCloudSyncQueued = false;
+      manualCloudSyncQueued = false;
+      void syncNowWithCloud({ manual: queuedAsManual }).catch((error) => {
+        console.warn("[AppSync] Queued follow-up cloud sync failed:", error);
+      });
+    }
+  });
+  activeCloudSyncPromise = tracked;
+  return tracked;
 }
 
 /**
@@ -2343,15 +2443,15 @@ export function createAppSync(queryClient: QueryClient) {
     }
   }, 1500);
 
-  // Short safety poll keeps desktop EXE and browser copies converged if an embedded
-  // browser or desktop network stack suspends its Realtime websocket.
+  // Realtime is the primary transport. A 2-minute safety poll covers suspended desktop
+  // WebSockets without repeatedly reading the full cloud state on every open client.
   const cloudInterval = window.setInterval(() => {
-    if (document.visibilityState === "visible" && isNavigatorOnline()) {
+    if (document.visibilityState === "visible" && isNavigatorOnline() && isRealtimeSubscribed) {
       void syncNowWithCloud();
     }
-  }, 30_000);
+  }, 120_000);
 
-  // While Realtime is degraded, keep cloud copies converging without waiting for the 2-minute safety poll.
+  // When Realtime is unavailable, use a slower recovery poll with single-flight protection.
   const degradedCloudInterval = window.setInterval(() => {
     if (
       document.visibilityState === "visible" &&
@@ -2363,7 +2463,7 @@ export function createAppSync(queryClient: QueryClient) {
         console.warn("[AppSync] Degraded-mode cloud sync failed:", error);
       });
     }
-  }, 10_000);
+  }, 30_000);
 
   // Live Offline LAN sync: keep all phones/PCs connected to the local LAN server synchronized every 3s
   const lanSyncInterval = window.setInterval(() => {

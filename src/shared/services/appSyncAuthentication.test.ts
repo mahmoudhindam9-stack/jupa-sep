@@ -44,6 +44,31 @@ describe("Cloud sync authentication safety", () => {
     });
   });
 
+  it("serializes manual sync requests behind an active automatic sync", async () => {
+    let activeReads = 0;
+    let maxConcurrentReads = 0;
+    let readCount = 0;
+
+    mockGetSession.mockImplementation(async () => {
+      readCount += 1;
+      activeReads += 1;
+      maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      activeReads -= 1;
+      return { data: { session: null } };
+    });
+
+    const automaticSync = syncNowWithCloud();
+    const manualSync = syncNowWithCloud({ manual: true });
+    const [automaticResult, manualResult] = await Promise.all([automaticSync, manualSync]);
+
+    // The manual request is coalesced into one sequential follow-up pass.
+    expect(readCount).toBe(2);
+    expect(maxConcurrentReads).toBe(1);
+    expect(automaticResult.ok).toBe(false);
+    expect(manualResult.ok).toBe(false);
+  });
+
   it("keeps offline edits pending and refuses to report success without a Supabase session", async () => {
     localStorage.setItem("restocash_offline_pending_sync_v1", "1");
 

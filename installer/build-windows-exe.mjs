@@ -53,6 +53,41 @@ if (!fs.existsSync(distIndex)) {
   process.exit(1);
 }
 
+const distAssetsDir = path.join(ROOT_DIR, "dist", "assets");
+if (!fs.existsSync(distAssetsDir)) {
+  console.error("[build-windows-exe] dist/assets is missing; refusing to package an incomplete app.");
+  process.exit(1);
+}
+
+// The desktop app runs locally, but its cloud API must use the same production
+// Vercel reverse proxy as the browser app. Fail the EXE build if the compiled
+// client points at the retired project hostname or lacks the correct proxy URL.
+const compiledJsFiles = fs
+  .readdirSync(distAssetsDir)
+  .filter((name) => name.toLowerCase().endsWith(".js") || name.toLowerCase().endsWith(".mjs"))
+  .map((name) => path.join(distAssetsDir, name));
+const compiledClientBundle = compiledJsFiles
+  .map((file) => fs.readFileSync(file, "utf8"))
+  .join("");
+
+if (!compiledJsFiles.length || !compiledClientBundle.includes("https://jupa-sep.vercel.app")) {
+  console.error(
+    "[build-windows-exe] Production Supabase proxy URL is missing from the compiled client. " +
+      "Expected https://jupa-sep.vercel.app; refusing to build a disconnected EXE.",
+  );
+  process.exit(1);
+}
+if (compiledClientBundle.includes("https://juba-aug.vercel.app")) {
+  console.error(
+    "[build-windows-exe] Retired Supabase proxy hostname detected in the compiled client. " +
+      "Refusing to package an EXE connected to the wrong Vercel project.",
+  );
+  process.exit(1);
+}
+console.log(
+  "[build-windows-exe] Verified cloud API routing through https://jupa-sep.vercel.app.",
+);
+
 const hasBuilder = fs.existsSync(path.join(SHELL_DIR, "node_modules", "electron-builder"));
 const hasElectron = fs.existsSync(path.join(SHELL_DIR, "node_modules", "electron"));
 if (!hasBuilder || !hasElectron) {

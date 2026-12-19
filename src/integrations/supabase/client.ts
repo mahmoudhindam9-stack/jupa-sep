@@ -72,9 +72,10 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
       throw new Error("Supabase offline: browser is currently offline");
     }
 
-    // Auth token requests can take longer than ordinary data reads during a transient
-    // Supabase Auth/database slowdown. Keep a dedicated 30s ceiling so a slow valid
-    // login is not cancelled by the 6s data-request timeout.
+    // Do not abort ordinary data requests after six seconds: transient PostgREST
+    // pool pressure can take longer to return a useful response. The application
+    // sync layer serializes cloud work and applies backoff so this longer ceiling
+    // does not create parallel request storms.
     const requestUrl =
       typeof input === "string"
         ? input
@@ -82,16 +83,18 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
           ? input.url
           : String(input);
     const isAuthRequest = /\/auth\/v1\//i.test(requestUrl);
-    const TIMEOUT_MS = isAuthRequest ? 30_000 : 6_000;
+    const TIMEOUT_MS = isAuthRequest ? 30_000 : 25_000;
     const controller = new AbortController();
-    const existingSignal = init?.signal;
-    if (existingSignal) {
-      if (existingSignal.aborted) {
-        controller.abort(existingSignal.reason);
+    const requestSignal =
+      init?.signal ||
+      (typeof Request !== "undefined" && input instanceof Request ? input.signal : undefined);
+    let onRequestAbort: (() => void) | undefined;
+    if (requestSignal) {
+      if (requestSignal.aborted) {
+        controller.abort(requestSignal.reason);
       } else {
-        existingSignal.addEventListener("abort", () => controller.abort(existingSignal.reason), {
-          once: true,
-        });
+        onRequestAbort = () => controller.abort(requestSignal.reason);
+        requestSignal.addEventListener("abort", onRequestAbort, { once: true });
       }
     }
     const timer = globalThis.setTimeout(() => {
@@ -102,6 +105,9 @@ function createSupabaseFetch(supabaseKey: string): typeof fetch {
       return await fetch(input, { ...init, headers, signal: controller.signal });
     } finally {
       globalThis.clearTimeout(timer);
+      if (requestSignal && onRequestAbort) {
+        requestSignal.removeEventListener("abort", onRequestAbort);
+      }
     }
   };
 }

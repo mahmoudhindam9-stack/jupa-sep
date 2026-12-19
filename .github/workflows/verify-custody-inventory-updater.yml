@@ -44,6 +44,7 @@ jobs:
         run: |
           node --check public/sw.js
           node --check scripts/build-complete.js
+          node --check installer/build-windows-exe.mjs
       - name: Employee custody and inventory receipt regression tests
         run: npm test -- --run src/shared/services/employeeCustody.test.ts
       - name: Offline menu, recipe, and warehouse regression tests
