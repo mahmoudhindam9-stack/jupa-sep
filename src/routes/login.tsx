@@ -573,12 +573,21 @@ function LoginPage() {
                 (metadataUsername && metadataUsername === matchedUsername)),
           );
           const sameStoredEmail = Boolean(sessionEmail && sessionEmail === active);
+          const rootAdminEmails = new Set([
+            "mahmoudhindam9@gmail.com",
+            "admin@restocash.com",
+            "admin@juba.com",
+            "admin@restocash.local",
+          ]);
+          const rootAdminUsernames = new Set([
+            "admin",
+            "mahmoud.admin",
+            "mahmoud.hendam",
+            "mahmoudhindam9",
+          ]);
           const sameRootAdminIdentity = Boolean(
             isRootAdmin &&
-              (sessionRole === "admin" ||
-                sessionRole === "super_admin" ||
-                metadataUsername === "admin" ||
-                metadataUsername === "mahmoud.admin"),
+              (rootAdminEmails.has(sessionEmail) || rootAdminUsernames.has(metadataUsername)),
           );
 
           if (!sameDirectoryIdentity && !sameStoredEmail && !sameRootAdminIdentity) return;
