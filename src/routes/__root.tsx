@@ -19,7 +19,6 @@ import { setupVisualPermissionsRuntime } from "../shared/services/visualPermissi
 import { supabase } from "@/integrations/supabase/client";
 import { isUrlPasswordRecoveryCallback } from "@/features/auth/services/managedUserValidation";
 import { INLINE_BROWSER_COMPAT_POLYFILL_SCRIPT } from "@/shared/utils/browserCompatPolyfills";
-import { githubUpdateService } from "@/shared/services/githubUpdateService";
 import appCss from "../styles.css?url";
 
 function NotFoundComponent() {
@@ -709,14 +708,12 @@ function RootComponent() {
 
     const stopAppSync = createAppSync(queryClient);
     const stopVisualPerms = setupVisualPermissionsRuntime();
-    const stopAutoUpdate = githubUpdateService.startZeroTouchAutoUpdate();
     return () => {
       studioObserver?.disconnect();
       window.removeEventListener("studio_published_updated", publishedHandler);
       window.removeEventListener("studio_legacy_edits_updated", legacyEditsUpdatedHandler);
       window.removeEventListener("storage", storageHandler);
       window.removeEventListener("popstate", routeChangeHandler);
-      stopAutoUpdate?.();
       stopVisualPerms?.();
       stopAppSync?.();
     };
