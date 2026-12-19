@@ -538,6 +538,14 @@ export const menuService = {
     const deletedCategories = getLocal<string[]>(LOCAL_DELETED_CATS_KEY, []).filter((deletedId) => deletedId !== categoryId);
     setLocal(LOCAL_DELETED_CATS_KEY, deletedCategories);
 
+    const queuedAt = enqueueMenuSync({
+      entity: "category",
+      operation: "upsert",
+      id: categoryId,
+      payload: { name_ar: localCategory.name_ar, sort_order: localCategory.sort_order, created_at: localCategory.created_at },
+      queued_at: new Date().toISOString(),
+    });
+
     if (!isBrowserOffline()) {
       try {
         const { data, error } = await (supabase as any)
@@ -556,14 +564,6 @@ export const menuService = {
         console.warn("[MenuSync] Category saved locally and queued:", error);
       }
     }
-
-    const queuedAt = enqueueMenuSync({
-      entity: "category",
-      operation: "upsert",
-      id: categoryId,
-      payload: { name_ar: localCategory.name_ar, sort_order: localCategory.sort_order, created_at: localCategory.created_at },
-      queued_at: new Date().toISOString(),
-    });
     if (typeof window !== "undefined") window.dispatchEvent(new Event("menu_updated"));
     return localCategory;
   },
@@ -577,6 +577,13 @@ export const menuService = {
     if (!deleted.includes(id)) deleted.push(id);
     setLocal(LOCAL_DELETED_CATS_KEY, deleted);
 
+    const queuedAt = enqueueMenuSync({
+      entity: "category",
+      operation: "delete",
+      id,
+      payload: {},
+      queued_at: new Date().toISOString(),
+    });
     if (!isBrowserOffline()) {
       try {
         const { error } = await supabase.from("menu_categories").delete().eq("id", id);
@@ -584,22 +591,7 @@ export const menuService = {
         removeMenuSyncOperation("category", id, queuedAt);
       } catch (error) {
         console.warn("[MenuSync] Category deletion saved locally and queued:", error);
-        enqueueMenuSync({
-          entity: "category",
-          operation: "delete",
-          id,
-          payload: {},
-          queued_at: new Date().toISOString(),
-        });
       }
-    } else {
-      enqueueMenuSync({
-        entity: "category",
-        operation: "delete",
-        id,
-        payload: {},
-        queued_at: new Date().toISOString(),
-      });
     }
     if (typeof window !== "undefined") window.dispatchEvent(new Event("menu_updated"));
   },
