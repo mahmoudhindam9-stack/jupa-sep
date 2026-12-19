@@ -78,8 +78,8 @@ export function DatabaseStorageCleanupCard() {
               <Button
                 size="sm"
                 variant="outline"
-                disabled={isScanning || isCleaning}
-                onClick={() => handleScanUsage(cutoffDate)}
+                disabled={isScanning}
+                onClick={() => void handleScanUsage()}
                 className="h-8 text-xs font-bold gap-1.5 rounded-xl cursor-pointer"
               >
                 <RefreshCw size={13} className={isScanning ? "animate-spin" : ""} />
