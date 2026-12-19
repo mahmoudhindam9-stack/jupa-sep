@@ -50,6 +50,9 @@ const REAL_SUPABASE_URL = "https://myqtvbfibvgxkqwxvuru.supabase.co";
 const REAL_SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im15cXR2YmZpYnZneGtxd3h2dXJ1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MjY0NjgsImV4cCI6MjEwMDQwMjQ2OH0.LDFW826N2GRzG9WnLHgYxoeOcTkDOeLjTiFK6aQ-BSE";
 
+// Browser builds (web and Windows EXE) use the production Vercel reverse proxy.
+const VERCEL_SUPABASE_PROXY_URL = "https://juba-aug.vercel.app";
+
 function isPlaceholderUrl(val?: string) {
   if (!val) return true;
   const v = val.trim().toLowerCase();
@@ -68,9 +71,9 @@ function isPlaceholderKey(val?: string) {
   return !v.startsWith("eyJ") && !v.startsWith("sb_publishable_") && !v.startsWith("sb_secret_");
 }
 
-if (isPlaceholderUrl(process.env.VITE_SUPABASE_URL)) {
-  process.env.VITE_SUPABASE_URL = REAL_SUPABASE_URL;
-}
+// Keep browser traffic behind Vercel. The server-side SUPABASE_URL remains the direct
+// Supabase integration URL, so Vercel forwards application requests to the existing database.
+process.env.VITE_SUPABASE_URL = VERCEL_SUPABASE_PROXY_URL;
 if (isPlaceholderUrl(process.env.SUPABASE_URL)) {
   process.env.SUPABASE_URL = REAL_SUPABASE_URL;
 }
