@@ -423,10 +423,7 @@ export function compactLocalErpState(cutoffDate: string): {
 
   const state = erpStore.state as any;
   // Keep audit history intact; it is required to investigate financial changes.
-  if (Array.isArray(state.gateScanLogs) && state.gateScanLogs.length > 100) {
-    removed += state.gateScanLogs.length - 100;
-    state.gateScanLogs = state.gateScanLogs.slice(0, 100);
-  }
+  // Preserve gate scan history for security and operational audits.
   // Keep every voided journal snapshot; it is part of the financial audit trail.
 
   // Preserve HR and shift audit history during local database maintenance.
