@@ -34,6 +34,8 @@ jobs:
         run: node --check installer/run-local-server.mjs
       - name: Employee custody and inventory receipt regression tests
         run: npm test -- --run src/shared/services/employeeCustody.test.ts
+      - name: Desktop sync and manual updater safety regression tests
+        run: npm test -- --run src/shared/services/desktopSyncAndUpdate.test.ts
       - name: Production build (generates the latest TanStack route tree)
         run: npm run build
       - name: TypeScript typecheck

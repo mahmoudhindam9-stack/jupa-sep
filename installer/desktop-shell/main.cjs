@@ -110,8 +110,7 @@ function spawnLocalServerProcess() {
 async function ensureLocalServerRunning() {
   const alreadyRunning = await checkHealth();
   if (alreadyRunning) {
-    const req = http.get(`${APP_URL}/api/check-update`, { timeout: 4000 }, (res) => res.resume());
-    req.on("error", () => {});
+    // Starting the desktop shell must not trigger a GitHub pull or replace editable files.
     return true;
   }
 

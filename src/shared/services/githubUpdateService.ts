@@ -8,7 +8,6 @@ import {
   CURRENT_VERSION,
   DEFAULT_GITHUB_REPO,
   DEFAULT_GITHUB_REPO_URL,
-  compareVersions,
   isNewerVersion,
   normalizeVersion,
   parseGitHubRepo,
@@ -38,7 +37,6 @@ export interface UpdateSettings {
 
 const SETTINGS_KEY = "restocash_github_update_settings";
 const LATEST_CACHE_KEY = "restocash_github_latest_info";
-const LAST_SEEN_COMMIT_SHA_KEY = "restocash_last_seen_commit_sha_v1";
 
 class GitHubUpdateService {
   private listeners: Set<(info: GitHubUpdateInfo) => void> = new Set();
@@ -66,8 +64,9 @@ class GitHubUpdateService {
           }
           return {
             autoCheck: true,
-            autoInstall: true,
             ...parsed,
+            // Legacy saved preferences must not re-enable unattended installation.
+            autoInstall: false,
             repo,
           };
         }
@@ -78,7 +77,7 @@ class GitHubUpdateService {
     return {
       repo: DEFAULT_GITHUB_REPO,
       autoCheck: true,
-      autoInstall: true,
+      autoInstall: false,
     };
   }
 
@@ -511,118 +510,11 @@ class GitHubUpdateService {
   }
 
   /**
-   * Starts zero-touch background update monitoring:
-   * - On standalone desktop installations (run-local-server.mjs), coordinates with `/api/health` and `/api/check-update`
-   *   so the local server finishes downloading & rebuilding `dist/` BEFORE reloading (no race condition!)
-   * - On online web/Vercel deployments, checks GitHub releases/commits and Service Worker updates
-   * - Always flushes all user-entered data before reloading so ZERO data is ever lost
+   * Background GitHub polling and automatic application are disabled.
+   * Explicit updates remain available from the system-update screen.
    */
   public startZeroTouchAutoUpdate(): () => void {
-    if (typeof window === "undefined") return () => {};
-
-    let knownLocalBuildId: string | null = null;
-    let isDesktopMode = false;
-    let isReloadingForUpdate = false;
-
-    const checkLocalDesktopBuild = async () => {
-      if (isReloadingForUpdate) return;
-      try {
-        const desktop = await this.detectDesktopServer();
-        if (!desktop.isDesktop) return;
-        isDesktopMode = true;
-
-        if (desktop.buildId) {
-          const nextBuildId = String(desktop.buildId);
-          if (!knownLocalBuildId) {
-            knownLocalBuildId = nextBuildId;
-          } else if (knownLocalBuildId !== nextBuildId && !desktop.isUpdating) {
-            knownLocalBuildId = nextBuildId;
-            isReloadingForUpdate = true;
-            await this.performUpdate({ skipDesktopRebuild: true });
-          }
-        }
-      } catch {
-        // Not running on local desktop server or offline
-      }
-    };
-
-    const checkRemoteGitHubUpdate = async () => {
-      if (isReloadingForUpdate) return;
-      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-      const settings = this.getSettings();
-      if (!settings.autoCheck) return;
-      try {
-        const info = await this.checkForUpdates(true);
-
-        // On standalone desktop app: NEVER reload directly before local dist/ is rebuilt!
-        // Instead trigger the local desktop server to download & rebuild from GitHub;
-        // checkLocalDesktopBuild() will automatically flush data & reload once buildId advances.
-        if (isDesktopMode) {
-          const prevSha = localStorage.getItem(LAST_SEEN_COMMIT_SHA_KEY);
-          if (info.hasUpdate || (info.latestCommitSha && prevSha && prevSha !== info.latestCommitSha)) {
-            if (info.latestCommitSha) {
-              localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
-            }
-            const res = await fetch(`/api/check-update?_t=${Date.now()}`, { cache: "no-store" });
-            if (res.ok) {
-              const data = await res.json();
-              if (data?.updated && data?.buildId && String(data.buildId) !== knownLocalBuildId) {
-                knownLocalBuildId = String(data.buildId);
-                isReloadingForUpdate = true;
-                await this.performUpdate({ skipDesktopRebuild: true });
-              }
-            }
-          } else if (info.latestCommitSha && !prevSha) {
-            localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
-          }
-          return;
-        }
-
-        if (info.hasUpdate && settings.autoInstall) {
-          const lastAppliedVersion = localStorage.getItem("restocash_auto_applied_version");
-          if (lastAppliedVersion !== info.latestVersion) {
-            localStorage.setItem("restocash_auto_applied_version", info.latestVersion);
-            if (info.latestCommitSha) {
-              localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
-            }
-            isReloadingForUpdate = true;
-            await this.performUpdate();
-            return;
-          }
-        }
-
-        // Also detect new GitHub commits on Vercel/online deployments without requiring version bump
-        if (info.latestCommitSha && settings.autoInstall) {
-          const prevSha = localStorage.getItem(LAST_SEEN_COMMIT_SHA_KEY);
-          if (!prevSha) {
-            localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
-          } else if (prevSha !== info.latestCommitSha) {
-            localStorage.setItem(LAST_SEEN_COMMIT_SHA_KEY, info.latestCommitSha);
-            isReloadingForUpdate = true;
-            await this.performUpdate();
-          }
-        }
-      } catch {
-        // ignore offline errors
-      }
-    };
-
-    void checkLocalDesktopBuild();
-    const initialRemoteTimer = window.setTimeout(() => void checkRemoteGitHubUpdate(), 8000);
-    const localTimer = window.setInterval(checkLocalDesktopBuild, 20000);
-    const remoteTimer = window.setInterval(checkRemoteGitHubUpdate, 90000);
-    const onOnline = () => {
-      void checkLocalDesktopBuild();
-      void checkRemoteGitHubUpdate();
-    };
-    window.addEventListener("online", onOnline);
-
-    return () => {
-      window.clearTimeout(initialRemoteTimer);
-      window.clearInterval(localTimer);
-      window.clearInterval(remoteTimer);
-      window.removeEventListener("online", onOnline);
-    };
+    return () => {};
   }
 }
 
