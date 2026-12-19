@@ -649,19 +649,6 @@ export class ERPStore {
               system_binding: "none",
             });
         });
-        // A treasury archived in the snapshot must not leave its linked GL account active
-        // in the current account tree. Keep the account and its balance for historical reports.
-        const archivedTreasuryAccountCodes = new Set(
-          loadedTreasuries
-            .filter((treasury: any) => treasury?.deleted && treasury?.account_code)
-            .map((treasury: any) => String(treasury.account_code)),
-        );
-        for (const account of loadedAccounts) {
-          if (archivedTreasuryAccountCodes.has(String(account.code))) {
-            account.status = "inactive";
-          }
-        }
-
         const loadedSuppliers =
           parsed.suppliers?.map((s) => ({
             ...s,
@@ -684,6 +671,19 @@ export class ERPStore {
             }
           }
         });
+
+        // Archived treasury GL accounts stay in the ledger for history, but must
+        // never appear active in the current account tree.
+        const archivedTreasuryAccountCodes = new Set(
+          loadedTreasuries
+            .filter((treasury: any) => treasury?.deleted && treasury?.account_code)
+            .map((treasury: any) => String(treasury.account_code)),
+        );
+        for (const account of loadedAccounts) {
+          if (archivedTreasuryAccountCodes.has(String(account.code))) {
+            account.status = "inactive";
+          }
+        }
         // A present ERP snapshot is an existing production dataset. Missing legacy
         // reset markers must never trigger balance zeroing or transaction-array clearing.
         const isGoLiveClean = true;
@@ -3769,7 +3769,16 @@ export class ERPStore {
     this.notify();
     return account;
   }
+  private isArchivedTreasuryAccountCode(code: string): boolean {
+    const linked = (this.state.treasuries || []).filter(
+      (treasury) => String(treasury.account_code || "") === String(code),
+    );
+    return linked.length > 0 && linked.every((treasury) => Boolean(treasury.deleted));
+  }
+
   updateAccountStatus(code: string, status: "active" | "inactive") {
+    // Account status cannot reactivate the ledger of a fully archived treasury.
+    const safeStatus = this.isArchivedTreasuryAccountCode(code) ? "inactive" : status;
     let acc = this.state.accounts.find((a) => a.code === code);
     if (!acc) {
       const oracleMatch = (ORACLE_MIGRATION_ACCOUNTS || []).find((a: any) => a.code === code);
@@ -3777,13 +3786,13 @@ export class ERPStore {
         acc = {
           ...oracleMatch,
           balance: oracleMatch.initial_balance || 0,
-          status,
+          status: safeStatus,
         } as Account;
         this.state.accounts.push(acc);
       }
     }
     if (acc) {
-      acc.status = status;
+      acc.status = safeStatus;
       (acc as any).updated_at = new Date().toISOString();
       this.saveState();
       this.logAction(
@@ -3796,6 +3805,10 @@ export class ERPStore {
     }
   }
   updateAccount(code: string, payload: Partial<Account>) {
+    const archivedTreasuryAccount = this.isArchivedTreasuryAccountCode(code);
+    if (archivedTreasuryAccount && payload.code && payload.code.trim() !== code) {
+      throw new Error("لا يمكن تغيير كود حساب خزينة مؤرشفة؛ احتفظ بالكود للرجوع إلى الحركات التاريخية.");
+    }
     let acc = this.state.accounts.find((a) => a.code === code);
     if (!acc) {
       // If editing an account that only existed in static ORACLE_MIGRATION_ACCOUNTS, materialize it into state.accounts
@@ -3850,6 +3863,9 @@ export class ERPStore {
     }
     const oldBinding = acc.system_binding;
     Object.assign(acc, payload);
+    if (archivedTreasuryAccount) {
+      acc.status = "inactive";
+    }
     (acc as any).updated_at = new Date().toISOString();
     if (payload.code && payload.code.trim() !== code) {
       this.recordEntityDeletion("accounts", code);
