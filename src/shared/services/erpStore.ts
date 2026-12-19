@@ -583,7 +583,12 @@ export class ERPStore {
           Object.keys(parsedDeletedEntities.accounts || {}),
         );
 
-        treasuries = treasuries.filter((t) => t && t.id && !deletedTreasuryIds.has(String(t.id)));
+        // Keep rows that are already soft-deleted for audit/reference history.
+        // A tombstone removes an active record, but must not erase an archived row
+        // that the snapshot explicitly retains with deleted: true.
+        treasuries = treasuries.filter(
+          (t) => t && t.id && (!deletedTreasuryIds.has(String(t.id)) || Boolean(t.deleted)),
+        );
 
         const mainCashier = treasuries.find(
           (t) =>
