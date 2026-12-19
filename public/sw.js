@@ -1,20 +1,64 @@
-const CACHE_VERSION = "restocash-erp-offline-v10";
+const CACHE_VERSION = "restocash-erp-offline-v11";
 const SHELL_ASSETS = [
   "/",
+  "/index.html",
   "/manifest.json",
+  "/offline-precache.json",
   "/favicon.ico",
   "/apple-touch-icon.png",
   "/icons/pwa-192x192.png",
   "/icons/pwa-512x512.png",
 ];
 
+async function cacheResponse(cache, request, response) {
+  if (response && response.status === 200 && response.type !== "opaque") {
+    try {
+      await cache.put(request, response.clone());
+    } catch {
+      // Storage quota or a non-cacheable response must not stop the app from running.
+    }
+  }
+}
+
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches
-      .open(CACHE_VERSION)
-      .then((cache) => cache.addAll(SHELL_ASSETS).catch(() => undefined))
-      .catch(() => undefined),
+    (async () => {
+      const cache = await caches.open(CACHE_VERSION);
+      await Promise.all(
+        SHELL_ASSETS.map(async (asset) => {
+          try {
+            const response = await fetch(asset, { cache: "reload" });
+            await cacheResponse(cache, asset, response);
+          } catch {
+            // Keep installing even when one optional icon or manifest is unavailable.
+          }
+        }),
+      );
+
+      // The build emits this manifest with every lazy-loaded JS/CSS bundle and local font.
+      // Pre-caching the bundles makes unopened routes load while disconnected too.
+      try {
+        const manifestResponse = await fetch("/offline-precache.json", { cache: "no-store" });
+        if (manifestResponse.ok) {
+          const manifest = await manifestResponse.json();
+          const assets = Array.isArray(manifest?.assets) ? manifest.assets : [];
+          await Promise.all(
+            assets.map(async (asset) => {
+              if (typeof asset !== "string" || !asset.startsWith("/") || asset.startsWith("//")) return;
+              try {
+                const response = await fetch(asset, { cache: "reload" });
+                await cacheResponse(cache, asset, response);
+              } catch {
+                // Individual lazy chunks can be retried on the next online visit.
+              }
+            }),
+          );
+        }
+      } catch {
+        // The runtime shell remains usable even if a third-party/static host omits the manifest.
+      }
+    })(),
   );
 });
 
@@ -22,7 +66,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      const staleKeys = keys.filter((key) => key !== CACHE_VERSION);
+      const staleKeys = keys.filter((key) => key.startsWith("restocash-erp-offline-") && key !== CACHE_VERSION);
       await Promise.all(staleKeys.map((staleKey) => caches.delete(staleKey)));
       await self.clients.claim();
       if (staleKeys.length > 0) {
@@ -30,9 +74,6 @@ self.addEventListener("activate", (event) => {
         for (const client of windowClients) {
           try {
             client.postMessage({ type: "RESTOCASH_SW_PURGED_RELOAD" });
-            if (typeof client.navigate === "function" && client.url) {
-              await client.navigate(client.url);
-            }
           } catch {
             // ignore
           }
@@ -45,7 +86,7 @@ self.addEventListener("activate", (event) => {
 function isBypassUrl(url) {
   const href = url.href;
   if (url.protocol !== "http:" && url.protocol !== "https:") return true;
-  // Never intercept Supabase REST, Auth, Realtime, Storage, or Edge Functions
+  // Never cache API, Supabase REST/Auth/Realtime/Storage or local-vault responses.
   if (
     href.includes("supabase.co") ||
     url.pathname.startsWith("/rest/v1/") ||
@@ -71,25 +112,50 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isBypassUrl(url)) return;
+  const isSameOrigin = url.origin === self.location.origin;
+  const isGoogleFonts =
+    url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com";
+  if (!isSameOrigin && !isGoogleFonts) return;
 
-  // Navigation requests: Network-first, fall back to cached app shell when offline
+  const isHashedBuildAsset =
+    isSameOrigin &&
+    (url.pathname.startsWith("/assets/") ||
+      /\\.(?:js|css|woff2?|ttf|otf|wasm)$/.test(url.pathname));
+
+  // Hashed application bundles are immutable: serve the complete precached version offline.
+  if (isHashedBuildAsset) {
+    event.respondWith(
+      caches.match(req).then(async (cached) => {
+        if (cached) return cached;
+        const response = await fetch(req);
+        if (response && response.status === 200) {
+          const cache = await caches.open(CACHE_VERSION);
+          await cacheResponse(cache, req, response);
+        }
+        return response;
+      }),
+    );
+    return;
+  }
+
+  // Network-first for documents and mutable assets; keep the exact route as well as the shell.
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(req)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const copy = res.clone();
-            caches
-              .open(CACHE_VERSION)
-              .then((cache) => cache.put("/", copy))
-              .catch(() => {});
+        .then(async (response) => {
+          if (response && response.status === 200) {
+            const cache = await caches.open(CACHE_VERSION);
+            await cacheResponse(cache, req, response);
+            if (url.pathname === "/") await cacheResponse(cache, "/", response);
           }
-          return res;
+          return response;
         })
         .catch(async () => {
-          const cached = (await caches.match(req)) || (await caches.match("/"));
+          const cachedRoute = await caches.match(req);
+          if (cachedRoute) return cachedRoute;
+          const shell = (await caches.match("/")) || (await caches.match("/index.html"));
           return (
-            cached ||
+            shell ||
             new Response("Offline — Restocash ERP", {
               status: 503,
               headers: { "Content-Type": "text/plain; charset=utf-8" },
@@ -100,32 +166,21 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Same-origin & font assets: Network-First so live updates ALWAYS appear immediately when online,
-  // with full cache fallback when offline.
-  const isSameOrigin = url.origin === self.location.origin;
-  const isGoogleFonts =
-    url.hostname === "fonts.googleapis.com" || url.hostname === "fonts.gstatic.com";
-
-  if (isSameOrigin || isGoogleFonts) {
-    event.respondWith(
-      fetch(req)
-        .then((res) => {
-          if (res && (res.status === 200 || res.type === "opaque")) {
-            const copy = res.clone();
-            caches
-              .open(CACHE_VERSION)
-              .then((cache) => cache.put(req, copy))
-              .catch(() => {});
-          }
-          return res;
-        })
-        .catch(async () => {
-          const cached = await caches.match(req);
-          if (cached) return cached;
-          throw new Error("Offline and not in cache");
-        }),
-    );
-  }
+  event.respondWith(
+    fetch(req)
+      .then(async (response) => {
+        if (response && response.status === 200) {
+          const cache = await caches.open(CACHE_VERSION);
+          await cacheResponse(cache, req, response);
+        }
+        return response;
+      })
+      .catch(async () => {
+        const cached = await caches.match(req);
+        if (cached) return cached;
+        throw new Error("Offline and this asset has not been cached yet.");
+      }),
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {
@@ -138,9 +193,7 @@ self.addEventListener("notificationclick", (event) => {
           return client.focus();
         }
       }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(targetUrl);
-      }
+      if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
       return undefined;
     }),
   );
