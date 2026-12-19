@@ -31,9 +31,12 @@ check("ERP constructor never invokes a one-time reset or financial wipe",
   !constructor.includes("wipeAllFinancialTransactionsToZero(") &&
   !constructor.includes("applyProductionGoLiveReset("));
 check("legacy flags do not trigger user, POS, order, balance, or financial history deletion",
+  loadState.includes("const isGoLiveClean = true;") &&
+  loadState.includes("const isFreshFinancialStart = true;") &&
   !loadState.includes("parsed.users = []") &&
   !loadState.includes('localStorage.removeItem("pos_local_orders")') &&
-  !loadState.includes("loadedJournalEntries = isFreshFinancialStart") &&
+  !loadState.includes("if (!isFreshFinancialStart)") &&
+  !loadState.includes('t.id !== "tr-300"') &&
   !loadState.includes("t.balance = 0;"));
 check("IndexedDB migration does not replace a stored snapshot because old flags are missing",
   !indexedDb.includes("!idbState.production_golive_reset_2026_12_06") &&
