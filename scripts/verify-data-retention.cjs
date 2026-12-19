@@ -85,10 +85,10 @@ check("database maintenance service and UI are read-only",
   !read("src/components/admin/DatabaseStorageCleanupCard.tsx").includes("executeDatabaseMaintenanceCleanup") &&
   !read("src/components/admin/DatabaseStorageCleanupCard.tsx").includes("حذف البيانات القديمة"));
 check("legacy database purge RPC is permanently read-only",
-  !read("supabase/migrations/20261219114000_disable_all_database_purge_rpcs.sql").includes("DELETE FROM") &&
+  !read("supabase/migrations/20261219113541_disable_all_database_purge_rpcs.sql").includes("DELETE FROM") &&
   read("supabase/migrations/20261219114000_disable_all_database_purge_rpcs.sql").includes("'cleanup_disabled', true"));
 check("ERP state hard-delete guard is installed in migrations",
-  read("supabase/migrations/20261219113500_protect_erp_store_state_from_deletion.sql").includes("BEFORE DELETE ON public.erp_store_state"));
+  read("supabase/migrations/20261219113205_protect_erp_store_state_from_deletion.sql").includes("BEFORE DELETE ON public.erp_store_state"));
 
 for (const name of checks) console.log(`PASS: ${name}`);
 for (const name of failures) console.error(`FAIL: ${name}`);
