@@ -147,11 +147,36 @@ describe("ERP Store Multi-Currency Drawers & Pre-4/12 Cleanup", () => {
   });
 
   it("updates restaurant USD & SSP cash containers accurately on cross-currency change without double-counting total revenue", () => {
-    const tr = erpStore.getState().treasuries.find(
+    const state = erpStore.getState();
+    let tr = state.treasuries.find(
       (t) => t.id === "tr-1" || t.linked_to_restaurant || String(t.name_ar || "").includes("الكاشير"),
     );
+    // This isolated fixture deliberately creates a cashier treasury; production loading
+    // no longer invents a new live treasury or overwrites an existing treasury ID.
+    if (!tr) {
+      tr = {
+        id: "tr-1",
+        branch_id: "branch-1",
+        name_ar: "خزينة الكاشير",
+        type: "cash",
+        currency: "MULTI",
+        linked_to_restaurant: true,
+        balance: 0,
+        opening_balance: 0,
+        available_balance: 0,
+        is_open: true,
+        account_code: "13010130",
+        responsible_employee: "Test Cashier",
+        status: "active",
+        deleted: false,
+        containers: [
+          { id: "cnt-cash-usd", name: "USD Cash", currency: "USD", balance: 0 },
+          { id: "cnt-cash-ssp", name: "SSP Cash", currency: "SSP", balance: 0 },
+        ],
+      } as any;
+      state.treasuries.push(tr);
+    }
     expect(tr).toBeDefined();
-    if (!tr) return;
     tr.balance = 0;
     tr.available_balance = 0;
     if (!tr.containers) {
