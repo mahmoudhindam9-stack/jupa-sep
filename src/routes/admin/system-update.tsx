@@ -14,7 +14,6 @@ import {
 import { tableOrdersStore } from "@/shared/services/tableOrdersStore";
 import { supabase } from "@/integrations/supabase/client";
 import {
-  executeCloudGoLiveReset,
   getAppSyncStatus,
   syncNowWithCloud,
 } from "@/shared/services/appSync";
@@ -272,7 +271,6 @@ function SystemUpdatePage() {
   const [isUpdatingSystem, setIsUpdatingSystem] = useState(false);
   const [showConfirmDownloadAccess, setShowConfirmDownloadAccess] = useState(false);
   const [showConfirmSystemUpdate, setShowConfirmSystemUpdate] = useState(false);
-  const [showConfirmWipeSystem, setShowConfirmWipeSystem] = useState(false);
   const [showSchemaDialog, setShowSchemaDialog] = useState(false);
 
   // GitHub update state
@@ -1559,26 +1557,19 @@ git push origin ${releaseTagName}`}
               {/* Full Database Storage Inspector, Old Data Cleanup & VACUUM FULL Reclamation */}
               <DatabaseStorageCleanupCard />
 
-              {/* Danger Zone */}
-              <Card className="border-red-300 dark:border-red-900 shadow-sm rounded-2xl overflow-hidden bg-card">
-                <CardHeader className="bg-red-50 dark:bg-red-950/20 border-b border-red-200 dark:border-red-900/40 pb-4">
-                  <CardTitle className="text-base sm:text-lg font-black text-red-700 flex items-center gap-2">
-                    <AlertTriangle size={20} />
-                    منطقة الخطر (مسح جميع البيانات وتصفير النظام)
+              <Card className="border-border shadow-sm rounded-2xl overflow-hidden bg-card">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base sm:text-lg font-black flex items-center gap-2">
+                    <ShieldCheck size={20} />
+                    حماية بيانات الإنتاج
                   </CardTitle>
                 </CardHeader>
-                <CardContent className="p-4 sm:p-6 space-y-4">
+                <CardContent className="p-4 sm:p-6">
                   <p className="text-xs sm:text-sm font-bold text-muted-foreground leading-relaxed">
-                    سيتم مسح جميع الحركات المالية، والقيود، وأوامر الشراء، وحركات الخزينة، وتصفير
-                    جميع الأرصدة. هذه العملية لا رجعة فيها.
+                    تم تعطيل إعادة ضبط الإنتاج والمسح الشامل. سجلات السندات والقيود والعهد والرواتب
+                    وحركات الخزينة والمخزون والموظفين محفوظة. تتم التسويات والتصحيحات بقيود عكسية
+                    مع الاحتفاظ بالسجل الأصلي.
                   </p>
-                  <Button
-                    variant="destructive"
-                    className="w-full font-black rounded-xl h-10 cursor-pointer"
-                    onClick={() => setShowConfirmWipeSystem(true)}
-                  >
-                    مسح جميع البيانات وتصفير النظام
-                  </Button>
                 </CardContent>
               </Card>
             </div>
@@ -2183,43 +2174,6 @@ vercel --prod`}
               className="font-bold text-xs bg-amber-600 hover:bg-amber-700 text-white"
             >
               تأكيد التحديث المباشر
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      {/* Confirmation Dialog 3: Danger Zone Wipe */}
-      <AlertDialog open={showConfirmWipeSystem} onOpenChange={setShowConfirmWipeSystem}>
-        <AlertDialogContent className="max-w-md">
-          <AlertDialogHeader className="text-right">
-            <AlertDialogTitle className="text-lg font-black text-red-600 flex items-center gap-2">
-              <AlertTriangle size={22} />
-              تأكيد مسح جميع البيانات وتصفير النظام
-            </AlertDialogTitle>
-            <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground mt-2 leading-relaxed">
-              هل أنت متأكد من رغبتك في مسح جميع الحركات وتصفير جميع الأرصدة؟ لا يمكن التراجع عن هذه الخطوة!
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter className="flex flex-row gap-2 justify-end mt-4">
-            <AlertDialogCancel
-              onClick={() => setShowConfirmWipeSystem(false)}
-              className="font-bold text-xs"
-            >
-              إلغاء
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={async () => {
-                setShowConfirmWipeSystem(false);
-                await executeCloudGoLiveReset({ force: true });
-                erpStore.deleteAllSystemData();
-                toast({
-                  title: "تم التصفير والمزامنة",
-                  description: "تم مسح جميع الحركات والشيفتات والطلبات محلياً وعلى Supabase بنجاح.",
-                });
-              }}
-              className="font-bold text-xs bg-red-600 hover:bg-red-700 text-white"
-            >
-              تأكيد المسح والتصفير
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
