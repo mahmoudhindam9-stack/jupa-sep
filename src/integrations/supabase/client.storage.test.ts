@@ -58,4 +58,25 @@ describe("Supabase auth token storage", () => {
     expect(storageWindow.localStorage.getItem(tokenKey)).toBeNull();
     expect(storageWindow.sessionStorage.getItem(tokenKey)).toBeNull();
   });
+  it("migrates an existing session from the temporary Vercel-derived key", () => {
+    const storageWindow = createStorageWindow();
+    storageWindow.localStorage.setItem("remember_me", "true");
+    storageWindow.localStorage.setItem("sb-juba-aug-auth-token", "proxy-session-token");
+
+    const storage = createSupabaseAuthStorage(storageWindow);
+    expect(storage.getItem(tokenKey)).toBe("proxy-session-token");
+    expect(storageWindow.localStorage.getItem(tokenKey)).toBe("proxy-session-token");
+    expect(storageWindow.localStorage.getItem("sb-juba-aug-auth-token")).toBeNull();
+  });
+
+  it("does not restore a legacy local token when Remember me is disabled", () => {
+    const storageWindow = createStorageWindow();
+    storageWindow.localStorage.setItem("remember_me", "false");
+    storageWindow.localStorage.setItem("sb-juba-aug-auth-token", "stale-local-token");
+
+    const storage = createSupabaseAuthStorage(storageWindow);
+    expect(storage.getItem(tokenKey)).toBeNull();
+    expect(storageWindow.localStorage.getItem("sb-juba-aug-auth-token")).toBe("stale-local-token");
+  });
+
 });
