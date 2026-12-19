@@ -42,6 +42,32 @@ export interface UpdateSettings {
 const SETTINGS_KEY = "restocash_github_update_settings";
 const LATEST_CACHE_KEY = "restocash_github_latest_info";
 
+export function isVercelHostedHostname(hostname: string): boolean {
+  const normalized = String(hostname || "").trim().toLowerCase();
+  return normalized === "vercel.app" || normalized.endsWith(".vercel.app");
+}
+
+export function getVercelDeploymentUpdateState(
+  currentVersion: string,
+  githubVersion: string,
+  deployedVersion: string,
+): {
+  latestVersion: string;
+  hasUpdate: boolean;
+  deploymentPending: boolean;
+} {
+  const current = normalizeVersion(currentVersion);
+  const github = normalizeVersion(githubVersion || currentVersion);
+  const deployed = normalizeVersion(deployedVersion);
+  const latestVersion = isNewerVersion(deployed, github) ? deployed : github;
+
+  return {
+    latestVersion,
+    hasUpdate: isNewerVersion(latestVersion, current),
+    deploymentPending: isNewerVersion(latestVersion, deployed),
+  };
+}
+
 class GitHubUpdateService {
   private listeners: Set<(info: GitHubUpdateInfo) => void> = new Set();
   private isChecking: boolean = false;
@@ -129,8 +155,7 @@ class GitHubUpdateService {
 
   private isVercelHostedWeb(): boolean {
     if (typeof window === "undefined") return false;
-    const hostname = window.location.hostname.toLowerCase();
-    return hostname === "vercel.app" || hostname.endsWith(".vercel.app");
+    return isVercelHostedHostname(window.location.hostname);
   }
 
   private async fetchHostedBuildMeta(): Promise<{
@@ -172,18 +197,17 @@ class GitHubUpdateService {
       return this.getStatus();
     }
 
-    let latestVersion = normalizeVersion(this.currentInfo.latestVersion || CURRENT_VERSION);
-    if (isNewerVersion(deployed.version, latestVersion)) {
-      latestVersion = deployed.version;
-    }
+    const deploymentState = getVercelDeploymentUpdateState(
+      CURRENT_VERSION,
+      this.currentInfo.latestVersion || CURRENT_VERSION,
+      deployed.version,
+    );
 
     this.saveCachedInfo({
       ...this.currentInfo,
-      latestVersion,
-      hasUpdate: isNewerVersion(latestVersion, CURRENT_VERSION),
+      ...deploymentState,
       deploymentVersion: deployed.version,
       deploymentBuildId: deployed.buildId,
-      deploymentPending: isNewerVersion(latestVersion, deployed.version),
       deploymentStatusUnknown: false,
     });
     return this.getStatus();
@@ -429,17 +453,16 @@ class GitHubUpdateService {
       if (this.isVercelHostedWeb()) {
         const deployed = await this.fetchHostedBuildMeta();
         if (deployed) {
-          const githubVersion = normalizeVersion(resultInfo.latestVersion || CURRENT_VERSION);
-          const latestVersion = isNewerVersion(deployed.version, githubVersion)
-            ? deployed.version
-            : githubVersion;
+          const deploymentState = getVercelDeploymentUpdateState(
+            CURRENT_VERSION,
+            resultInfo.latestVersion || CURRENT_VERSION,
+            deployed.version,
+          );
           resultInfo = {
             ...resultInfo,
-            latestVersion,
-            hasUpdate: isNewerVersion(latestVersion, CURRENT_VERSION),
+            ...deploymentState,
             deploymentVersion: deployed.version,
             deploymentBuildId: deployed.buildId,
-            deploymentPending: isNewerVersion(latestVersion, deployed.version),
             deploymentStatusUnknown: false,
           };
         } else if (resultInfo.hasUpdate) {
