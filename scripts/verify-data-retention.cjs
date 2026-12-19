@@ -44,6 +44,9 @@ check("IndexedDB migration does not replace a stored snapshot because old flags 
 check("full financial reset refuses to run after production Go-Live",
   wipe.includes("if (this.state.production_golive_reset_2026_12_06 === true)") &&
   wipe.includes("return false;"));
+check("destructive financial reset APIs are test-only",
+  wipe.includes("if (import.meta.env.MODE !== \"test\")") &&
+  productionReset.includes("if (import.meta.env.MODE !== \"test\")"));
 check("second production reset exits before clearing business data",
   productionReset.indexOf("if (this.state.production_golive_reset_2026_12_06 === true)") >= 0 &&
   productionReset.indexOf("if (this.state.production_golive_reset_2026_12_06 === true)") <
