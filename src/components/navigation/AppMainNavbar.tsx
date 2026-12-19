@@ -21,7 +21,7 @@ import { RestocashLogo } from "@/components/RestocashLogo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { CurrencySwitcher } from "@/components/CurrencySwitcher";
-import { CURRENT_VERSION } from "@/shared/config/version";
+import { githubUpdateService } from "@/shared/services/githubUpdateService";
 import { useSettings, type Currency } from "@/hooks/use-settings";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -93,7 +93,10 @@ export function AppMainNavbar({
   const handleInstantVersionSync = async () => {
     if (isManualSyncing) return;
     setIsManualSyncing(true);
+
     try {
+      // First synchronize the local ERP state with the existing Supabase database.
+      // Never attempt a code update when the data sync itself was not confirmed.
       const result = await syncNowWithCloud({ manual: true });
       setSyncStatus(getAppSyncStatus());
 
@@ -105,28 +108,58 @@ export function AppMainNavbar({
               ? "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة، ثم أعد المزامنة."
               : "Sign in to the same Supabase account used by the other devices, then retry."
             : result.message ||
-              (isAr ? "تم الاحتفاظ بالتغييرات محليًا وستتم إعادة المحاولة." : "Your changes were kept locally and will be retried."),
+              (isAr
+                ? "تم الاحتفاظ بالتغييرات محليًا وستتم إعادة المحاولة."
+                : "Your changes were kept locally and will be retried."),
           variant: "destructive",
         });
         return;
       }
 
+      const dataSyncMessage = isAr
+        ? `تم تأكيد حفظ البيانات في Supabase ومزامنتها مع الأجهزة المتصلة (${result.usersCount} مستخدم، ${result.employeesCount} موظف).`
+        : `Data was confirmed in Supabase and synced with connected devices (${result.usersCount} users, ${result.employeesCount} employees).`;
+
+      // The same button also checks the GitHub release. Desktop builds use their
+      // verified local updater; Vercel browsers reload only after the correct
+      // jupa-sep deployment metadata confirms the release is live.
+      let updateMessage = "";
+      try {
+        const updateInfo = await githubUpdateService.checkForUpdates(true);
+        if (updateInfo.hasUpdate || updateInfo.deploymentPending || updateInfo.deploymentStatusUnknown) {
+          const updateResult = await githubUpdateService.performUpdate();
+          if (updateResult.success) {
+            toast({
+              title: isAr ? "تمت مزامنة البيانات وتحديث التطبيق" : "Data synced and app updated",
+              description: updateResult.message,
+            });
+            return;
+          }
+          updateMessage = updateResult.message;
+        } else if (updateInfo.error) {
+          updateMessage = updateInfo.error;
+        }
+      } catch (updateError: any) {
+        updateMessage =
+          updateError?.message ||
+          (isAr ? "تعذر التحقق من تحديثات GitHub." : "Could not check GitHub updates.");
+      }
+
       toast({
-        title: isAr
-          ? `تمت المزامنة الفورية بنجاح (v${CURRENT_VERSION}) ✓`
-          : `Instant Sync Completed (v${CURRENT_VERSION}) ✓`,
-        description: isAr
-          ? `تم حفظ البيانات في Supabase ومزامنتها مع الأجهزة المتصلة (${result.usersCount} مستخدم، ${result.employeesCount} موظف).`
-          : `Data saved to Supabase and synced with connected devices (${result.usersCount} users, ${result.employeesCount} employees).`,
+        title: isAr ? "تمت مزامنة البيانات" : "Data sync completed",
+        description: updateMessage
+          ? `${dataSyncMessage} ${updateMessage}`
+          : dataSyncMessage,
+        variant: updateMessage ? "default" : "default",
       });
     } catch (err: any) {
       toast({
-        title: isAr ? "تنبيه المزامنة الفورية" : "Instant Sync Notice",
+        title: isAr ? "تنبيه المزامنة الفورية" : "Instant sync notice",
         description:
           err?.message ||
           (isAr
-            ? "تعذر إكمال المزامنة السحابية حالياً، تم تحديث الحالة المحلية."
-            : "Could not complete cloud sync right now."),
+            ? "تعذر إكمال المزامنة السحابية حالياً، وتم الاحتفاظ بالتغييرات المحلية."
+            : "Cloud sync could not be completed. Local changes were retained."),
         variant: "destructive",
       });
     } finally {
@@ -314,19 +347,7 @@ export function AppMainNavbar({
                     ? "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35 hover:bg-sky-500/25"
                     : "bg-primary/10 text-primary hover:bg-primary/20 border-primary/20"
             }`}
-            title={
-              !syncStatus.isOnline
-                ? isAr
-                  ? "وضع العمل بدون إنترنت — البيانات محفوظة محلياً وستُزامَن تلقائياً فور عودة الاتصال"
-                  : "Offline Mode — saved locally and will auto-sync on reconnect"
-                : !syncStatus.hasCloudSession
-                  ? isAr
-                    ? "يعمل محلياً فقط — سجّل الدخول بحساب Supabase لإكمال المزامنة السحابية"
-                    : "Local only — sign in with your Supabase account to sync with the cloud"
-                  : isAr
-                    ? "مزامنة فورية مع قاعدة البيانات و Vercel"
-                    : "Instant Sync with Supabase & Vercel"
-            }
+            title={isAr ? "مزامنة" : "Sync"}
           >
             {!syncStatus.isOnline ? (
               <WifiOff className="w-3 h-3 shrink-0" />
@@ -337,21 +358,7 @@ export function AppMainNavbar({
                 }`}
               />
             )}
-            <span>
-              {!syncStatus.isOnline
-                ? isAr
-                  ? "أوفلاين"
-                  : "Offline"
-                : !syncStatus.hasCloudSession
-                  ? isAr
-                    ? `محلي v${CURRENT_VERSION}`
-                    : `Local v${CURRENT_VERSION}`
-                  : syncStatus.pendingOfflineSync
-                    ? isAr
-                      ? "مزامنة..."
-                      : "Syncing..."
-                    : `v${CURRENT_VERSION}`}
-            </span>
+            <span>{isAr ? "مزامنة" : "Sync"}</span>
           </button>
         )}
 
