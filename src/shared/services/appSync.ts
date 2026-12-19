@@ -2071,6 +2071,7 @@ export function createAppSync(queryClient: QueryClient) {
   };
   const onOnline = () => {
     emitSyncStatusChanged();
+    window.dispatchEvent(new Event("restocash-flush-menu-sync"));
     if (!isRealtimeSubscribed) {
       scheduleRealtimeReconnect("network restored");
     }
@@ -2098,6 +2099,7 @@ export function createAppSync(queryClient: QueryClient) {
     const hasQueuedLocalWork = hasLocalUnsyncedMutation || hasPendingOfflineChanges();
     if (session?.user?.id && (event === "INITIAL_SESSION" || event === "SIGNED_IN" || hasQueuedLocalWork)) {
       window.setTimeout(() => {
+        window.dispatchEvent(new Event("restocash-flush-menu-sync"));
         void syncNowWithCloud().catch((error) => {
           console.warn("[AppSync] Sync after authentication restoration failed:", error);
           setPendingOfflineChanges(true);
@@ -2416,6 +2418,13 @@ export const DESKTOP_VAULT_EXTRA_KEYS = [
   "restocash_users_directory_v1",
   "restocash_deleted_usernames_v1",
   "restocash_settings_v1",
+  "local_custom_menu_items",
+  "local_deleted_menu_items",
+  "local_custom_categories",
+  "local_deleted_categories",
+  "local_menu_ingredients",
+  "local_inventory_tracking",
+  "restocash_offline_menu_sync_v1",
 ];
 
 /**
