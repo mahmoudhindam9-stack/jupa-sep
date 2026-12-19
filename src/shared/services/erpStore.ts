@@ -367,70 +367,14 @@ export class ERPStore {
                 this.saveToIDB(this.state);
                 return;
               }
+              // Retired destructive one-time resets. Older EXE/IndexedDB copies may not
+              // have these compatibility flags; set the flags without clearing financial
+              // history, payroll, sales, treasuries, or balances.
               if (!idbState.financial_transactions_zero_reset_2026_10_26) {
-                idbState.journalEntries = [];
-                idbState.deletedJournalEntries = [];
-                idbState.vouchers = [];
-                idbState.treasuryTransactions = [];
-                idbState.sales_invoices = [];
-                idbState.orders = [];
-                idbState.purchaseOrders = [];
-                idbState.inventoryDocuments = [];
-                idbState.reconciliations = [];
-                idbState.loans = [];
-                idbState.payrolls = [];
-                idbState.mallPayments = [];
-                idbState.mallGardenRevenues = [];
-                idbState.mallGardenExpenses = [];
-                idbState.mallTerminatedContractsArchive = [];
-                idbState.parkTicketTransactions = [];
-                idbState.parkShifts = [];
-                idbState.parkActiveShift = null;
-                idbState.restaurantShifts = [];
-                idbState.restaurantActiveShift = null;
-                idbState.restaurantRefundRecords = [];
-                if (Array.isArray(idbState.treasuries)) {
-                  idbState.treasuries.forEach((t: any) => {
-                    t.balance = 0;
-                    t.opening_balance = 0;
-                    t.available_balance = 0;
-                    if (Array.isArray(t.containers)) {
-                      t.containers.forEach((c: any) => {
-                        c.balance = 0;
-                      });
-                    }
-                  });
-                }
-                if (Array.isArray(idbState.parkOperationalTreasuries)) {
-                  idbState.parkOperationalTreasuries.forEach((t: any) => {
-                    t.balance = 0;
-                  });
-                }
-                if (Array.isArray(idbState.restaurantOperationalTreasuries)) {
-                  idbState.restaurantOperationalTreasuries.forEach((t: any) => {
-                    t.balance = 0;
-                  });
-                }
-                if (Array.isArray(idbState.accounts)) {
-                  idbState.accounts.forEach((a: any) => {
-                    a.balance = 0;
-                    a.opening_balance = 0;
-                    a.initial_balance = 0;
-                    a.current_balance = 0;
-                  });
-                }
                 idbState.financial_transactions_zero_reset_2026_10_26 = true;
                 this.saveToIDB(idbState);
               }
               if (!idbState.park_sales_hard_zero_reset_v4_2026_09_03) {
-                idbState.parkShifts = [];
-                idbState.parkActiveShift = null;
-                idbState.parkTicketTransactions = [];
-                if (idbState.parkOperationalTreasuries) {
-                  idbState.parkOperationalTreasuries.forEach((t: any) => {
-                    t.balance = 0;
-                  });
-                }
                 idbState.park_sales_hard_zero_reset_v4_2026_09_03 = true;
                 this.saveToIDB(idbState);
               }
@@ -1243,284 +1187,35 @@ export class ERPStore {
   }
 
   /**
-   * Purges all test / historical operational records strictly prior to `cutoffDateStr` (YYYY-MM-DD),
-   * while preserving master data (users, employees, chart of accounts, menu items, inventory catalog,
-   * mall shops/contracts, park ticket catalog, customers) and any records on/after `cutoffDateStr`.
+   * Automatic date-based deletion of business and financial history is retired.
+   * Preserve vouchers, journals, employee custodies, treasury movements, payroll,
+   * orders, inventory documents, mall revenues/payments, refunds, and audit history.
+   * Space cleanup must never delete transactional records.
    */
   purgeOperationsBeforeDate(
     cutoffDateStr: string = "2026-12-04",
     options?: { save?: boolean },
   ) {
-    const save = options?.save !== false;
     const normalizedCutoff = /^\d{4}-\d{2}-\d{2}$/.test(String(cutoffDateStr || "").trim())
       ? String(cutoffDateStr).trim()
       : "2026-12-04";
-    const cutoffTs = Date.parse(`${normalizedCutoff}T00:00:00.000Z`);
 
-    const isBeforeCutoff = (record: any, fields: string[]): boolean => {
-      if (!record || typeof record !== "object") return true;
-      for (const field of fields) {
-        const raw = record[field];
-        if (!raw) continue;
-        const str = String(raw).trim();
-        if (!str) continue;
-        if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
-          return str < normalizedCutoff;
-        }
-        const parsed = Date.parse(str);
-        if (Number.isFinite(parsed)) {
-          return parsed < cutoffTs;
-        }
-        const datePrefix = str.slice(0, 10);
-        if (/^\d{4}-\d{2}-\d{2}$/.test(datePrefix)) {
-          return datePrefix < normalizedCutoff;
-        }
-      }
-      // Records without any date are preserved (not treated as pre-cutoff)
-      return false;
-    };
-
-    const filterArray = <T,>(arr: T[] | undefined, fields: string[]) => {
-      const list = Array.isArray(arr) ? arr : [];
-      const kept = list.filter((item) => !isBeforeCutoff(item, fields));
-      return { kept, removed: list.length - kept.length };
-    };
-
-    const removedCounts: Record<string, number> = {};
-
-    const rShifts = filterArray(this.state.restaurantShifts, ["start_at", "created_at", "end_at"]);
-    this.state.restaurantShifts = rShifts.kept;
-    removedCounts.restaurantShifts = rShifts.removed;
-    if (
-      this.state.restaurantActiveShift &&
-      isBeforeCutoff(this.state.restaurantActiveShift, ["start_at", "created_at", "end_at"])
-    ) {
-      this.state.restaurantActiveShift = null;
-    }
-
-    const rRefunds = filterArray(this.state.restaurantRefundRecords, ["created_at", "refund_at"]);
-    this.state.restaurantRefundRecords = rRefunds.kept;
-    removedCounts.restaurantRefundRecords = rRefunds.removed;
-
-    const pShifts = filterArray(this.state.parkShifts, ["start_at", "opened_at", "end_at"]);
-    this.state.parkShifts = pShifts.kept;
-    removedCounts.parkShifts = pShifts.removed;
-    if (
-      this.state.parkActiveShift &&
-      isBeforeCutoff(this.state.parkActiveShift, ["start_at", "opened_at", "end_at"])
-    ) {
-      this.state.parkActiveShift = null;
-    }
-
-    const pTxs = filterArray(this.state.parkTicketTransactions, [
-      "transaction_date",
-      "system_timestamp",
-    ]);
-    this.state.parkTicketTransactions = pTxs.kept;
-    removedCounts.parkTicketTransactions = pTxs.removed;
-
-    const trTxs = filterArray(this.state.treasuryTransactions, ["created_at", "date"]);
-    this.state.treasuryTransactions = trTxs.kept;
-    removedCounts.treasuryTransactions = trTxs.removed;
-
-    const jEntries = filterArray(this.state.journalEntries, ["date", "created_at"]);
-    this.state.journalEntries = jEntries.kept;
-    removedCounts.journalEntries = jEntries.removed;
-
-    if (Array.isArray((this.state as any).deletedJournalEntries)) {
-      const delJ = filterArray((this.state as any).deletedJournalEntries, ["date", "created_at"]);
-      (this.state as any).deletedJournalEntries = delJ.kept;
-    }
-
-    const vouchersRes = filterArray(this.state.vouchers, ["date", "created_at"]);
-    this.state.vouchers = vouchersRes.kept;
-    removedCounts.vouchers = vouchersRes.removed;
-
-    const revRes = filterArray(this.state.mallGardenRevenues, ["date", "created_at"]);
-    this.state.mallGardenRevenues = revRes.kept;
-    removedCounts.mallGardenRevenues = revRes.removed;
-
-    const expRes = filterArray(this.state.mallGardenExpenses, ["date", "created_at"]);
-    this.state.mallGardenExpenses = expRes.kept;
-    removedCounts.mallGardenExpenses = expRes.removed;
-
-    const payRes = filterArray(this.state.mallPayments, ["payment_date", "date", "created_at"]);
-    this.state.mallPayments = payRes.kept;
-    removedCounts.mallPayments = payRes.removed;
-
-    const poRes = filterArray(this.state.purchaseOrders, ["date", "created_at"]);
-    this.state.purchaseOrders = poRes.kept;
-    removedCounts.purchaseOrders = poRes.removed;
-
-    const invDocsRes = filterArray(this.state.inventoryDocuments, ["date", "created_at"]);
-    this.state.inventoryDocuments = invDocsRes.kept;
-    removedCounts.inventoryDocuments = invDocsRes.removed;
-
-    const reconRes = filterArray(this.state.reconciliations, ["date", "created_at"]);
-    this.state.reconciliations = reconRes.kept;
-    removedCounts.reconciliations = reconRes.removed;
-
-    const auditRes = filterArray(this.state.auditLogs, ["timestamp", "created_at"]);
-    this.state.auditLogs = auditRes.kept;
-    removedCounts.auditLogs = auditRes.removed;
-
-    const gateRes = filterArray(this.state.gateScanLogs, ["scanned_at", "created_at"]);
-    this.state.gateScanLogs = gateRes.kept;
-    removedCounts.gateScanLogs = gateRes.removed;
-
-    const salesInvRes = filterArray((this.state as any).sales_invoices, ["created_at", "date"]);
-    (this.state as any).sales_invoices = salesInvRes.kept;
-    removedCounts.salesInvoices = salesInvRes.removed;
-
-    const stateOrdersRes = filterArray((this.state as any).orders, ["created_at", "date"]);
-    (this.state as any).orders = stateOrdersRes.kept;
-    removedCounts.stateOrders = stateOrdersRes.removed;
-
-    // Recalculate operational Park cash drawers from surviving open shift transactions
-    const activeParkShiftId = this.state.parkActiveShift?.id || null;
-    if (Array.isArray(this.state.parkOperationalTreasuries)) {
-      this.state.parkOperationalTreasuries.forEach((op) => {
-        op.balance = 0;
-      });
-      if (activeParkShiftId) {
-        const survivingOpenTxs = (this.state.parkTicketTransactions || []).filter(
-          (tx) => tx.shift_id === activeParkShiftId && tx.status === "completed",
-        );
-        const usdCashOp = this.state.parkOperationalTreasuries.find(
-          (t) => t.payment_method === "cash" && t.currency === "USD",
-        );
-        const sspCashOp = this.state.parkOperationalTreasuries.find(
-          (t) => t.payment_method === "cash" && t.currency === "SSP",
-        );
-        for (const tx of survivingOpenTxs) {
-          if (tx.cash_settlement && tx.payment_method === "cash") {
-            if (usdCashOp) usdCashOp.balance = (usdCashOp.balance || 0) + tx.cash_settlement.netUsd;
-            if (sspCashOp) sspCashOp.balance = (sspCashOp.balance || 0) + tx.cash_settlement.netSsp;
-          } else {
-            const targetOp = this.state.parkOperationalTreasuries.find(
-              (t) => t.id === tx.operational_treasury_id,
-            );
-            if (targetOp) {
-              targetOp.balance = (targetOp.balance || 0) + Number(tx.total_paid_in_currency || 0);
-            }
-          }
-        }
-      }
-    }
-
-    // Recalculate operational Restaurant cash wallets from surviving open shift movements
-    const activeRestShift = this.getActiveRestaurantShift();
-    this.state.restaurantOperationalTreasuries = this.ensureRestaurantOperationalTreasuriesList(
-      this.state.restaurantOperationalTreasuries,
-    ).map((op) => ({ ...op, balance: 0 }));
-    if (activeRestShift && activeRestShift.wallet_movements) {
-      const restUsdOp = this.state.restaurantOperationalTreasuries.find(
-        (w) => w.currency === "USD",
-      );
-      const restSspOp = this.state.restaurantOperationalTreasuries.find(
-        (w) => w.currency === "SSP",
-      );
-      Object.values(activeRestShift.wallet_movements).forEach((mov: any) => {
-        if (!mov || mov.reversed) return;
-        if (restUsdOp) restUsdOp.balance = Number(((restUsdOp.balance || 0) + Number(mov.usd || 0)).toFixed(2));
-        if (restSspOp) restSspOp.balance = Math.round((restSspOp.balance || 0) + Number(mov.ssp || 0));
-      });
-    }
-
-    // Recalculate main treasury balances from surviving treasury transactions
-    if (Array.isArray(this.state.treasuries)) {
-      this.state.treasuries.forEach((tr) => {
-        const baseOpening = Number(tr.opening_balance || 0);
-        let nextBal = baseOpening;
-        if (Array.isArray(tr.containers)) {
-          tr.containers.forEach((c) => {
-            c.balance = 0;
-          });
-        }
-        const survivingForTr = (this.state.treasuryTransactions || []).filter(
-          (tx) => tx.treasury_id === tr.id,
-        );
-        for (const tx of survivingForTr) {
-          const isInflow =
-            tx.type === "deposit" || tx.type === "sales" || tx.type === "transfer_in";
-          const sign = isInflow ? 1 : -1;
-          nextBal += sign * Number(tx.amount || 0);
-          const settlement = (tx as any).cash_settlement as PosCashSettlementResult | undefined;
-          if (settlement && Array.isArray(tr.containers)) {
-            const usdCnt = tr.containers.find((c) => c.id === "cnt-cash-usd");
-            const sspCnt = tr.containers.find((c) => c.id === "cnt-cash-ssp");
-            if (usdCnt) usdCnt.balance = (usdCnt.balance || 0) + sign * settlement.netUsd;
-            if (sspCnt) sspCnt.balance = (sspCnt.balance || 0) + sign * settlement.netSsp;
-          } else if (Array.isArray(tr.containers)) {
-            const matchedCnt =
-              tr.containers.find(
-                (c) =>
-                  c.currency === tx.currency &&
-                  ((tx.payment_method === "cash" && c.id.includes("cash")) ||
-                    (tx.payment_method === "card" && c.id.includes("card")) ||
-                    (tx.payment_method === "wallet" && c.id.includes("wallet"))),
-              ) || tr.containers.find((c) => c.currency === tx.currency);
-            if (matchedCnt) {
-              matchedCnt.balance = (matchedCnt.balance || 0) + sign * Number(tx.amount || 0);
-            }
-          }
-        }
-        tr.balance = Number(nextBal.toFixed(2));
-        tr.available_balance = tr.balance;
-      });
-    }
-
-    // Purge local shift audit logs strictly before cutoffDate + any legacy directory sync bloat
-    removedCounts.shiftAuditLogs = shiftAuditService.purgeLocalLogsBeforeDate(normalizedCutoff);
-
-    // Filter browser localStorage POS caches
-    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
-      try {
-        const filterLocalList = (key: string, fields: string[]) => {
-          const raw = localStorage.getItem(key);
-          if (!raw) return 0;
-          const parsed = JSON.parse(raw);
-          if (!Array.isArray(parsed)) return 0;
-          const kept = parsed.filter((item) => !isBeforeCutoff(item, fields));
-          localStorage.setItem(key, JSON.stringify(kept));
-          return parsed.length - kept.length;
-        };
-        removedCounts.localOrders = filterLocalList("pos_local_orders", ["created_at", "date"]);
-        filterLocalList("pos_held_orders", ["created_at", "date"]);
-        filterLocalList("restocash_table_orders_v1", ["created_at", "updated_at"]);
-        filterLocalList("customer_self_orders_history_v1", ["created_at", "date"]);
-        const prevCleared = Number(
-          localStorage.getItem("restocash_orders_cleared_before_ts_v1") || "0",
-        );
-        if (!Number.isFinite(prevCleared) || prevCleared < cutoffTs) {
-          localStorage.setItem("restocash_orders_cleared_before_ts_v1", String(cutoffTs));
-        }
-      } catch {}
-    }
-
+    // Keep the legacy completion marker for compatibility, but do not purge or
+    // recalculate any financial/business state as a side effect of initialization.
     if (normalizedCutoff >= "2026-12-04") {
       this.state.pre_dec4_cleanup_2026_12_04 = true;
     }
 
-    // Recalculate chart of accounts balances from surviving journal entries
-    if (Array.isArray(this.state.accounts)) {
-      this.state.accounts.forEach((a) => {
-        a.balance = Number(a.initial_balance || a.opening_balance || 0);
-      });
-    }
-    this.recalculateAccountBalances();
-
-    if (save) {
+    if (options?.save !== false) {
       this.saveState();
       this.saveToIDB(this.state);
       this.notify();
     }
 
-    const totalRemoved = Object.values(removedCounts).reduce((s, n) => s + Number(n || 0), 0);
     return {
       cutoffDate: normalizedCutoff,
-      removedCounts,
-      totalRemoved,
+      removedCounts: {} as Record<string, number>,
+      totalRemoved: 0,
     };
   }
 
