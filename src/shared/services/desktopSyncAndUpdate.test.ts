@@ -181,4 +181,14 @@ describe("Standalone Desktop Auto-Update & Zero-Data-Loss Vault", () => {
     expect(result.message).toContain("يعيد التشغيل");
     expect(requestedUrls.some((url) => url.includes("/api/check-update?force=1"))).toBe(true);
   });
+  it("does not poll GitHub in the background while editable source changes are being prepared", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const stopAutoUpdate = githubUpdateService.startZeroTouchAutoUpdate();
+
+    await Promise.resolve();
+    stopAutoUpdate();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
 });
