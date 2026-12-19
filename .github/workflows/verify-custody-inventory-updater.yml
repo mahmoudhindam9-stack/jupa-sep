@@ -56,6 +56,8 @@ jobs:
         run: npm test -- --run src/shared/services/desktopSyncAndUpdate.test.ts
       - name: Network cash drawer ESC/POS regression tests
         run: npm test -- --run src/shared/services/cashDrawerService.test.ts
+      - name: Restaurant and garden manual drawer button regression tests
+        run: npm test -- --run src/shared/services/vercelBrowserUpdate.test.ts
       - name: Production build (generates the latest TanStack route tree and offline bundle manifest)
         run: npm run build
       - name: Verify every lazy application bundle is listed for offline installation

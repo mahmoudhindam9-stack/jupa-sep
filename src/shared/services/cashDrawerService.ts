@@ -102,6 +102,11 @@ async function isLocalDesktopRuntime(): Promise<boolean> {
   return localDesktopRuntimePromise;
 }
 
+/** Manual cashier action. It deliberately ignores the auto-open-after-sale toggle. */
+export async function openNetworkCashDrawerManually(): Promise<CashDrawerActionResult> {
+  return testNetworkCashDrawer(getNetworkCashDrawerSettings());
+}
+
 export async function testNetworkCashDrawer(
   settings: Partial<NetworkCashDrawerSettings>,
 ): Promise<CashDrawerActionResult> {

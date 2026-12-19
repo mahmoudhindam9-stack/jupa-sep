@@ -249,7 +249,7 @@ function ReceiptDesignerPage() {
             فتح درج الكاشير عبر الشبكة
           </CardTitle>
           <p className="text-xs text-muted-foreground leading-6">
-            إعداد محلي لهذا الجهاز فقط. أدخل عنوان IP للطابعة الحرارية المتصلة بالشبكة، ويجب أن يكون درج النقد موصولاً بالطابعة من منفذ درج النقد RJ11/RJ12.
+            إعداد محلي لهذا الجهاز فقط. أدخل عنوان IP لجهاز فتح الدرج أو الطابعة الشبكية المتوافقة مع أوامر ESC/POS TCP. إذا كان الدرج يستخدم مودمًا ببروتوكول خاص، فيلزم توافق بروتوكوله.
           </p>
         </CardHeader>
         <CardContent className="p-4 sm:p-5 space-y-4">
@@ -269,7 +269,7 @@ function ReceiptDesignerPage() {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1.5 sm:col-span-1">
-              <Label htmlFor="cash-drawer-host" className="text-xs font-bold">عنوان IP للطابعة</Label>
+              <Label htmlFor="cash-drawer-host" className="text-xs font-bold">عنوان IP لجهاز الدرج</Label>
               <Input
                 id="cash-drawer-host"
                 value={cashDrawerSettings.host}

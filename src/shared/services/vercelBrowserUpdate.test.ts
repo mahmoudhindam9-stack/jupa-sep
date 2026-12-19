@@ -7,7 +7,7 @@ import {
 
 describe("Vercel browser updater deployment verification", () => {
   it("recognizes Vercel production and preview hostnames", () => {
-    expect(isVercelHostedHostname("juba-aug.vercel.app")).toBe(true);
+    expect(isVercelHostedHostname("jupa-sep.vercel.app")).toBe(true);
     expect(isVercelHostedHostname("juba-git-main-team.vercel.app")).toBe(true);
     expect(isVercelHostedHostname("VERCEL.APP")).toBe(true);
     expect(isVercelHostedHostname("localhost")).toBe(false);
@@ -37,6 +37,36 @@ describe("Vercel browser updater deployment verification", () => {
       hasUpdate: false,
       deploymentPending: false,
     });
+  });
+
+  it("routes browser and local builds through the correct Jupa Sep project", () => {
+    const viteConfig = fs.readFileSync("config/vite.config.ts", "utf8");
+    expect(viteConfig).toContain('const VERCEL_SUPABASE_PROXY_URL = "https://jupa-sep.vercel.app";');
+    expect(viteConfig).not.toContain("https://juba-aug.vercel.app");
+  });
+
+  it("runs GitHub update checks from the single data-sync button and removes the global banner", () => {
+    const navbar = fs.readFileSync("src/components/navigation/AppMainNavbar.tsx", "utf8");
+    const adminShell = fs.readFileSync("src/routes/admin.tsx", "utf8");
+    expect(navbar).toContain("githubUpdateService.checkForUpdates(true)");
+    expect(navbar).toContain("githubUpdateService.performUpdate()");
+    expect(navbar).toContain('<span>{isAr ? "مزامنة" : "Sync"}</span>');
+    expect(adminShell).not.toContain("GitHubUpdateBanner");
+  });
+
+  it("shows a manual cash drawer control in restaurant and park cashiers", () => {
+    const restaurantPos = fs.readFileSync("src/routes/pos.tsx", "utf8");
+    const parkPos = fs.readFileSync("src/components/mall/ParkTicketsPOS.tsx", "utf8");
+    expect(restaurantPos).toContain('data-testid="restaurant-open-cash-drawer"');
+    expect(restaurantPos).toContain("openNetworkCashDrawerManually()");
+    expect(parkPos).toContain('data-testid="park-open-cash-drawer"');
+    expect(parkPos).toContain("openNetworkCashDrawerManually()");
+  });
+
+  it("uses Jupa Sep for the default restaurant QR menu URL", () => {
+    const captainRoute = fs.readFileSync("src/routes/captain.tsx", "utf8");
+    expect(captainRoute).toContain('const DEFAULT_CUSTOMER_MENU_URL = "https://jupa-sep.vercel.app";');
+    expect(captainRoute).not.toContain('const DEFAULT_CUSTOMER_MENU_URL = "https://juba-aug.vercel.app";');
   });
 
   it("deploys only main to Vercel to preserve the daily deployment quota", () => {

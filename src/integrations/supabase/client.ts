@@ -106,7 +106,7 @@ const SUPABASE_PROJECT_REF = "myqtvbfibvgxkqwxvuru";
 const SUPABASE_AUTH_STORAGE_KEY = `sb-${SUPABASE_PROJECT_REF}-auth-token`;
 // Existing desktop/browser sessions were stored under this key when Supabase was
 // temporarily addressed through the Vercel hostname. Migrate it without signing users out.
-const LEGACY_PROXY_AUTH_STORAGE_KEYS = ["sb-juba-aug-auth-token"];
+const LEGACY_PROXY_AUTH_STORAGE_KEYS = ["sb-jupa-sep-auth-token", "sb-juba-aug-auth-token"];
 
 export function createSupabaseAuthStorage(storageWindow: {
   localStorage: Storage;

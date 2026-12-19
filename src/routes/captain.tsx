@@ -454,7 +454,7 @@ function CaptainPage() {
       setQrExchangeRate(String(currentRate));
     }
   }, [currency, exchangeRates]);
-  const DEFAULT_CUSTOMER_MENU_URL = "https://juba-aug.vercel.app";
+  const DEFAULT_CUSTOMER_MENU_URL = "https://jupa-sep.vercel.app";
   const [customBaseUrl, setCustomBaseUrl] = useState<string>(() => {
     if (typeof window !== "undefined") {
       const saved = window.localStorage.getItem("restocash_qr_base_url_v1");
@@ -463,7 +463,7 @@ function CaptainPage() {
           const parsed = new URL(saved.trim());
           const isVercelPreview =
             parsed.hostname.endsWith(".vercel.app") &&
-            parsed.hostname !== "juba-aug.vercel.app";
+            parsed.hostname !== "jupa-sep.vercel.app";
           const isTemporaryPreview = parsed.hostname.endsWith(".run.app");
           if (parsed.protocol === "https:" && !isVercelPreview && !isTemporaryPreview) {
             return parsed.origin;
