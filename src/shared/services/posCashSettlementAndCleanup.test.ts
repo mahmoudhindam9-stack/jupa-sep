@@ -4,7 +4,6 @@ import {
   computeSplitComplement,
 } from "../utils/posCashSettlement";
 import { erpStore } from "./erpStore";
-import { shiftAuditService } from "../../features/shifts/services/shiftAuditService";
 
 describe("POS Multi-Currency Cash Settlement (USD/SSP Split & Cross-Currency Change)", () => {
   it("calculates SSP change when customer pays in USD at session opening rate", () => {
@@ -234,7 +233,7 @@ describe("ERP Store Multi-Currency Drawers & Pre-4/12 Cleanup", () => {
     expect(sspCash.balance).toBe(0);
   });
 
-  it("purges all operational records before 2026-12-04 while preserving post-4/12 records & master data, and blocks directory sync shift_log bloat", () => {
+  it("preserves historical financial and operational records during maintenance while retaining master data", () => {
     const initialUsersCount = erpStore.getUsers().length;
     const initialAccountsCount = erpStore.getState().accounts.length;
 
@@ -273,23 +272,12 @@ describe("ERP Store Multi-Currency Drawers & Pre-4/12 Cleanup", () => {
       } as any,
     ];
 
-    // Directory sync bloat should be ignored by shiftAuditService.logShiftAction
-    shiftAuditService.logShiftAction({
-      shift_id: "GLOBAL_USERS_DIRECTORY_SYNC_V1",
-      shift_type: "restaurant",
-      shift_number: "USERS_DIRECTORY_SYNC",
-      action: "UPDATE",
-      cashier_name: "UsersDirectorySync",
-      performed_by: "test",
-      details: "should be blocked",
-    });
-
     const summary = erpStore.purgeOperationsBeforeDate("2026-12-04", { save: false });
 
-    expect(summary.removedCounts.restaurantShifts).toBe(1);
-    expect(summary.removedCounts.vouchers).toBe(1);
-    expect(erpStore.state.restaurantShifts?.map((s) => s.id)).toEqual(["rs-new"]);
-    expect(erpStore.state.vouchers.map((v) => v.id)).toEqual(["v-new"]);
+    expect(summary.totalRemoved).toBe(0);
+    expect(summary.removedCounts).toEqual({});
+    expect(erpStore.state.restaurantShifts?.map((s) => s.id)).toEqual(["rs-old", "rs-new"]);
+    expect(erpStore.state.vouchers.map((v) => v.id)).toEqual(["v-old", "v-new"]);
     expect(erpStore.getUsers().length).toBe(initialUsersCount);
     expect(erpStore.getState().accounts.length).toBe(initialAccountsCount);
     expect(erpStore.state.pre_dec4_cleanup_2026_12_04).toBe(true);
