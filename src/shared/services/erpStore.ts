@@ -1109,7 +1109,11 @@ export class ERPStore {
     const normalizedCutoff = /^\d{4}-\d{2}-\d{2}$/.test(String(cutoffDateStr || "").trim())
       ? String(cutoffDateStr).trim()
       : "2026-12-04";
-    // Legacy date-based cleanup is retired; do not rewrite or delete any local data.
+    // Legacy date-based cleanup is retired. Record only the compatibility marker;
+    // do not save, rewrite, or delete any local/financial/business data.
+    if (normalizedCutoff >= "2026-12-04") {
+      this.state.pre_dec4_cleanup_2026_12_04 = true;
+    }
     return {
       cutoffDate: normalizedCutoff,
       removedCounts: {} as Record<string, number>,
