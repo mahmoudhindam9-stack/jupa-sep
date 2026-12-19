@@ -321,12 +321,11 @@ async function signInHostedUser(username: string, password: string) {
         ? profile
         : buildFallbackProfile(winner.session.user, winner.email, profile);
 
-    return {
-      session: winner.session,
-      email: winner.email,
-      profile: resolvedProfile,
-    };
-  }
+  return {
+    session: winner.session,
+    email: winner.email,
+    profile: resolvedProfile,
+  };
 }
 
 function LoginRouteEntry() {
