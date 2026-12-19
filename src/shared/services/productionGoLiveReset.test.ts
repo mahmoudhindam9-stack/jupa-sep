@@ -152,6 +152,20 @@ describe("Production Go-Live Reset, Mahmoud Hendam HR Link & Reset-Epoch Sync", 
     expect(erpStore.getState()).toEqual(before);
   });
 
+  it("blocks the legacy full wipe and journal clear entry points after Go-Live", () => {
+    erpStore.state.production_golive_reset_2026_12_06 = true;
+    erpStore.state.vouchers = [{ id: "keep-voucher-action", amount: 125 } as any];
+    erpStore.state.journalEntries = [{ id: "keep-journal-action", lines: [] } as any];
+    erpStore.state.employeeCustodies = [{ id: "keep-custody-action", amount: 40 } as any];
+    erpStore.state.payrolls = [{ id: "keep-payroll-action", net_salary: 90 } as any];
+    const before = cloneState(erpStore.getState());
+
+    expect(erpStore.wipeAllFinancialTransactionsToZero(false)).toBe(false);
+    expect(erpStore.clearAllJournalEntries()).toBe(false);
+    expect(erpStore.deleteAllSystemData()).toBe(false);
+    expect(erpStore.getState()).toEqual(before);
+  });
+
   it("preserves an older local ERP snapshot when legacy reset flags are missing", () => {
     const legacy = cloneState(erpStore.getState()) as any;
     delete legacy.financial_transactions_zero_reset_2026_10_26;
