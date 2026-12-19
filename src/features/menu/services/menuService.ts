@@ -67,7 +67,22 @@ function enqueueMenuSync(operation: PendingMenuSyncOperation): void {
   const index = queue.findIndex((item) => item.entity === operation.entity && item.id === operation.id);
   const entry = { ...operation, queued_at: new Date().toISOString() };
   if (index >= 0) {
-    queue[index] = entry;
+    const previous = queue[index];
+    if (previous.operation === "upsert" && operation.operation === "availability") {
+      // A later availability toggle must not replace the full pending item creation/update.
+      queue[index] = {
+        ...previous,
+        payload: { ...previous.payload, ...operation.payload },
+        queued_at: entry.queued_at,
+      };
+    } else if (previous.operation === "availability" && operation.operation === "upsert") {
+      queue[index] = {
+        ...entry,
+        payload: { ...previous.payload, ...operation.payload },
+      };
+    } else {
+      queue[index] = entry;
+    }
   } else {
     queue.push(entry);
   }
