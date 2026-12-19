@@ -7,7 +7,7 @@ import {
 
 describe("Vercel browser updater deployment verification", () => {
   it("recognizes Vercel production and preview hostnames", () => {
-    expect(isVercelHostedHostname("juba-aug.vercel.app")).toBe(true);
+    expect(isVercelHostedHostname("jupa-sep.vercel.app")).toBe(true);
     expect(isVercelHostedHostname("juba-git-main-team.vercel.app")).toBe(true);
     expect(isVercelHostedHostname("VERCEL.APP")).toBe(true);
     expect(isVercelHostedHostname("localhost")).toBe(false);
@@ -37,6 +37,12 @@ describe("Vercel browser updater deployment verification", () => {
       hasUpdate: false,
       deploymentPending: false,
     });
+  });
+
+  it("routes browser and local builds through the correct Jupa Sep project", () => {
+    const viteConfig = fs.readFileSync("config/vite.config.ts", "utf8");
+    expect(viteConfig).toContain('const VERCEL_SUPABASE_PROXY_URL = "https://jupa-sep.vercel.app";');
+    expect(viteConfig).not.toContain("https://juba-aug.vercel.app");
   });
 
   it("deploys only main to Vercel to preserve the daily deployment quota", () => {
