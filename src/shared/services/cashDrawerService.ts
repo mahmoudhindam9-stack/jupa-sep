@@ -29,7 +29,7 @@ export const DEFAULT_NETWORK_CASH_DRAWER_SETTINGS: NetworkCashDrawerSettings = {
 export function isPrivateLanIPv4(value: string): boolean {
   const host = String(value || "").trim();
   const octets = host.split(".");
-  if (octets.length !== 4 || octets.some((part) => !/^\\d{1,3}$/.test(part))) return false;
+  if (octets.length !== 4 || octets.some((part) => !/^\d{1,3}$/.test(part))) return false;
 
   const numbers = octets.map(Number);
   if (numbers.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
