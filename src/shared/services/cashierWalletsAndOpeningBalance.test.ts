@@ -127,6 +127,7 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
   beforeEach(() => {
     localStorage.clear();
     loginAsManager();
+    erpStore.state.production_golive_reset_2026_12_06 = false; // explicit first-run fixture only
     erpStore.wipeAllFinancialTransactionsToZero(false);
     setupCleanDepartmentSafes();
   });
