@@ -26,6 +26,10 @@ export interface GitHubUpdateInfo {
   latestCommitSha?: string;
   error?: string;
   source?: "release" | "raw_package" | "commit" | "cache";
+  deploymentVersion?: string;
+  deploymentBuildId?: string;
+  deploymentPending?: boolean;
+  deploymentStatusUnknown?: boolean;
 }
 
 export interface UpdateSettings {
@@ -121,6 +125,68 @@ class GitHubUpdateService {
       hasUpdate: false,
       checkedAt: "",
     };
+  }
+
+  private isVercelHostedWeb(): boolean {
+    if (typeof window === "undefined") return false;
+    const hostname = window.location.hostname.toLowerCase();
+    return hostname === "vercel.app" || hostname.endsWith(".vercel.app");
+  }
+
+  private async fetchHostedBuildMeta(): Promise<{
+    version: string;
+    buildId?: string;
+  } | null> {
+    if (!this.isVercelHostedWeb()) return null;
+    try {
+      const response = await fetch(`/build-meta.json?_t=${Date.now()}`, {
+        cache: "no-store",
+        headers: { "Cache-Control": "no-cache", Pragma: "no-cache" },
+      });
+      if (!response.ok) return null;
+      const meta = await response.json().catch(() => null);
+      const version = normalizeVersion(meta?.version);
+      if (!version || version === "0.0.0") return null;
+      return {
+        version,
+        buildId: typeof meta?.buildId === "string" ? meta.buildId : undefined,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Re-check the deployed Vercel build without querying GitHub again.
+   * This lets an already-open browser notice when main has finished deploying.
+   */
+  public async refreshDeploymentStatus(): Promise<GitHubUpdateInfo> {
+    if (!this.isVercelHostedWeb()) return this.getStatus();
+
+    const deployed = await this.fetchHostedBuildMeta();
+    if (!deployed) {
+      this.saveCachedInfo({
+        ...this.currentInfo,
+        deploymentStatusUnknown: true,
+      });
+      return this.getStatus();
+    }
+
+    let latestVersion = normalizeVersion(this.currentInfo.latestVersion || CURRENT_VERSION);
+    if (isNewerVersion(deployed.version, latestVersion)) {
+      latestVersion = deployed.version;
+    }
+
+    this.saveCachedInfo({
+      ...this.currentInfo,
+      latestVersion,
+      hasUpdate: isNewerVersion(latestVersion, CURRENT_VERSION),
+      deploymentVersion: deployed.version,
+      deploymentBuildId: deployed.buildId,
+      deploymentPending: isNewerVersion(latestVersion, deployed.version),
+      deploymentStatusUnknown: false,
+    });
+    return this.getStatus();
   }
 
   private saveCachedInfo(info: GitHubUpdateInfo): void {
@@ -357,6 +423,32 @@ class GitHubUpdateService {
           error: `تعذر الاتصال بمستودع GitHub (${repo})، يرجى التأكد من الرابط وصلاحية الوصول`,
         };
       }
+
+      // On Vercel, GitHub releases and the live website deploy are separate events.
+      // Never tell browser users that an update is ready until build-meta.json confirms it.
+      if (this.isVercelHostedWeb()) {
+        const deployed = await this.fetchHostedBuildMeta();
+        if (deployed) {
+          const githubVersion = normalizeVersion(resultInfo.latestVersion || CURRENT_VERSION);
+          const latestVersion = isNewerVersion(deployed.version, githubVersion)
+            ? deployed.version
+            : githubVersion;
+          resultInfo = {
+            ...resultInfo,
+            latestVersion,
+            hasUpdate: isNewerVersion(latestVersion, CURRENT_VERSION),
+            deploymentVersion: deployed.version,
+            deploymentBuildId: deployed.buildId,
+            deploymentPending: isNewerVersion(latestVersion, deployed.version),
+            deploymentStatusUnknown: false,
+          };
+        } else if (resultInfo.hasUpdate) {
+          resultInfo = {
+            ...resultInfo,
+            deploymentStatusUnknown: true,
+          };
+        }
+      }
     } catch (err: any) {
       console.error("Error checking for updates:", err);
       resultInfo = {
@@ -416,13 +508,13 @@ class GitHubUpdateService {
     skipDesktopRebuild?: boolean;
   }): Promise<{ success: boolean; message: string }> {
     try {
-      // 1. CRITICAL: Flush all user-entered data to localStorage + external disk vault + Supabase BEFORE updating
-      await flushAllLocalDataBeforeUpdate();
+      const desktop = await this.detectDesktopServer();
 
-      // 2. If running on the standalone desktop app, pull & rebuild latest GitHub code on disk FIRST
-      if (!options?.skipDesktopRebuild) {
-        const desktop = await this.detectDesktopServer();
-        if (desktop.isDesktop) {
+      // A packaged desktop app has its own local updater and external data vault.
+      if (desktop.isDesktop) {
+        await flushAllLocalDataBeforeUpdate();
+
+        if (!options?.skipDesktopRebuild) {
           try {
             const rebuildRes = await fetch(`/api/check-update?force=1&_t=${Date.now()}`, {
               cache: "no-store",
@@ -432,13 +524,13 @@ class GitHubUpdateService {
               const detail = rebuildData?.error || rebuildData?.message || "HTTP " + rebuildRes.status;
               return {
                 success: false,
-                message: "تعذر تنزيل أو تثبيت تحديث النسخة المكتبية (" + detail + "). تم حفظ جميع بياناتك بأمان.",
+                message:
+                  "تعذر تنزيل أو تثبيت تحديث النسخة المكتبية (" +
+                  detail +
+                  "). تم حفظ جميع بياناتك بأمان.",
               };
             }
 
-            // A packaged Windows build installs through its verified NSIS setup file.
-            // The server closes Electron after replying, then the detached installer
-            // upgrades the app and starts it again. Do not reload the old app bundle.
             if (rebuildData?.installerStarted) {
               return {
                 success: true,
@@ -449,7 +541,10 @@ class GitHubUpdateService {
             }
 
             if (rebuildData?.updated !== true) {
-              const detail = rebuildData?.message || rebuildData?.reason || "لم يؤكد الخادم المحلي اكتمال التحديث.";
+              const detail =
+                rebuildData?.message ||
+                rebuildData?.reason ||
+                "لم يؤكد الخادم المحلي اكتمال التحديث.";
               return {
                 success: false,
                 message: "لم يتم تطبيق التحديث (" + detail + "). بياناتك محفوظة كما هي.",
@@ -462,34 +557,81 @@ class GitHubUpdateService {
             };
           }
         }
+      } else if (this.isVercelHostedWeb()) {
+        // Browser clients cannot replace the Vercel deployment from JavaScript.
+        // They may refresh only after Vercel has published the GitHub main build.
+        const deployed = await this.fetchHostedBuildMeta();
+        if (!deployed) {
+          return {
+            success: false,
+            message:
+              "تعذر التحقق من إصدار موقع Vercel المنشور. لم يتم مسح الكاش أو إعادة تحميل الصفحة.",
+          };
+        }
+
+        const latestVersion = normalizeVersion(this.getStatus().latestVersion || CURRENT_VERSION);
+        if (isNewerVersion(latestVersion, deployed.version)) {
+          this.saveCachedInfo({
+            ...this.currentInfo,
+            deploymentVersion: deployed.version,
+            deploymentBuildId: deployed.buildId,
+            deploymentPending: true,
+            deploymentStatusUnknown: false,
+          });
+          return {
+            success: false,
+            message: `GitHub يحتوي على الإصدار v${latestVersion}، لكن Vercel ما زال ينشر v${deployed.version}. لم يُنشر تحديث main بعد؛ لن أعيد تحميل النسخة القديمة أو أبلغك بنجاح غير حقيقي.`,
+          };
+        }
+
+        if (!isNewerVersion(deployed.version, CURRENT_VERSION)) {
+          return {
+            success: false,
+            message:
+              `موقع Vercel ما زال على الإصدار v${deployed.version}، وهو نفس الإصدار المفتوح حالياً. لم يتم العثور على نشر أحدث لإعادة تحميله.`,
+          };
+        }
+
+        this.saveCachedInfo({
+          ...this.currentInfo,
+          deploymentVersion: deployed.version,
+          deploymentBuildId: deployed.buildId,
+          deploymentPending: false,
+          deploymentStatusUnknown: false,
+        });
+        await flushAllLocalDataBeforeUpdate();
+      } else {
+        return {
+          success: false,
+          message:
+            "تحديث المتصفح من GitHub متاح فقط على موقع Vercel المنشور. استخدم زر التحديث داخل نسخة Windows للنسخة المكتبية.",
+        };
       }
 
-      // 3. Clear ONLY static HTTP asset caches (NEVER clear localStorage or user data!)
+      // Clear only static asset caches. User data in localStorage and IndexedDB is preserved.
       if (typeof window !== "undefined" && "caches" in window) {
         try {
           const cacheKeys = await window.caches.keys();
           await Promise.all(cacheKeys.map((key) => window.caches.delete(key)));
-        } catch (e) {
-          console.warn("Could not clear cache storage:", e);
+        } catch (error) {
+          console.warn("Could not clear static asset caches:", error);
         }
       }
 
-      // 4. Refresh Service Worker registration so new bundle loads immediately
+      // Ask the active worker to check for the newly deployed Vercel assets.
       if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
         try {
           const registrations = await navigator.serviceWorker.getRegistrations();
-          for (const reg of registrations) {
-            await reg.update().catch(() => {});
-          }
-        } catch (e) {
-          console.warn("ServiceWorker update error:", e);
+          await Promise.all(registrations.map((registration) => registration.update().catch(() => {})));
+        } catch (error) {
+          console.warn("Service worker update check failed:", error);
         }
       }
 
-      // 5. Record update applied timestamp (localStorage user data remains 100% intact)
-      localStorage.setItem("restocash_last_updated_at", new Date().toISOString());
+      if (typeof window !== "undefined" && window.localStorage) {
+        localStorage.setItem("restocash_last_updated_at", new Date().toISOString());
+      }
 
-      // 6. Force reload after a brief moment
       setTimeout(() => {
         if (typeof window !== "undefined") {
           window.location.reload();
@@ -499,12 +641,12 @@ class GitHubUpdateService {
       return {
         success: true,
         message:
-          "تم حفظ جميع البيانات وتحديث النظام بنجاح دون مسح أي سجلات، جاري إعادة التحميل...",
+          "تم التأكد من نشر الإصدار الجديد على Vercel، وحُفظت بياناتك. جاري تحميل ملفات الإصدار المنشور...",
       };
     } catch (err: any) {
       return {
         success: false,
-        message: err?.message || "تعذر إكمال عملية التحديث التلقائي.",
+        message: err?.message || "تعذر إكمال عملية التحديث.",
       };
     }
   }
