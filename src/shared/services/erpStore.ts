@@ -446,7 +446,6 @@ export class ERPStore {
                   legacy_users_purged_2026_10_10: true,
                   parkShifts: cleanedIdbShifts,
                   parkActiveShift:
-                    idbState.park_sales_hard_zero_reset_v4_2026_09_03 &&
                     !isSyncShift(idbState.parkActiveShift)
                       ? idbState.parkActiveShift || null
                       : null,
@@ -674,42 +673,8 @@ export class ERPStore {
         parsed.production_golive_reset_2026_12_06 = true;
         parsed.financial_transactions_zero_reset_2026_10_26 = true;
         parsed.park_sales_hard_zero_reset_v4_2026_09_03 = true;
-        if (!isFreshFinancialStart) {
-          loadedTreasuries.forEach((t) => {
-            t.balance = 0;
-            t.opening_balance = 0;
-            t.available_balance = 0;
-            if (Array.isArray(t.containers)) {
-              t.containers.forEach((c) => {
-                c.balance = 0;
-              });
-            }
-          });
-          loadedAccounts.forEach((a) => {
-            a.balance = 0;
-            a.opening_balance = 0;
-            (a as any).initial_balance = 0;
-            (a as any).current_balance = 0;
-          });
-          loadedSuppliers.forEach((s) => {
-            s.balance = 0;
-            s.opening_balance = 0;
-          });
-          if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
-            try {
-              localStorage.removeItem("pos_local_orders");
-              localStorage.removeItem("pos_held_orders");
-              localStorage.removeItem("pending_cashier_order");
-              localStorage.removeItem("pos_cart_items");
-              localStorage.removeItem("restocash_table_orders_v1");
-              localStorage.removeItem("restocash_table_payment_notifications_v1");
-              localStorage.removeItem("restocash_shift_audit_logs_v1");
-              localStorage.removeItem("customer_self_orders_history_v1");
-              localStorage.setItem("restocash_orders_cleared_before_ts_v1", String(Date.now()));
-            } catch {}
-          }
-        }
-        const previousEmployeeIds = Array.isArray(parsed.employees)
+        // No automatic balance reset, transaction clearing, or POS cache deletion occurs
+        // while loading an existing production snapshot.        const previousEmployeeIds = Array.isArray(parsed.employees)
           ? parsed.employees
               .map((e: any) => String(e?.id || "").trim())
               .filter((id: string) => id && id !== MAHMOUD_HENDAM_EMPLOYEE_ID)
@@ -767,7 +732,7 @@ export class ERPStore {
             : [],
           accounts: loadedAccounts,
           journalEntries: loadedJournalEntries,
-          auditLogs: isFreshFinancialStart ? parsed.auditLogs || [] : [],
+          auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
           inventoryExpiry:
             parsed.inventoryExpiry && parsed.inventoryExpiry.length > 0
               ? parsed.inventoryExpiry
@@ -894,9 +859,10 @@ export class ERPStore {
           sales_invoices: isFreshFinancialStart ? parsed.sales_invoices || [] : [],
           financial_transactions_zero_reset_2026_10_26: true,
           production_golive_reset_2026_12_06: true,
-          productionResetEpoch: isGoLiveClean
-            ? Math.max(Number(parsed.productionResetEpoch || 0), PRODUCTION_GOLIVE_RESET_EPOCH)
-            : Math.max(Date.now(), PRODUCTION_GOLIVE_RESET_EPOCH),
+          productionResetEpoch: Math.max(
+            Number(parsed.productionResetEpoch || 0),
+            PRODUCTION_GOLIVE_RESET_EPOCH,
+          ),
         };
       } catch (e) {
         console.error("Error parsing ERP state:", e);
