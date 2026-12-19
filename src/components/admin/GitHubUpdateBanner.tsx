@@ -1,5 +1,9 @@
 import { useState, useEffect } from "react";
-import { githubUpdateService, GitHubUpdateInfo } from "@/shared/services/githubUpdateService";
+import {
+  githubUpdateService,
+  GitHubUpdateInfo,
+  isVercelHostedHostname,
+} from "@/shared/services/githubUpdateService";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -22,19 +26,35 @@ export function GitHubUpdateBanner() {
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
-    // Subscribe to updates
     const unsubscribe = githubUpdateService.subscribe((info) => {
       setUpdateInfo(info);
     });
 
-    // Auto-check if enabled and not checked recently
+    const isVercelBrowser =
+      typeof window !== "undefined" && isVercelHostedHostname(window.location.hostname);
     const settings = githubUpdateService.getSettings();
-    if (settings.autoCheck) {
-      githubUpdateService.checkForUpdates(false).catch(() => {});
+
+    // Always perform a fresh check when the browser is running the Vercel-hosted site.
+    if (isVercelBrowser || settings.autoCheck) {
+      githubUpdateService.checkForUpdates(true).catch(() => {});
     }
+
+    // GitHub release creation and Vercel deployment are separate operations.
+    // Refresh only the live deployment metadata until Vercel has caught up.
+    const refreshTimer = isVercelBrowser
+      ? window.setInterval(() => {
+          const status = githubUpdateService.getStatus();
+          if (status.deploymentPending || status.deploymentStatusUnknown) {
+            githubUpdateService.refreshDeploymentStatus().catch(() => {});
+          } else if (settings.autoCheck) {
+            githubUpdateService.checkForUpdates(false).catch(() => {});
+          }
+        }, 60_000)
+      : undefined;
 
     return () => {
       unsubscribe();
+      if (refreshTimer !== undefined) window.clearInterval(refreshTimer);
     };
   }, []);
 
@@ -44,7 +64,18 @@ export function GitHubUpdateBanner() {
 
   const handleApplyUpdate = async () => {
     setIsUpdating(true);
-    toast.loading("جاري تطبيق التحديث وتحديث ملفات النظام...", { id: "applying-update" });
+    toast.loading("التحقق من إصدار Vercel المنشور...", { id: "applying-update" });
+
+    const deploymentStatus = await githubUpdateService.refreshDeploymentStatus();
+    if (deploymentStatus.deploymentPending) {
+      setIsUpdating(false);
+      toast.error(
+        `GitHub يحتوي على v${deploymentStatus.latestVersion}، لكن Vercel ما زال على v${deploymentStatus.deploymentVersion || "غير معروف"}. لم يتم تحديث الصفحة حتى ينتهي نشر main.`,
+        { id: "applying-update" },
+      );
+      return;
+    }
+
     const res = await githubUpdateService.performUpdate();
     if (res.success) {
       toast.success(res.message, { id: "applying-update" });
@@ -65,6 +96,12 @@ export function GitHubUpdateBanner() {
             يوجد تحديث جديد متاح من النظام على GitHub:{" "}
             <span className="underline font-black text-amber-200">v{updateInfo.latestVersion}</span>{" "}
             (الإصدار الحالي: v{updateInfo.currentVersion})
+            {updateInfo.deploymentVersion && (
+              <span className="block text-[11px] text-white/85 mt-0.5">
+                إصدار Vercel المنشور: v{updateInfo.deploymentVersion}
+                {updateInfo.deploymentPending ? " — بانتظار النشر" : ""}
+              </span>
+            )}
           </span>
           {updateInfo.releaseName && (
             <Badge
@@ -87,12 +124,16 @@ export function GitHubUpdateBanner() {
           </Button>
           <Button
             size="sm"
-            disabled={isUpdating}
+            disabled={isUpdating || Boolean(updateInfo.deploymentPending)}
             onClick={handleApplyUpdate}
             className="h-8 px-3 text-xs font-black bg-white text-orange-700 hover:bg-amber-50 shadow-sm"
           >
             <RefreshCw size={13} className={isUpdating ? "animate-spin ml-1.5" : "ml-1.5"} />
-            {isUpdating ? "جاري التحديث..." : "تحديث الآن"}
+            {isUpdating
+              ? "جارٍ التحقق..."
+              : updateInfo.deploymentPending
+                ? "بانتظار نشر Vercel"
+                : "تحديث الآن"}
           </Button>
           <button
             onClick={() => setDismissed(true)}

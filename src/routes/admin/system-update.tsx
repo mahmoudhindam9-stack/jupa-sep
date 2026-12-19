@@ -494,7 +494,33 @@ function SystemUpdatePage() {
       setUpdateInfo(info);
       setIsCheckingUpdate(githubUpdateService.getIsChecking());
     });
-    return unsub;
+
+    const isVercelBrowser =
+      typeof window !== "undefined" && window.location.hostname.toLowerCase().endsWith(".vercel.app");
+    const settings = githubUpdateService.getSettings();
+
+    // On Vercel, always perform one fresh release/deployment check when this screen opens.
+    if (settings.autoCheck || isVercelBrowser) {
+      githubUpdateService.checkForUpdates(true).catch(() => {});
+    }
+
+    // Keep checking the deployed build metadata while a GitHub release waits for Vercel.
+    // GitHub itself is polled no more than the service's existing 15-minute throttle.
+    const refreshTimer = isVercelBrowser
+      ? window.setInterval(() => {
+          const status = githubUpdateService.getStatus();
+          if (status.deploymentPending || status.deploymentStatusUnknown) {
+            githubUpdateService.refreshDeploymentStatus().catch(() => {});
+          } else if (settings.autoCheck) {
+            githubUpdateService.checkForUpdates(false).catch(() => {});
+          }
+        }, 60_000)
+      : undefined;
+
+    return () => {
+      unsub();
+      if (refreshTimer !== undefined) window.clearInterval(refreshTimer);
+    };
   }, []);
 
   const handleCheckGitHubUpdates = async () => {
@@ -505,10 +531,22 @@ function SystemUpdatePage() {
     });
     try {
       const res = await githubUpdateService.checkForUpdates(true);
-      if (res.hasUpdate) {
+      if (res.deploymentPending) {
         toast({
-          title: "🎉 يوجد تحديث جديد متاح!",
-          description: `النسخة الجديدة: v${res.latestVersion} (النسخة المثبتة حالياً: v${res.currentVersion})`,
+          title: "تحديث GitHub جاهز وينتظر نشر Vercel",
+          description: `GitHub: v${res.latestVersion} — النسخة المنشورة حالياً على Vercel: v${res.deploymentVersion || "غير معروفة"}. سيُتاح التحديث بعد نشر فرع main.`,
+          variant: "destructive",
+        });
+      } else if (res.deploymentStatusUnknown) {
+        toast({
+          title: "تعذر التحقق من نشر Vercel",
+          description: "تم العثور على حالة GitHub، لكن تعذر قراءة build-meta.json من الموقع المنشور. لم يتم اعتبار التحديث جاهزاً.",
+          variant: "destructive",
+        });
+      } else if (res.hasUpdate) {
+        toast({
+          title: "🎉 يوجد تحديث جديد منشور!",
+          description: `النسخة الجديدة: v${res.latestVersion} (النسخة المفتوحة حالياً: v${res.currentVersion})`,
         });
       } else if (res.error) {
         toast({
@@ -536,19 +574,32 @@ function SystemUpdatePage() {
   const handleApplyGitHubUpdate = async () => {
     setIsApplyingUpdate(true);
     toast({
-      title: "جاري تثبيت وتطبيق التحديث...",
-      description: "مسح الذاكرة المؤقتة وإعادة مزامنة النظام وتحديث الأكواد...",
+      title: "التحقق من إصدار الموقع المنشور...",
+      description: "سنتأكد أولاً أن Vercel نشر إصدار GitHub الجديد قبل مسح أي كاش أو إعادة تحميل الصفحة.",
     });
+
+    // The deployment may have completed since the last scheduled metadata check.
+    const deploymentStatus = await githubUpdateService.refreshDeploymentStatus();
+    if (deploymentStatus.deploymentPending) {
+      setIsApplyingUpdate(false);
+      toast({
+        title: "Vercel لم ينشر الإصدار الجديد بعد",
+        description: `GitHub: v${deploymentStatus.latestVersion} — Vercel: v${deploymentStatus.deploymentVersion || "غير معروف"}. لم يتم مسح الكاش أو إعادة تحميل التطبيق.`,
+        variant: "destructive",
+      });
+      return;
+    }
+
     const res = await githubUpdateService.performUpdate();
     if (res.success) {
       toast({
-        title: "تم التحديث بنجاح! 🟢",
+        title: "تم تحديث ملفات الموقع المنشورة! 🟢",
         description: res.message,
       });
     } else {
       setIsApplyingUpdate(false);
       toast({
-        title: "فشل التحديث",
+        title: "لم يكتمل التحديث",
         description: res.message,
         variant: "destructive",
       });
@@ -1148,6 +1199,11 @@ function SystemUpdatePage() {
                           ? `الإصدار الجديد: v${updateInfo.latestVersion}`
                           : "لا توجد تحديثات معلقة"}
                       </div>
+                      {updateInfo.deploymentVersion && (
+                        <div className="text-[11px] text-muted-foreground font-medium">
+                          إصدار Vercel المنشور: v{updateInfo.deploymentVersion}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -1164,6 +1220,16 @@ function SystemUpdatePage() {
                             {updateInfo.releaseNotes ||
                               "يتضمن هذا التحديث أحدث التحسينات ومزامنة الأكواد وقواعد البيانات."}
                           </p>
+                          {updateInfo.deploymentPending && (
+                            <p className="text-xs font-bold text-amber-900 dark:text-amber-200 mt-2">
+                              GitHub يحتوي على الإصدار الجديد، لكن Vercel لم ينشره بعد. يتم التحقق تلقائياً من اكتمال نشر main؛ لن نعيد تحميل نسخة قديمة.
+                            </p>
+                          )}
+                          {updateInfo.deploymentStatusUnknown && (
+                            <p className="text-xs font-bold text-amber-900 dark:text-amber-200 mt-2">
+                              تعذر قراءة إصدار Vercel المنشور. لن يتم اعتبار التحديث جاهزاً حتى يتم التحقق من ملفات الموقع.
+                            </p>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 w-full sm:w-auto">
                           {updateInfo.releaseUrl && (
@@ -1179,7 +1245,7 @@ function SystemUpdatePage() {
                           )}
                           <Button
                             onClick={handleApplyGitHubUpdate}
-                            disabled={isApplyingUpdate}
+                            disabled={isApplyingUpdate || Boolean(updateInfo.deploymentPending)}
                             className="font-black text-xs bg-amber-600 hover:bg-amber-700 text-white rounded-xl gap-2"
                           >
                             <RefreshCw
@@ -1187,8 +1253,10 @@ function SystemUpdatePage() {
                               className={isApplyingUpdate ? "animate-spin" : ""}
                             />
                             {isApplyingUpdate
-                              ? "جاري تثبيت التحديث..."
-                              : `تحديث النظام الآن إلى v${updateInfo.latestVersion}`}
+                              ? "جارٍ التحقق والتحديث..."
+                              : updateInfo.deploymentPending
+                                ? "بانتظار نشر Vercel"
+                                : `تحديث النظام الآن إلى v${updateInfo.latestVersion}`}
                           </Button>
                         </div>
                       </div>
