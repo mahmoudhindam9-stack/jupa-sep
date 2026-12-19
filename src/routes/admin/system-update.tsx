@@ -574,7 +574,7 @@ function SystemUpdatePage() {
     toast({
       title: enabled ? "تم تفعيل التحديث التلقائي" : "تم تعطيل التحديث التلقائي",
       description: enabled
-        ? "سيقوم النظام بفحص التحديثات من GitHub تلقائياً عند فتح النظام في الخلفية"
+        ? "سيتم فحص رقم الإصدار وعرض تنبيه فقط؛ لن يتم سحب أو استبدال ملفات المصدر تلقائياً"
         : "يمكنك دائماً البحث عن التحديثات يدوياً بالضغط على زر البحث عن التحديثات",
     });
   };
@@ -1749,7 +1749,7 @@ git push origin ${releaseTagName}`}
               <Card className="border-border/80 shadow-sm rounded-2xl bg-card p-5 space-y-4">
                 <h3 className="text-base font-black text-foreground flex items-center gap-2">
                   <Github size={18} className="text-purple-600" />
-                  إعدادات مستودع GitHub والتحديث التلقائي
+                  إعدادات مستودع GitHub والتنبيهات
                 </h3>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-right">
                   <div className="space-y-2">
@@ -1796,10 +1796,10 @@ git push origin ${releaseTagName}`}
                   <div className="space-y-3 bg-muted/30 p-3.5 rounded-xl border border-border/80 flex items-center justify-between">
                     <div>
                       <div className="font-bold text-xs text-foreground">
-                        التحديث التلقائي عند فتح النظام
+                        فحص التحديثات تلقائياً (تنبيه فقط)
                       </div>
                       <div className="text-[11px] text-muted-foreground">
-                        التحقق من وجود إصدار أعلى تلقائياً في الخلفية عند فتح التطبيق
+                        يعرض تنبيهاً عند توفر إصدار جديد فقط، دون تنزيل أو استبدال ملفات العمل
                       </div>
                     </div>
                     <Switch
@@ -2049,7 +2049,7 @@ vercel --prod`}
                     <span className="font-bold text-emerald-600">Vercel SPA Ready ✓</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">التحقق التلقائي من التحديثات:</span>
+                    <span className="text-muted-foreground">فحص التحديثات التلقائي (تنبيه فقط):</span>
                     <span className="font-bold">
                       {updateSettings.autoCheck ? "مفعل" : "غير مفعل"}
                     </span>
