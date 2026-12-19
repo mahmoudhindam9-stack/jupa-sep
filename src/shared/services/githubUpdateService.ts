@@ -510,13 +510,6 @@ class GitHubUpdateService {
   }
 
   /**
-   * Starts zero-touch background update monitoring:
-   * - On standalone desktop installations (run-local-server.mjs), coordinates with `/api/health` and `/api/check-update`
-   *   so the local server finishes downloading & rebuilding `dist/` BEFORE reloading (no race condition!)
-   * - On online web/Vercel deployments, checks GitHub releases/commits and Service Worker updates
-   * - Always flushes all user-entered data before reloading so ZERO data is ever lost
-   */
-  /**
    * Background GitHub polling and automatic application are disabled.
    * Explicit updates remain available from the system-update screen.
    */
