@@ -78,6 +78,9 @@ export function resetCloudSyncCaches(): void {
   lastCloudSessionUserId = "";
   lastLinkedProfileUserId = "";
   hasLocalUnsyncedMutation = false;
+  manualCloudSyncQueued = false;
+  consecutiveCloudSyncFailures = 0;
+  nextBackgroundCloudSyncAt = 0;
 }
 
 function isNavigatorOnline(): boolean {
@@ -1723,7 +1726,7 @@ export async function executeCloudPreDec4Cleanup(options?: {
  * Performs an immediate full bidirectional synchronization across:
  * 1. One-time Cloud Go-Live production reset & single-user employee linking
  * 2. Pending user queue -> Supabase RPCs & profiles
- * 3. Users Directory & HR Employees -> Supabase `shift_audit_logs` & `erp_store_state`
+ * 3. Users Directory & HR Employees -> Supabase `profiles` & `erp_store_state`
  * 4. Full ERP Store State -> Supabase `erp_store_state`
  * 5. Instant Realtime Broadcast (`restocash-live-sync`) to all open Vercel / Preview tabs
  */
