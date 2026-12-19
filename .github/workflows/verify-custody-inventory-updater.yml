@@ -32,6 +32,12 @@ jobs:
           fi
       - name: Validate desktop updater JavaScript syntax
         run: node --check installer/run-local-server.mjs
+      - name: Verify Windows and Linux launchers never trigger automatic GitHub updates
+        run: |
+          ! grep -q "/api/check-update" installer/launch-windows.ps1
+          ! grep -q "/api/check-update" installer/launch-linux.sh
+          ! grep -q "git reset --hard" installer/run-local-server.mjs
+          bash -n installer/launch-linux.sh
       - name: Employee custody and inventory receipt regression tests
         run: npm test -- --run src/shared/services/employeeCustody.test.ts
       - name: Desktop sync and manual updater safety regression tests
