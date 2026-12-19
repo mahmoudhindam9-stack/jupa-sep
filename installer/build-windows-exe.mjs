@@ -64,11 +64,11 @@ if (!fs.existsSync(distAssetsDir)) {
 // client points at the retired project hostname or lacks the correct proxy URL.
 const compiledJsFiles = fs
   .readdirSync(distAssetsDir)
-  .filter((name) => /\\.(?:m?js)$/i.test(name))
+  .filter((name) => name.toLowerCase().endsWith(".js") || name.toLowerCase().endsWith(".mjs"))
   .map((name) => path.join(distAssetsDir, name));
 const compiledClientBundle = compiledJsFiles
   .map((file) => fs.readFileSync(file, "utf8"))
-  .join("\\n");
+  .join("");
 
 if (!compiledJsFiles.length || !compiledClientBundle.includes("https://jupa-sep.vercel.app")) {
   console.error(
