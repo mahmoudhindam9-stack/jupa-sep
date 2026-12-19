@@ -649,6 +649,19 @@ export class ERPStore {
               system_binding: "none",
             });
         });
+        // A treasury archived in the snapshot must not leave its linked GL account active
+        // in the current account tree. Keep the account and its balance for historical reports.
+        const archivedTreasuryAccountCodes = new Set(
+          loadedTreasuries
+            .filter((treasury: any) => treasury?.deleted && treasury?.account_code)
+            .map((treasury: any) => String(treasury.account_code)),
+        );
+        for (const account of loadedAccounts) {
+          if (archivedTreasuryAccountCodes.has(String(account.code))) {
+            account.status = "inactive";
+          }
+        }
+
         const loadedSuppliers =
           parsed.suppliers?.map((s) => ({
             ...s,
@@ -2921,6 +2934,13 @@ export class ERPStore {
     const tr = this.state.treasuries.find((t) => t.id === id);
     if (tr) {
       Object.assign(tr, payload, { updated_at: new Date().toISOString() });
+      if (tr.account_code && payload?.deleted === true) {
+        const linkedAccount = this.state.accounts.find((account) => account.code === tr.account_code);
+        if (linkedAccount) linkedAccount.status = "inactive";
+      } else if (tr.account_code && payload?.deleted === false) {
+        const linkedAccount = this.state.accounts.find((account) => account.code === tr.account_code);
+        if (linkedAccount) linkedAccount.status = "active";
+      }
       if (tr.account_code && payload?.name_ar) {
         const linkedAcc = this.state.accounts.find((a) => a.code === tr.account_code);
         if (linkedAcc) {
