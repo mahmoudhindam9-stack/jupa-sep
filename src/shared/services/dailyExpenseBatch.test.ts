@@ -4,6 +4,7 @@ import { erpStore } from "./erpStore";
 describe("Daily Expense Batch Posting", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    erpStore.state.production_golive_reset_2026_12_06 = false; // explicit first-run fixture only
     erpStore.wipeAllFinancialTransactionsToZero(true);
   });
 

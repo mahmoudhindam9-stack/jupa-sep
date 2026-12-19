@@ -9,6 +9,7 @@ import { calculatePosCashSettlement } from "../utils/posCashSettlement";
 
 describe("Restaurant Operational Currency Wallets, Safe Linking & Shift Auto-Transfer", () => {
   beforeEach(() => {
+    erpStore.state.production_golive_reset_2026_12_06 = false; // explicit first-run fixture only
     erpStore.wipeAllFinancialTransactionsToZero(false);
     // Reset wallet links to unlinked before each test
     erpStore.updateRestaurantOperationalTreasuryLink("rest-opt-cash-usd", "");

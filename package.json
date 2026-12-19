@@ -22,7 +22,8 @@
     "verify:restaurant-flow": "node scripts/verify-restaurant-flow.cjs",
     "format": "prettier --config config/.prettierrc --ignore-path config/.prettierignore --write .",
     "test": "vitest --config config/vitest.config.ts",
-    "build:win-exe": "node installer/build-windows-exe.mjs"
+    "build:win-exe": "node installer/build-windows-exe.mjs",
+    "verify:data-retention": "node scripts/verify-data-retention.cjs"
   },
   "dependencies": {
     "@google/genai": "^3.3.0",

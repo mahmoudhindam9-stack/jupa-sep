@@ -4,7 +4,7 @@ import {
   LEGACY_DEFAULT_EMPLOYEE_IDS,
   MAHMOUD_HENDAM_EMPLOYEE_ID,
 } from "./erpDefaults";
-import { erpStore, PRODUCTION_GOLIVE_RESET_EPOCH } from "./erpStore";
+import { ERPStore, erpStore, PRODUCTION_GOLIVE_RESET_EPOCH } from "./erpStore";
 import { applyIncomingErpPayload, buildCompactErpPayload } from "./appSync";
 
 const cloneState = <T,>(v: T): T => JSON.parse(JSON.stringify(v));
@@ -90,6 +90,8 @@ describe("Production Go-Live Reset, Mahmoud Hendam HR Link & Reset-Epoch Sync", 
     localStorage.setItem("pos_local_orders", JSON.stringify([{ id: "local-ord-1" }]));
     localStorage.setItem("restocash_table_orders_v1", JSON.stringify([{ id: "tbl-ord-1" }]));
 
+    // Explicitly simulate a first-run installation; production stores are already marked complete.
+    erpStore.state.production_golive_reset_2026_12_06 = false;
     const result = erpStore.applyProductionGoLiveReset({
       save: true,
       linkedUser: singleUser,
@@ -136,7 +138,87 @@ describe("Production Go-Live Reset, Mahmoud Hendam HR Link & Reset-Epoch Sync", 
     expect(erpStore.state.production_golive_reset_2026_12_06).toBe(true);
   });
 
+  it("refuses every repeat Go-Live reset after production is marked complete", () => {
+    erpStore.state.production_golive_reset_2026_12_06 = true;
+    erpStore.state.vouchers = [{ id: "keep-voucher", amount: 125 } as any];
+    erpStore.state.journalEntries = [{ id: "keep-journal", lines: [] } as any];
+    erpStore.state.employeeCustodies = [{ id: "keep-custody", amount: 40 } as any];
+    erpStore.state.payrolls = [{ id: "keep-payroll", net_salary: 90 } as any];
+    const before = cloneState(erpStore.getState());
+
+    const result = erpStore.applyProductionGoLiveReset({ save: true });
+
+    expect((result as any).skipped).toBe(true);
+    expect(erpStore.getState()).toEqual(before);
+  });
+
+  it("blocks the legacy full wipe and journal clear entry points after Go-Live", () => {
+    erpStore.state.production_golive_reset_2026_12_06 = true;
+    erpStore.state.vouchers = [{ id: "keep-voucher-action", amount: 125 } as any];
+    erpStore.state.journalEntries = [{ id: "keep-journal-action", lines: [] } as any];
+    erpStore.state.employeeCustodies = [{ id: "keep-custody-action", amount: 40 } as any];
+    erpStore.state.payrolls = [{ id: "keep-payroll-action", net_salary: 90 } as any];
+    const before = cloneState(erpStore.getState());
+
+    expect(erpStore.wipeAllFinancialTransactionsToZero(false)).toBe(false);
+    expect(erpStore.clearAllJournalEntries()).toBe(false);
+    expect(erpStore.deleteAllSystemData()).toBe(false);
+    expect(erpStore.getState()).toEqual(before);
+  });
+
+  it("preserves an older local ERP snapshot when legacy reset flags are missing", () => {
+    const legacy = cloneState(erpStore.getState()) as any;
+    delete legacy.financial_transactions_zero_reset_2026_10_26;
+    delete legacy.park_sales_hard_zero_reset_v4_2026_09_03;
+    delete legacy.production_golive_reset_2026_12_06;
+    delete legacy.productionResetEpoch;
+    delete legacy.wipe_all_users_clean_2026_10_12_v4;
+    legacy._updatedAt = Date.now() - 5_000;
+    legacy.employees = [
+      ...(legacy.employees || []),
+      { id: "legacy-employee-keep", name: "موظف قديم", employee_code: "2002", salary: 700 },
+    ];
+    legacy.vouchers = [{ id: "legacy-voucher-keep", amount: 125, currency: "USD" }];
+    legacy.journalEntries = [{ id: "legacy-journal-keep", lines: [] }];
+    legacy.employeeCustodies = [{ id: "legacy-custody-keep", amount: 40 }];
+    legacy.payrolls = [{ id: "legacy-payroll-keep", net_salary: 90 }];
+    legacy.treasuryTransactions = [{ id: "legacy-tx-keep", amount: 75 }];
+    legacy.attendance = [{ id: "legacy-attendance-keep", status: "present" }];
+    legacy.orders = [{ id: "legacy-order-keep", total: 55 }];
+    legacy.auditLogs = [{ id: "legacy-audit-keep", action: "kept" }];
+    if (legacy.treasuries?.[0]) {
+      legacy.treasuries[0].balance = 4321;
+      legacy.treasuries[0].opening_balance = 4321;
+      legacy.treasuries[0].available_balance = 4321;
+    }
+    if (legacy.accounts?.[0]) {
+      legacy.accounts[0].initial_balance = 222;
+      legacy.accounts[0].balance = 222;
+    }
+    localStorage.setItem("erp_store_state", JSON.stringify(legacy));
+    localStorage.setItem("pos_local_orders", JSON.stringify([{ id: "legacy-pos-order-keep" }]));
+
+    const restored = new ERPStore();
+    const state = restored.getState() as any;
+
+    expect(state.vouchers.map((v: any) => v.id)).toContain("legacy-voucher-keep");
+    expect(state.journalEntries.map((v: any) => v.id)).toContain("legacy-journal-keep");
+    expect(state.employeeCustodies.map((v: any) => v.id)).toContain("legacy-custody-keep");
+    expect(state.payrolls.map((v: any) => v.id)).toContain("legacy-payroll-keep");
+    expect(state.treasuryTransactions.map((v: any) => v.id)).toContain("legacy-tx-keep");
+    expect(state.attendance.map((v: any) => v.id)).toContain("legacy-attendance-keep");
+    expect(state.orders.map((v: any) => v.id)).toContain("legacy-order-keep");
+    expect(state.auditLogs.map((v: any) => v.id)).toContain("legacy-audit-keep");
+    expect(state.employees.map((v: any) => v.id)).toContain("legacy-employee-keep");
+    expect(Number(state.treasuries[0]?.balance)).toBe(4321);
+    expect(localStorage.getItem("pos_local_orders")).toContain("legacy-pos-order-keep");
+    expect(state.production_golive_reset_2026_12_06).toBe(true);
+    expect(state.financial_transactions_zero_reset_2026_10_26).toBe(true);
+  });
+
   it("rejects stale pre-reset sync payloads and honors authoritative newer reset epochs", () => {
+    // Explicitly simulate the one-time first-run migration in this isolated test.
+    erpStore.state.production_golive_reset_2026_12_06 = false;
     const resetRes = erpStore.applyProductionGoLiveReset({ save: true });
     const currentEpoch = resetRes.productionResetEpoch;
 

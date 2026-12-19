@@ -32,6 +32,8 @@ jobs:
           fi
       - name: Validate desktop updater JavaScript syntax
         run: node --check installer/run-local-server.mjs
+      - name: Verify production data-retention safeguards
+        run: npm run verify:data-retention
       - name: Verify Windows and Linux launchers never trigger automatic GitHub updates
         run: |
           ! grep -q "/api/check-update" installer/launch-windows.ps1
@@ -40,6 +42,8 @@ jobs:
           bash -n installer/launch-linux.sh
       - name: Employee custody and inventory receipt regression tests
         run: npm test -- --run src/shared/services/employeeCustody.test.ts
+      - name: Production reset and legacy snapshot data-retention regression tests
+        run: npm test -- --run src/shared/services/productionGoLiveReset.test.ts
       - name: Desktop sync and manual updater safety regression tests
         run: npm test -- --run src/shared/services/desktopSyncAndUpdate.test.ts
       - name: Production build (generates the latest TanStack route tree)

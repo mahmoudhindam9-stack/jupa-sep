@@ -142,25 +142,52 @@ describe("POS Multi-Currency Cash Settlement (USD/SSP Split & Cross-Currency Cha
 
 describe("ERP Store Multi-Currency Drawers & Pre-4/12 Cleanup", () => {
   beforeEach(() => {
+    erpStore.state.production_golive_reset_2026_12_06 = false; // explicit first-run fixture only
     erpStore.wipeAllFinancialTransactionsToZero(false);
   });
 
   it("updates restaurant USD & SSP cash containers accurately on cross-currency change without double-counting total revenue", () => {
-    const tr = erpStore.getState().treasuries.find((t) => t.id === "tr-1");
-    expect(tr).toBeDefined();
-    if (tr) {
-      tr.balance = 0;
-      tr.available_balance = 0;
-      if (!tr.containers) {
-        tr.containers = [
+    const state = erpStore.getState();
+    let tr = state.treasuries.find(
+      (t) => t.id === "tr-1" || t.linked_to_restaurant || String(t.name_ar || "").includes("الكاشير"),
+    );
+    // This isolated fixture deliberately creates a cashier treasury; production loading
+    // no longer invents a new live treasury or overwrites an existing treasury ID.
+    if (!tr) {
+      tr = {
+        id: "tr-1",
+        branch_id: "branch-1",
+        name_ar: "خزينة الكاشير",
+        type: "cash",
+        currency: "MULTI",
+        linked_to_restaurant: true,
+        balance: 0,
+        opening_balance: 0,
+        available_balance: 0,
+        is_open: true,
+        account_code: "13010130",
+        responsible_employee: "Test Cashier",
+        status: "active",
+        deleted: false,
+        containers: [
           { id: "cnt-cash-usd", name: "USD Cash", currency: "USD", balance: 0 },
           { id: "cnt-cash-ssp", name: "SSP Cash", currency: "SSP", balance: 0 },
-        ];
-      } else {
-        tr.containers.forEach((c) => {
-          c.balance = 0;
-        });
-      }
+        ],
+      } as any;
+      state.treasuries.push(tr);
+    }
+    expect(tr).toBeDefined();
+    tr.balance = 0;
+    tr.available_balance = 0;
+    if (!tr.containers) {
+      tr.containers = [
+        { id: "cnt-cash-usd", name: "USD Cash", currency: "USD", balance: 0 },
+        { id: "cnt-cash-ssp", name: "SSP Cash", currency: "SSP", balance: 0 },
+      ];
+    } else {
+      tr.containers.forEach((c) => {
+        c.balance = 0;
+      });
     }
 
     const settlement = calculatePosCashSettlement({
@@ -179,12 +206,12 @@ describe("ERP Store Multi-Currency Drawers & Pre-4/12 Cleanup", () => {
       "cash",
       "BR-001",
       "USD",
-      "tr-1",
+      tr.id,
       "cnt-cash-usd",
       settlement,
     );
 
-    const updatedTr = erpStore.getState().treasuries.find((t) => t.id === "tr-1")!;
+    const updatedTr = erpStore.getState().treasuries.find((t) => t.id === tr.id)!;
     const usdCnt = updatedTr.containers?.find((c) => c.id === "cnt-cash-usd");
     const sspCnt = updatedTr.containers?.find((c) => c.id === "cnt-cash-ssp");
 
