@@ -1798,6 +1798,12 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     }
     const didPull = initialPull.applied;
 
+    // Replay queued POS orders only after the newest cloud snapshot has been read.
+    // Each operation is idempotent by order ID and remains queued when not confirmed.
+    if (isNavigatorOnline()) {
+      await tableOrdersStore.flushOfflineOrderQueue();
+    }
+
     // 0. One-time cleanup runs only after the current cloud snapshot has been merged locally.
     if (!cloudGoLiveResetChecked || options?.manual) {
       await executeCloudGoLiveReset({ force: false });
@@ -2072,6 +2078,7 @@ export function createAppSync(queryClient: QueryClient) {
   const onOnline = () => {
     emitSyncStatusChanged();
     window.dispatchEvent(new Event("restocash-flush-menu-sync"));
+    window.dispatchEvent(new Event("restocash-flush-offline-orders"));
     if (!isRealtimeSubscribed) {
       scheduleRealtimeReconnect("network restored");
     }
@@ -2100,6 +2107,7 @@ export function createAppSync(queryClient: QueryClient) {
     if (session?.user?.id && (event === "INITIAL_SESSION" || event === "SIGNED_IN" || hasQueuedLocalWork)) {
       window.setTimeout(() => {
         window.dispatchEvent(new Event("restocash-flush-menu-sync"));
+        window.dispatchEvent(new Event("restocash-flush-offline-orders"));
         void syncNowWithCloud().catch((error) => {
           console.warn("[AppSync] Sync after authentication restoration failed:", error);
           setPendingOfflineChanges(true);
