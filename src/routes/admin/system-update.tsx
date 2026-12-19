@@ -501,7 +501,7 @@ function SystemUpdatePage() {
 
     // On Vercel, always perform one fresh release/deployment check when this screen opens.
     if (settings.autoCheck || isVercelBrowser) {
-      githubUpdateService.checkForUpdates(false).catch(() => {});
+      githubUpdateService.checkForUpdates(true).catch(() => {});
     }
 
     // Keep checking the deployed build metadata while a GitHub release waits for Vercel.
