@@ -685,7 +685,7 @@ async function startPackagedWindowsInstaller(latestRelease, targetVersion) {
       "$IsPortable = " + (isPortableBuild ? "$true" : "$false"),
       "$ParentPid = " + parentPid,
       "$ServerPid = " + process.pid,
-      "$HealthUrl = 'http://127.0.0.1:4173/api/health'",
+      "$HealthUrl = 'http://127.0.0.1:" + PORT + "/api/health'",
       "$PortableLauncherPid = 0",
       "function Write-UpdateLog([string]$Message) { Add-Content -LiteralPath $UpdateLog -Value ((Get-Date -Format o) + ' ' + $Message) -Encoding UTF8 }",
       "try {",

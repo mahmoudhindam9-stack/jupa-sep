@@ -281,23 +281,34 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
   if (!normalized) return null;
   const username = localUsernameFromStorage(normalized);
   const deleted = new Set(readDeletedUsernames());
-  if (deleted.has(normalized) || deleted.has(username)) {
-    return null;
-  }
   const state: any = erpStore.getState();
-  const localRecord = (state.users || []).find((item: any) => {
+  const usersList: any[] = Array.isArray(state.users) ? state.users : [];
+  const localRecord = usersList.find((item: any) => {
     const storedName = String(item.username || "")
       .trim()
       .toLowerCase();
     const storedEmail = String(item.email || "")
       .trim()
       .toLowerCase();
+    const storedCode = String(item.employee_code || "")
+      .trim()
+      .toLowerCase();
     return (
       (!!storedEmail && storedEmail === normalized) ||
       (!!storedEmail && localUsernameFromStorage(storedEmail) === username) ||
-      (storedName.includes("@") ? storedName === normalized : storedName === username)
+      (storedName.includes("@") ? storedName === normalized : storedName === username) ||
+      (!!storedCode && storedCode === normalized)
     );
   });
+
+  if (localRecord) {
+    const recUname = String(localRecord.username || "").trim().toLowerCase();
+    if (recUname && deleted.has(recUname)) {
+      return null;
+    }
+  } else if (deleted.has(normalized) || deleted.has(username)) {
+    return null;
+  }
 
   const explicitPerms =
     (localRecord && hasExplicitPermissionMap(localRecord.permissions) ? localRecord.permissions : null) ||

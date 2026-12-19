@@ -308,18 +308,24 @@ export function AppMainNavbar({
             className={`flex items-center gap-1.5 text-[11px] font-bold border px-2.5 py-1 rounded-lg transition-colors shrink-0 cursor-pointer disabled:opacity-70 ${
               !syncStatus.isOnline
                 ? "bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/35 hover:bg-amber-500/25"
-                : syncStatus.pendingOfflineSync
-                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35 hover:bg-sky-500/25"
-                  : "bg-primary/10 text-primary hover:bg-primary/20 border-primary/20"
+                : !syncStatus.hasCloudSession
+                  ? "bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/35 hover:bg-orange-500/25"
+                  : syncStatus.pendingOfflineSync
+                    ? "bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/35 hover:bg-sky-500/25"
+                    : "bg-primary/10 text-primary hover:bg-primary/20 border-primary/20"
             }`}
             title={
               !syncStatus.isOnline
                 ? isAr
                   ? "وضع العمل بدون إنترنت — البيانات محفوظة محلياً وستُزامَن تلقائياً فور عودة الاتصال"
                   : "Offline Mode — saved locally and will auto-sync on reconnect"
-                : isAr
-                  ? "مزامنة فورية مع قاعدة البيانات و Vercel"
-                  : "Instant Sync with Supabase & Vercel"
+                : !syncStatus.hasCloudSession
+                  ? isAr
+                    ? "يعمل محلياً فقط — سجّل الدخول بحساب Supabase لإكمال المزامنة السحابية"
+                    : "Local only — sign in with your Supabase account to sync with the cloud"
+                  : isAr
+                    ? "مزامنة فورية مع قاعدة البيانات و Vercel"
+                    : "Instant Sync with Supabase & Vercel"
             }
           >
             {!syncStatus.isOnline ? (
@@ -336,11 +342,15 @@ export function AppMainNavbar({
                 ? isAr
                   ? "أوفلاين"
                   : "Offline"
-                : syncStatus.pendingOfflineSync
+                : !syncStatus.hasCloudSession
                   ? isAr
-                    ? "مزامنة..."
-                    : "Syncing..."
-                  : `v${CURRENT_VERSION}`}
+                    ? `محلي v${CURRENT_VERSION}`
+                    : `Local v${CURRENT_VERSION}`
+                  : syncStatus.pendingOfflineSync
+                    ? isAr
+                      ? "مزامنة..."
+                      : "Syncing..."
+                    : `v${CURRENT_VERSION}`}
             </span>
           </button>
         )}

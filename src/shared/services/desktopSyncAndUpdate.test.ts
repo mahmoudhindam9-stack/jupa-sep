@@ -1,7 +1,10 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { erpStore } from "./erpStore";
 import {
   backupLocalStateToDesktopVault,
+  DESKTOP_VAULT_EXTRA_KEYS,
   flushAllLocalDataBeforeUpdate,
   restoreFromDesktopVaultIfNeeded,
 } from "./appSync";
@@ -189,6 +192,27 @@ describe("Standalone Desktop Auto-Update & Zero-Data-Loss Vault", () => {
     stopAutoUpdate();
 
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("preserves offline users, pending sync queue, and table orders in the desktop vault and validates EXE server versions", () => {
+    expect(DESKTOP_VAULT_EXTRA_KEYS).toContain("local_system_users");
+    expect(DESKTOP_VAULT_EXTRA_KEYS).toContain("restocash_pending_user_sync_v1");
+    expect(DESKTOP_VAULT_EXTRA_KEYS).toContain("restocash_table_orders_v1");
+    expect(DESKTOP_VAULT_EXTRA_KEYS).toContain("restocash_local_tables_v1");
+    expect(DESKTOP_VAULT_EXTRA_KEYS).toContain("restocash_offline_pending_sync_v1");
+
+    const mainCjs = fs.readFileSync(
+      path.join(process.cwd(), "installer", "desktop-shell", "main.cjs"),
+      "utf8",
+    );
+    expect(mainCjs).toContain("readExpectedAppVersion()");
+    expect(mainCjs).toContain("alreadyRunning.version === expectedVersion");
+
+    const serverMjs = fs.readFileSync(
+      path.join(process.cwd(), "installer", "run-local-server.mjs"),
+      "utf8",
+    );
+    expect(serverMjs).toContain(`"$HealthUrl = 'http://127.0.0.1:" + PORT + "/api/health'"`);
   });
 
 });

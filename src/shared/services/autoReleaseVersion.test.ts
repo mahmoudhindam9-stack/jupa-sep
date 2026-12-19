@@ -11,7 +11,7 @@ import {
 import { applyVersionBumpToFiles } from "../../../scripts/bump-version.mjs";
 
 describe("Automatic Version Bump & GitHub Release Pipeline", () => {
-  it("synchronizes the new v1.3.3 release version across all app and desktop packager manifests", () => {
+  it("synchronizes the current release version across all app and desktop packager manifests", () => {
     const rootDir = process.cwd();
     const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
     const desktopPkg = JSON.parse(
@@ -22,10 +22,10 @@ describe("Automatic Version Bump & GitHub Release Pipeline", () => {
       "utf8",
     );
 
-    expect(CURRENT_VERSION).toBe("1.3.3");
-    expect(rootPkg.version).toBe("1.3.3");
-    expect(desktopPkg.version).toBe("1.3.3");
-    expect(buildComplete).toContain('let pkgVersion = "1.3.3";');
+    expect(CURRENT_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(rootPkg.version).toBe(CURRENT_VERSION);
+    expect(desktopPkg.version).toBe(CURRENT_VERSION);
+    expect(buildComplete).toContain(`let pkgVersion = "${CURRENT_VERSION}";`);
     expect(isNewerVersion("1.3.3", "1.3.2")).toBe(true);
   });
 

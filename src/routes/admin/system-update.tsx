@@ -15,6 +15,7 @@ import { tableOrdersStore } from "@/shared/services/tableOrdersStore";
 import { supabase } from "@/integrations/supabase/client";
 import {
   executeCloudGoLiveReset,
+  getAppSyncStatus,
   syncNowWithCloud,
 } from "@/shared/services/appSync";
 import {
@@ -264,7 +265,7 @@ function SystemUpdatePage() {
       search: normalized === "system" ? {} : { tab: normalized },
     });
   };
-  const [isLiveSynced, setIsLiveSynced] = useState(true);
+  const [isLiveSynced, setIsLiveSynced] = useState(() => getAppSyncStatus().connected);
   const [lastSyncTime, setLastSyncTime] = useState<string>(new Date().toLocaleTimeString("ar-EG"));
   const [isDownloadingAccess, setIsDownloadingAccess] = useState(false);
   const [isUploadingAccess, setIsUploadingAccess] = useState(false);
@@ -661,13 +662,19 @@ function SystemUpdatePage() {
       // Local storage events refresh the screen only; they do not confirm a cloud commit.
       setErpState(erpStore.getState());
     };
+    const handleSyncStatusChange = () => {
+      const status = getAppSyncStatus();
+      setIsLiveSynced(status.connected);
+    };
     window.addEventListener("storage", handleStorageChange);
     window.addEventListener("erp-state-updated", handleStorageChange);
+    window.addEventListener("restocash-sync-status", handleSyncStatusChange);
 
     return () => {
       supabase.removeChannel(channel);
       window.removeEventListener("storage", handleStorageChange);
       window.removeEventListener("erp-state-updated", handleStorageChange);
+      window.removeEventListener("restocash-sync-status", handleSyncStatusChange);
     };
   }, [syncSystemData]);
 

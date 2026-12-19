@@ -1,5 +1,6 @@
 import { authService } from "@/features/auth/services/authService";
 import { supabase } from "@/integrations/supabase/client";
+import { consolidateFirstAdminUsers } from "@/shared/services/erpDefaults";
 import { erpStore, type SystemUser } from "@/shared/services/erpStore";
 
 const QUEUE_KEY = "restocash_pending_user_sync_v1";
@@ -202,12 +203,28 @@ export async function pushUsersDirectorySnapshotToSupabase(
       (tier: any) => !deletedPermissionTierIds.includes(String(tier.id)),
     );
 
+    const consolidatedForPush = consolidateFirstAdminUsers(
+      Array.from(usersByName.values()),
+    );
+    const pushUsers = consolidatedForPush.users;
+    if (consolidatedForPush.keptAdmin) {
+      const keptUname = normalizeUsername(consolidatedForPush.keptAdmin.username);
+      for (const removed of consolidatedForPush.removedAdmins) {
+        const dupUname = normalizeUsername(removed.username);
+        if (dupUname && dupUname !== keptUname) {
+          deletedSet.add(dupUname);
+          addDeletedUsername(dupUname);
+        }
+      }
+      deletedSet.delete(keptUname);
+    }
+
     const coreSnapshotPayload = {
-      users: Array.from(usersByName.values()),
+      users: pushUsers,
       userPermissions,
       permissionTiers,
       deletedPermissionTierIds,
-      deletedUsernames,
+      deletedUsernames: Array.from(deletedSet),
       employees: mergeDirectoryRecordsById(
         state.employees || [],
         Array.isArray(remoteSnapshot?.employees) ? remoteSnapshot.employees : [],
@@ -1299,11 +1316,25 @@ export async function syncUsersDirectoryWithDatabase(): Promise<{
     }
 
     if (byUsername.size > 0) {
-      const mergedList = Array.from(byUsername.values());
-      erpStore.replaceManagedUsers(mergedList, {
+      const consolidatedMerged = consolidateFirstAdminUsers(
+        Array.from(byUsername.values()),
+        { preferredUserId: authUser?.id ? String(authUser.id) : undefined },
+      );
+      if (consolidatedMerged.keptAdmin) {
+        const keptUname = normalizeUsername(consolidatedMerged.keptAdmin.username);
+        for (const removed of consolidatedMerged.removedAdmins) {
+          const dupUname = normalizeUsername(removed.username);
+          if (dupUname && dupUname !== keptUname) {
+            deletedSet.add(dupUname);
+            addDeletedUsername(dupUname);
+          }
+        }
+        deletedSet.delete(keptUname);
+      }
+      erpStore.replaceManagedUsers(consolidatedMerged.users, {
         deletedUsernames: Array.from(deletedSet),
       });
-      if (hasNewLocalUserNotInSnapshot) {
+      if (hasNewLocalUserNotInSnapshot || consolidatedMerged.removedAdmins.length > 0) {
         await pushUsersDirectorySnapshotToSupabase(erpStore.getUsers()).catch(() => false);
       }
       announceChange();

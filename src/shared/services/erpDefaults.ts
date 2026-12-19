@@ -1225,16 +1225,21 @@ export const DEFAULT_SUPPLIERS: Supplier[] = ORACLE_MIGRATION_ACCOUNTS.filter(
   deleted: false,
 }));
 
-export const LEGACY_DEFAULT_USER_IDS = new Set(["u-manager", "u-cashier", "u-owner-mahmoud"]);
+export const LEGACY_DEFAULT_USER_IDS = new Set(["u-manager", "u-cashier"]);
+
+export const PRIMARY_ADMIN_NAME_AR = "محمود هندام";
+export const PRIMARY_ADMIN_NAME_EN = "Mahmoud Hindam";
+export const PRIMARY_ADMIN_EMAIL = "mahmoudhindam9@gmail.com";
 
 export const DEFAULT_COMPLIANT_ADMIN_PASSWORD = "Admin@12345";
 
 export const ROOT_DEFAULT_ADMIN: SystemUser = {
   id: "u-admin",
   employee_code: "1000",
-  full_name: "المدير العام (System Admin)",
+  full_name: PRIMARY_ADMIN_NAME_AR,
+  full_name_en: PRIMARY_ADMIN_NAME_EN,
   username: "admin",
-  email: "admin@restocash.com",
+  email: PRIMARY_ADMIN_EMAIL,
   phone: "01000000000",
   role: "super_admin",
   password: DEFAULT_COMPLIANT_ADMIN_PASSWORD,
@@ -1281,9 +1286,10 @@ export const ROOT_DEFAULT_ADMIN: SystemUser = {
 export const OWNER_DEFAULT_ADMIN: SystemUser = {
   id: "u-owner-mahmoud",
   employee_code: "1000",
-  full_name: "المدير العام (mahmoudhindam9)",
+  full_name: PRIMARY_ADMIN_NAME_AR,
+  full_name_en: PRIMARY_ADMIN_NAME_EN,
   username: "mahmoud.admin",
-  email: "mahmoudhindam9@gmail.com",
+  email: PRIMARY_ADMIN_EMAIL,
   phone: "01000000000",
   role: "super_admin",
   password: DEFAULT_COMPLIANT_ADMIN_PASSWORD,
@@ -1292,6 +1298,231 @@ export const OWNER_DEFAULT_ADMIN: SystemUser = {
   },
   created_at: "2026-01-01T00:00:00.000Z",
 };
+
+const FIRST_ADMIN_EXACT_USERNAMES = new Set([
+  "admin",
+  "mahmoud.admin",
+  "mahmoud.hendam",
+  "mahmoud_hendam",
+  "mahmoud.hindam",
+  "mahmoud_hindam",
+  "mahmoudhindam",
+  "mahmoudhindam9",
+  "mahmoudhendam",
+]);
+
+const FIRST_ADMIN_EXACT_EMAILS = new Set([
+  "mahmoudhindam9@gmail.com",
+  "admin@restocash.com",
+  "admin@restocash.local",
+  "admin@juba.com",
+]);
+
+const PLACEHOLDER_PHONES = new Set(["", "01000000000"]);
+const UUID_VALUE_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeIdentityText(value: unknown): string {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}
+
+function userRecordTimestamp(user: Partial<SystemUser> | null | undefined): number {
+  if (!user) return 0;
+  const raw =
+    (user as any).password_changed_at ||
+    user.updated_at ||
+    user.created_at ||
+    0;
+  const ts = typeof raw === "number" ? raw : Date.parse(String(raw || ""));
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+export function isMahmoudHendamName(name: unknown): boolean {
+  const norm = normalizeIdentityText(name)
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه");
+  return (
+    norm === "محمود هندام" ||
+    norm.includes("محمود هندام") ||
+    norm === "mahmoud hendam" ||
+    norm === "mahmoud hindam" ||
+    norm.includes("mahmoud hendam") ||
+    norm.includes("mahmoud hindam")
+  );
+}
+
+export function isFirstAdminAliasUser(
+  user: Partial<SystemUser> | null | undefined,
+): boolean {
+  if (!user) return false;
+  const uid = normalizeIdentityText(user.id);
+  const uname = normalizeIdentityText(user.username);
+  const uemail = normalizeIdentityText(user.email);
+  const urole = normalizeIdentityText(user.role);
+  const fullNameNorm = normalizeIdentityText(user.full_name);
+  const isPrivileged = !urole || urole === "super_admin" || urole === "admin";
+  const isSeedName =
+    fullNameNorm === "المدير العام (system admin)" ||
+    fullNameNorm === "المدير العام (mahmoudhindam9)";
+
+  if (uid === "u-admin" || uid === "u-owner-mahmoud") return true;
+  if (FIRST_ADMIN_EXACT_EMAILS.has(uemail)) return true;
+  if (FIRST_ADMIN_EXACT_USERNAMES.has(uname) && isPrivileged) return true;
+  if (
+    isPrivileged &&
+    (isMahmoudHendamName(user.full_name) ||
+      isMahmoudHendamName((user as any).full_name_en) ||
+      isSeedName)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function consolidateFirstAdminUsers(
+  users: SystemUser[],
+  options?: { preferredUserId?: string },
+): {
+  users: SystemUser[];
+  keptAdmin: SystemUser | null;
+  removedAdmins: SystemUser[];
+} {
+  if (!Array.isArray(users) || users.length === 0) {
+    return { users: [], keptAdmin: null, removedAdmins: [] };
+  }
+
+  const firstAdminMatches = users.filter((u) => isFirstAdminAliasUser(u));
+  if (firstAdminMatches.length <= 1) {
+    return {
+      users,
+      keptAdmin: firstAdminMatches[0] || null,
+      removedAdmins: [],
+    };
+  }
+
+  const scoreCandidate = (u: SystemUser): number => {
+    let score = 0;
+    const id = String(u.id || "").trim();
+    const isRealUuid = UUID_VALUE_REGEX.test(id);
+    const isSeedId = id === "u-admin" || id === "u-owner-mahmoud" || id.startsWith("u-");
+    const email = normalizeIdentityText(u.email);
+    const hasPassword = Boolean(String(u.password || "").trim());
+    const hasCustomPassword =
+      hasPassword &&
+      String(u.password).trim() !== DEFAULT_COMPLIANT_ADMIN_PASSWORD &&
+      String(u.password).trim() !== "Admin@123";
+
+    if (options?.preferredUserId && id === options.preferredUserId) score += 1000;
+    if (isMahmoudHendamName(u.full_name)) score += 500;
+    if (isRealUuid) score += 200;
+    else if (!isSeedId) score += 100;
+    if (email === PRIMARY_ADMIN_EMAIL) score += 80;
+    if (hasCustomPassword) score += 60;
+    else if (hasPassword) score += 20;
+    if (String(u.role || "").toLowerCase() === "super_admin") score += 10;
+    if (id === "u-admin") score -= 40;
+    if (id === "u-owner-mahmoud") score -= 30;
+    return score;
+  };
+
+  const ranked = [...firstAdminMatches].sort((a, b) => {
+    const scoreDiff = scoreCandidate(b) - scoreCandidate(a);
+    if (scoreDiff !== 0) return scoreDiff;
+    return userRecordTimestamp(b) - userRecordTimestamp(a);
+  });
+
+  const winner = ranked[0];
+  const removedAdmins = ranked.slice(1);
+  const removedIds = new Set(removedAdmins.map((u) => String(u.id || "")));
+
+  const mergedPermissions: UserPermission = { ...ROOT_DEFAULT_ADMIN.permissions };
+  for (const alias of [...removedAdmins].reverse()) {
+    Object.assign(mergedPermissions, alias.permissions || {});
+  }
+  Object.assign(mergedPermissions, winner.permissions || {});
+  mergedPermissions.super_admin_full_access = true;
+  mergedPermissions.users_roles = true;
+  mergedPermissions.system_manage_users = true;
+
+  // Prefer the newest real password across merged aliases so offline sign-in keeps working seamlessly
+  const passwordCandidates = [winner, ...removedAdmins]
+    .filter((u) => Boolean(String(u.password || "").trim()))
+    .sort((a, b) => {
+      const aDefault = String(a.password).trim() === DEFAULT_COMPLIANT_ADMIN_PASSWORD;
+      const bDefault = String(b.password).trim() === DEFAULT_COMPLIANT_ADMIN_PASSWORD;
+      if (aDefault !== bDefault) return aDefault ? 1 : -1;
+      return userRecordTimestamp(b) - userRecordTimestamp(a);
+    });
+  const bestPassword =
+    passwordCandidates[0]?.password !== undefined
+      ? String(passwordCandidates[0].password).trim()
+      : winner.password;
+
+  const realEmail =
+    ranked.find((u) => normalizeIdentityText(u.email) === PRIMARY_ADMIN_EMAIL)?.email ||
+    ranked.find((u) => {
+      const e = normalizeIdentityText(u.email);
+      return Boolean(e) && !FIRST_ADMIN_EXACT_EMAILS.has(e);
+    })?.email ||
+    winner.email ||
+    PRIMARY_ADMIN_EMAIL;
+
+  const realPhone =
+    ranked.find((u) => !PLACEHOLDER_PHONES.has(String(u.phone || "").trim()))?.phone ||
+    winner.phone ||
+    "";
+
+  const bestId =
+    ranked.find((u) => UUID_VALUE_REGEX.test(String(u.id || "").trim()))?.id ||
+    winner.id;
+
+  const keptUsername = String(winner.username || "admin")
+    .trim()
+    .toLowerCase();
+
+  const keptAdmin: SystemUser = {
+    ...winner,
+    id: bestId,
+    username: keptUsername,
+    full_name: PRIMARY_ADMIN_NAME_AR,
+    full_name_en: String((winner as any).full_name_en || PRIMARY_ADMIN_NAME_EN).trim(),
+    email: String(realEmail).trim().toLowerCase(),
+    phone: String(realPhone).trim(),
+    employee_code: String(winner.employee_code || "1000").trim() || "1000",
+    role: "super_admin",
+    permissions: mergedPermissions,
+    ...(bestPassword ? { password: bestPassword } : {}),
+    password_changed_at:
+      passwordCandidates[0]?.password_changed_at || winner.password_changed_at,
+    updated_at:
+      ranked
+        .map((u) => String(u.updated_at || ""))
+        .filter(Boolean)
+        .sort()
+        .pop() || new Date().toISOString(),
+  };
+
+  let insertedKept = false;
+  const nextUsers: SystemUser[] = [];
+  for (const u of users) {
+    if (isFirstAdminAliasUser(u)) {
+      if (!insertedKept && !removedIds.has(String(u.id || ""))) {
+        nextUsers.push(keptAdmin);
+        insertedKept = true;
+      }
+      continue;
+    }
+    nextUsers.push(u);
+  }
+  if (!insertedKept) {
+    nextUsers.unshift(keptAdmin);
+  }
+
+  return { users: nextUsers, keptAdmin, removedAdmins };
+}
 
 function sanitizeCompliantUsername(rawUsername: string, fallbackIndex = 1): string {
   const lower = String(rawUsername || "")
@@ -1347,13 +1578,16 @@ export function ensureCurrentManagedUsers(
       ) as SystemUser[])
     : [];
 
+  // Consolidate duplicate first-admin records first so no duplicate email/username suffixes get generated
+  const preConsolidated = consolidateFirstAdminUsers(rawList).users;
+
   const usedUsernames = new Set<string>();
   const usedEmails = new Set<string>();
   const usedCodes = new Set<string>();
 
   const normalizedEmployees = ensureEmployeesWithUniqueCodes(employees);
 
-  const normalizedList: SystemUser[] = rawList.map((user, idx) => {
+  const normalizedList: SystemUser[] = preConsolidated.map((user, idx) => {
     const rawUserStr = String(user.username || "")
       .trim()
       .toLowerCase();
@@ -1382,7 +1616,7 @@ export function ensureCurrentManagedUsers(
     let compliantEmail =
       candidateEmail ||
       (compliantUsername === "admin"
-        ? "admin@restocash.com"
+        ? PRIMARY_ADMIN_EMAIL
         : `${compliantUsername}@restocash.com`);
 
     if (usedEmails.has(compliantEmail)) {
@@ -1390,10 +1624,14 @@ export function ensureCurrentManagedUsers(
     }
     usedEmails.add(compliantEmail);
 
-    const resolvedPassword =
-      typeof user.password === "string" && user.password.trim().length > 0
-        ? String(user.password).trim()
-        : DEFAULT_COMPLIANT_ADMIN_PASSWORD;
+    const hasStoredPassword =
+      typeof user.password === "string" && user.password.trim().length > 0;
+    const isLegacySeedAdmin = isSeedAdminRecord(user);
+    const resolvedPassword = hasStoredPassword
+      ? String(user.password).trim()
+      : isLegacySeedAdmin && user.password === undefined && !user.password_changed_at
+        ? DEFAULT_COMPLIANT_ADMIN_PASSWORD
+        : undefined;
 
     const validRoles = new Set([
       "super_admin",
@@ -1445,7 +1683,7 @@ export function ensureCurrentManagedUsers(
     }
     usedCodes.add(resolvedEmployeeCode);
 
-    return {
+    const normalizedUser: SystemUser = {
       ...user,
       employee_code: resolvedEmployeeCode,
       full_name: fullNameClean,
@@ -1455,27 +1693,18 @@ export function ensureCurrentManagedUsers(
         .trim()
         .slice(0, 40),
       role: resolvedRole,
-      password: resolvedPassword,
       permissions: resolvedPermissions,
     };
+    if (resolvedPassword !== undefined) {
+      normalizedUser.password = resolvedPassword;
+    } else {
+      delete normalizedUser.password;
+    }
+    return normalizedUser;
   });
 
-  // Never delete "admin" or legitimate secondary admin/super_admin accounts when multiple users exist.
-  // Only deduplicate multiple records representing the exact same root "admin" identity (e.g. seed u-admin + cloud admin).
-  const rootAdmins = normalizedList.filter(
-    (u) => String(u.username || "").trim().toLowerCase() === "admin",
-  );
-
-  let finalList = normalizedList;
-  if (rootAdmins.length > 1) {
-    const keptRootAdmin =
-      rootAdmins.find((u) => String(u.id || "").trim() !== "u-admin") || rootAdmins[0];
-    finalList = normalizedList.filter(
-      (u) =>
-        String(u.username || "").trim().toLowerCase() !== "admin" ||
-        u.id === keptRootAdmin.id,
-    );
-  }
+  // Final pass to guarantee at most one canonical first-admin account (Mahmoud Hendam)
+  const finalList = consolidateFirstAdminUsers(normalizedList).users;
 
   const hasAnyAdmin = finalList.some(
     (u) =>

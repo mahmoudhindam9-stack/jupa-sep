@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { consolidateFirstAdminUsers } from "./erpDefaults";
 import {
   erpStore,
   LEGACY_DEFAULT_EMPLOYEE_IDS,
@@ -46,6 +47,7 @@ let isRealtimeSubscribed = false;
 let hasCloudSession = false;
 let lastPushedGlobalFingerprint = "";
 let lastRemoteGlobalUpdatedAt = "";
+let lastRemoteGlobalStateUpdatedAt = 0;
 let remoteGlobalRowExists: boolean | null = null;
 let hasConfirmedRemoteSnapshot = false;
 let lastCloudSessionUserId = "";
@@ -65,6 +67,7 @@ function computePayloadFingerprint(payload: Record<string, any>): string {
 export function resetCloudSyncCaches(): void {
   lastPushedGlobalFingerprint = "";
   lastRemoteGlobalUpdatedAt = "";
+  lastRemoteGlobalStateUpdatedAt = 0;
   remoteGlobalRowExists = null;
   hasConfirmedRemoteSnapshot = false;
   lastCloudSessionUserId = "";
@@ -529,6 +532,21 @@ export function applyIncomingErpPayload(
       mergedUsers = mergedUsers.filter(
         (u: any) => !deletedUsernames.has(String(u?.username || "").trim().toLowerCase()),
       );
+    }
+
+    const consolidatedAppSyncUsers = consolidateFirstAdminUsers(mergedUsers);
+    mergedUsers = consolidatedAppSyncUsers.users;
+    if (consolidatedAppSyncUsers.keptAdmin) {
+      const keptUname = String(consolidatedAppSyncUsers.keptAdmin.username || "")
+        .trim()
+        .toLowerCase();
+      for (const removed of consolidatedAppSyncUsers.removedAdmins) {
+        const dupUname = String(removed.username || "").trim().toLowerCase();
+        if (dupUname && dupUname !== keptUname) {
+          deletedUsernames.add(dupUname);
+        }
+      }
+      deletedUsernames.delete(keptUname);
     }
 
     const mergedUserPermissions: Record<string, any> = preferLocalOnTie
@@ -1315,6 +1333,15 @@ export async function pushGlobalErpStateToSupabase(
       return { ok: true, conflict: false, skipped: true };
     }
 
+    // Ensure _updatedAt strictly advances past the last confirmed cloud snapshot revision
+    // so desktop PCs with slight clock skew are not permanently rejected by the DB trigger.
+    const nextStateUpdatedAt = Math.max(
+      Number(payload._updatedAt || 0),
+      Date.now(),
+      lastRemoteGlobalStateUpdatedAt > 0 ? lastRemoteGlobalStateUpdatedAt + 1 : 0,
+    );
+    payload._updatedAt = nextStateUpdatedAt;
+
     const priorRevisionMs = lastRemoteGlobalUpdatedAt
       ? Date.parse(lastRemoteGlobalUpdatedAt)
       : 0;
@@ -1344,10 +1371,17 @@ export async function pushGlobalErpStateToSupabase(
 
       const { data, error } = await updateQuery.select("id, updated_at").maybeSingle();
       if (error) {
+        const errorMessage = String(error.message || "");
+        const isStaleSnapshotConflict =
+          error.code === "23505" ||
+          error.code === "PGRST116" ||
+          error.code === "40001" ||
+          errorMessage.includes("ERP_SYNC_STALE_SNAPSHOT_REJECTED") ||
+          errorMessage.includes("ERP_SYNC_EMPTY_SNAPSHOT_REJECTED");
         console.warn("[AppSync] Conditional cloud ERP update failed:", error.message || error.code || "Unknown Supabase error");
         return {
           ok: false,
-          conflict: error.code === "23505" || error.code === "PGRST116",
+          conflict: isStaleSnapshotConflict,
           reason: error.message || "conditional-update-failed",
         };
       }
@@ -1356,6 +1390,7 @@ export async function pushGlobalErpStateToSupabase(
         return { ok: false, conflict: true, reason: "cloud-revision-changed" };
       }
       lastRemoteGlobalUpdatedAt = String(data.updated_at || nowIso);
+      lastRemoteGlobalStateUpdatedAt = nextStateUpdatedAt;
     } else {
       // If no global row existed when we pulled, INSERT rather than UPSERT. A concurrent
       // first writer wins; the loser must pull and merge before trying again.
@@ -1376,6 +1411,7 @@ export async function pushGlobalErpStateToSupabase(
         return { ok: false, conflict: true, reason: "initial-insert-not-confirmed" };
       }
       lastRemoteGlobalUpdatedAt = String(data.updated_at || nowIso);
+      lastRemoteGlobalStateUpdatedAt = nextStateUpdatedAt;
     }
 
     remoteGlobalRowExists = true;
@@ -1473,6 +1509,10 @@ export async function pullGlobalErpStateFromSupabase(
     }
 
     const revision = resolvedRow.updated_at ? String(resolvedRow.updated_at) : "";
+    const parsedStateUpdatedAt = Number(resolvedRow.state?._updatedAt);
+    lastRemoteGlobalStateUpdatedAt = Number.isFinite(parsedStateUpdatedAt) && parsedStateUpdatedAt > 0
+      ? parsedStateUpdatedAt
+      : 0;
     const applied = applyIncomingErpPayload(resolvedRow.state);
     // A false return can mean a deliberately rejected stale pre-reset payload. The read itself
     // still succeeded and its revision is safe for compare-and-swap.
@@ -1996,6 +2036,7 @@ export async function syncNowWithCloud(options?: { manual?: boolean }) {
     if (lastCloudSessionUserId && lastCloudSessionUserId !== session.user.id) {
       lastPushedGlobalFingerprint = "";
       lastRemoteGlobalUpdatedAt = "";
+      lastRemoteGlobalStateUpdatedAt = 0;
       remoteGlobalRowExists = null;
       hasConfirmedRemoteSnapshot = false;
       lastLinkedProfileUserId = "";
@@ -2337,6 +2378,12 @@ export function createAppSync(queryClient: QueryClient) {
     }
   });
 
+  const onBeforeUnloadOrPageHide = () => {
+    if (isStandaloneDesktopOrigin()) {
+      void backupLocalStateToDesktopVault({ keepalive: true });
+    }
+  };
+
   window.addEventListener("storage", onStorage);
   window.addEventListener(SYNC_EVENT, onCustomSync);
   window.addEventListener("erp-store-saved", scheduleCloudAndRealtimePush);
@@ -2347,6 +2394,8 @@ export function createAppSync(queryClient: QueryClient) {
   window.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("online", onOnline);
   window.addEventListener("offline", onOffline);
+  window.addEventListener("pagehide", onBeforeUnloadOrPageHide);
+  window.addEventListener("beforeunload", onBeforeUnloadOrPageHide);
 
   // On standalone desktop app, restore from external disk vault if browser storage was ever cleared,
   // and immediately back up current local state so updates never lose entered data
@@ -2581,6 +2630,8 @@ export function createAppSync(queryClient: QueryClient) {
     window.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("online", onOnline);
     window.removeEventListener("offline", onOffline);
+    window.removeEventListener("pagehide", onBeforeUnloadOrPageHide);
+    window.removeEventListener("beforeunload", onBeforeUnloadOrPageHide);
     authSubscription?.unsubscribe();
     window.clearInterval(pulse);
     window.clearInterval(cloudInterval);
@@ -2616,10 +2667,15 @@ function isStandaloneDesktopOrigin(): boolean {
   return isPrivateLanHost(window.location.hostname);
 }
 
-const DESKTOP_VAULT_EXTRA_KEYS = [
+export const DESKTOP_VAULT_EXTRA_KEYS = [
   "pos_local_orders",
+  "restocash_table_orders_v1",
+  "restocash_local_tables_v1",
   "restocash_orders_cleared_before_ts_v1",
   "restocash_cancelled_order_ids_v1",
+  "restocash_offline_pending_sync_v1",
+  "restocash_pending_user_sync_v1",
+  "local_system_users",
   "ydb_warehouses_v2",
   "ydb_warehouse_inventory_v2",
   "ydb_inventory_items_v2",
@@ -2635,7 +2691,9 @@ const DESKTOP_VAULT_EXTRA_KEYS = [
  * to the standalone desktop server's external disk vault (~/.restocash-erp-data/),
  * completely outside the app folder so software updates can NEVER wipe user data.
  */
-export async function backupLocalStateToDesktopVault(): Promise<boolean> {
+export async function backupLocalStateToDesktopVault(options?: {
+  keepalive?: boolean;
+}): Promise<boolean> {
   if (typeof window === "undefined" || !isStandaloneDesktopOrigin()) return false;
   try {
     const compactPayload = buildCompactErpPayload();
@@ -2649,6 +2707,7 @@ export async function backupLocalStateToDesktopVault(): Promise<boolean> {
     const res = await fetch("/api/local-vault", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      keepalive: Boolean(options?.keepalive),
       body: JSON.stringify({
         updatedAt: (erpStore.getState() as any)?._updatedAt || Date.now(),
         erpState: compactPayload,

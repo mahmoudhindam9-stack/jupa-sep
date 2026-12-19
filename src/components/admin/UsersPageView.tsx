@@ -510,27 +510,24 @@ export function UsersPage({ mode = "users" }: { mode?: "users" | "permissions" }
     usersList: SystemUser[],
     currentAuthUserId?: string,
   ): Promise<SystemUser[]> => {
-    // Only deduplicate if there are multiple records with the exact username "admin"
-    const defaultAdmins = usersList.filter(
-      (u) => String(u.username || "").trim().toLowerCase() === "admin",
-    );
-    if (defaultAdmins.length <= 1) return usersList;
+    const { keptAdmin, removedAdmins } =
+      erpStore.consolidateFirstAdminAccount(currentAuthUserId);
+    if (!keptAdmin || removedAdmins.length === 0) return usersList;
 
-    const keptAdmin =
-      defaultAdmins.find((u) => currentAuthUserId && u.id === currentAuthUserId) ||
-      defaultAdmins.find((u) => !String(u.id || "").startsWith("u-")) ||
-      defaultAdmins[0];
-
-    const duplicateAdmins = defaultAdmins.filter((u) => u.id !== keptAdmin.id);
-    for (const dup of duplicateAdmins) {
-      erpStore.deleteUser(dup.id);
+    const keptUsername = String(keptAdmin.username || "").trim().toLowerCase();
+    for (const dup of removedAdmins) {
+      const dupUsername = String(dup.username || "").trim().toLowerCase();
+      if (dupUsername && dupUsername !== keptUsername) {
+        addDeletedUsername(dupUsername);
+        void queueUserChange({
+          kind: "delete",
+          userId: dup.id,
+          username: dupUsername,
+        }).catch(() => undefined);
+      }
     }
 
-    return usersList.filter(
-      (u) =>
-        String(u.username || "").trim().toLowerCase() !== "admin" ||
-        u.id === keptAdmin.id,
-    );
+    return erpStore.getUsers();
   };
 
   const handleManualCloudSync = async () => {

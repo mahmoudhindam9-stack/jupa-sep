@@ -87,6 +87,7 @@ import {
   DEFAULT_GARDEN_REVENUES,
   DEFAULT_MALL_CUSTOM_FIELDS,
   DEFAULT_MALL_PAYMENTS,
+  consolidateFirstAdminUsers,
   DEFAULT_MALL_SHOPS,
   DEFAULT_PARK_CUSTOMERS,
   DEFAULT_PARK_OPERATIONAL_TREASURIES,
@@ -101,6 +102,7 @@ import {
   ensureEmployeesWithUniqueCodes,
   formatMallShopSerial,
   generateNextUniqueEmployeeCode,
+  isFirstAdminAliasUser,
   LEGACY_DEFAULT_EMPLOYEE_IDS,
   LEGACY_DEFAULT_USER_IDS,
   MAHMOUD_HENDAM_EMPLOYEE_ID,
@@ -131,7 +133,19 @@ export class ERPStore {
     );
     this.syncMallShops(false);
     this.state.employees = ensureEmployeesWithUniqueCodes(this.state.employees);
-    this.state.users = ensureCurrentManagedUsers(this.state.users, this.state.employees);
+    const startupConsolidated = consolidateFirstAdminUsers(
+      Array.isArray(this.state.users) ? this.state.users : [],
+    );
+    this.state.users = ensureCurrentManagedUsers(
+      startupConsolidated.users,
+      this.state.employees,
+    );
+    if (startupConsolidated.removedAdmins.length > 0 && startupConsolidated.keptAdmin) {
+      this.migrateReferencesAfterAdminConsolidation(
+        startupConsolidated.keptAdmin,
+        startupConsolidated.removedAdmins,
+      );
+    }
     const activeLocalUsername = String(this.state.currentUser || "")
       .trim()
       .toLowerCase();
@@ -1586,30 +1600,39 @@ export class ERPStore {
 
     const cloudUsernames = new Set(cloudUsers.map((u) => u.username));
     const cloudEmails = new Set(cloudUsers.map((u) => String(u.email || "").toLowerCase()));
-    const cloudHasDefaultAdmin = cloudUsers.some(
-      (u) => String(u.username || "").trim().toLowerCase() === "admin",
-    );
+    const cloudHasDefaultAdmin = cloudUsers.some((u) => isFirstAdminAliasUser(u));
 
     // Keep any local-only users that have not yet been synced to Supabase,
-    // excluding deleted users and the default seed u-admin when cloud already has 'admin'.
+    // excluding deleted users and duplicate seed/alias first-admin records when cloud already has one.
     const unsyncedLocalUsers = options?.authoritative
       ? []
       : existingLocalUsers.filter((local) => {
-          const uid = String(local.id || "").trim().toLowerCase();
           const uname = String(local.username || "").trim().toLowerCase();
           const uemail = String(local.email || "").trim().toLowerCase();
           if (deletedSet.has(uname)) return false;
-          const isSeedAdmin =
-            (uid === "u-admin" || uid === "u-owner-mahmoud") && uname === "admin";
-          if (cloudHasDefaultAdmin && isSeedAdmin) return false;
+          if (cloudHasDefaultAdmin && isFirstAdminAliasUser(local)) return false;
           return !cloudUsernames.has(uname) && (!uemail || !cloudEmails.has(uemail));
         });
 
+    const preMergedConsolidated = consolidateFirstAdminUsers([
+      ...cloudUsers,
+      ...unsyncedLocalUsers,
+    ]);
     const combinedUsers = ensureCurrentManagedUsers(
-      [...cloudUsers, ...unsyncedLocalUsers],
+      preMergedConsolidated.users,
       this.state.employees,
     ).filter((u) => !deletedSet.has(String(u.username || "").trim().toLowerCase()));
     this.state.users = combinedUsers;
+
+    if (
+      preMergedConsolidated.removedAdmins.length > 0 &&
+      preMergedConsolidated.keptAdmin
+    ) {
+      this.migrateReferencesAfterAdminConsolidation(
+        preMergedConsolidated.keptAdmin,
+        preMergedConsolidated.removedAdmins,
+      );
+    }
 
     if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
       try {
@@ -1636,6 +1659,125 @@ export class ERPStore {
     this.state.userPermissions = permissionsByIdentity;
     this.saveState();
   }
+  private migrateReferencesAfterAdminConsolidation(
+    keptAdmin: SystemUser,
+    removedAdmins: SystemUser[],
+  ) {
+    if (!keptAdmin || removedAdmins.length === 0) return;
+    const keptUsername = String(keptAdmin.username || "").trim().toLowerCase();
+    const keptEmail = String(keptAdmin.email || "").trim().toLowerCase();
+    const removedIds = new Set(removedAdmins.map((u) => String(u.id || "").trim()));
+    const removedUsernames = new Set(
+      removedAdmins
+        .map((u) => String(u.username || "").trim().toLowerCase())
+        .filter((u) => Boolean(u) && u !== keptUsername),
+    );
+    const removedEmails = new Set(
+      removedAdmins
+        .map((u) => String(u.email || "").trim().toLowerCase())
+        .filter((e) => Boolean(e) && e !== keptEmail),
+    );
+
+    // Reassign linked HR employees away from removed duplicate admin IDs/usernames
+    if (Array.isArray(this.state.employees)) {
+      this.state.employees = this.state.employees.map((emp: any) => {
+        if (!emp) return emp;
+        const empUserId = String(emp.linked_user_id || "").trim();
+        const empUsername = String(emp.linked_username || "").trim().toLowerCase();
+        if (removedIds.has(empUserId) || removedUsernames.has(empUsername)) {
+          return {
+            ...emp,
+            linked_user_id: keptAdmin.id,
+            linked_username: keptAdmin.username,
+            email: keptAdmin.email || emp.email,
+          };
+        }
+        return emp;
+      });
+    }
+
+    const currentUserNorm = String(this.state.currentUser || "").trim().toLowerCase();
+    if (removedUsernames.has(currentUserNorm) || removedEmails.has(currentUserNorm)) {
+      this.state.currentUser = keptUsername;
+    }
+
+    if (typeof window !== "undefined") {
+      try {
+        // Tombstone removed duplicate usernames (never the kept username) so sync never resurrects them
+        const deletedRaw = window.localStorage.getItem("restocash_deleted_usernames_v1");
+        const parsed = deletedRaw ? JSON.parse(deletedRaw) : [];
+        const deletedSet = new Set<string>(
+          Array.isArray(parsed)
+            ? parsed.map((u: any) => String(u || "").trim().toLowerCase()).filter(Boolean)
+            : [],
+        );
+        for (const dupUname of removedUsernames) {
+          deletedSet.add(dupUname);
+        }
+        deletedSet.delete(keptUsername);
+        if (keptEmail) deletedSet.delete(keptEmail);
+        window.localStorage.setItem(
+          "restocash_deleted_usernames_v1",
+          JSON.stringify(Array.from(deletedSet)),
+        );
+
+        // Migrate active browser session key if it pointed to a removed duplicate alias
+        const migrateStorageKey = (storage: Storage) => {
+          const authVal = String(storage.getItem("restocash_auth_user") || "")
+            .trim()
+            .toLowerCase();
+          if (!authVal) return;
+          const authBase = authVal.includes("@") ? authVal.split("@")[0] : authVal;
+          if (
+            removedUsernames.has(authVal) ||
+            removedUsernames.has(authBase) ||
+            removedEmails.has(authVal)
+          ) {
+            storage.setItem("restocash_auth_user", keptEmail || keptUsername);
+            storage.setItem("restocash_user_role", String(keptAdmin.role || "super_admin"));
+          }
+        };
+        migrateStorageKey(window.localStorage);
+        migrateStorageKey(window.sessionStorage);
+
+        const savedUname = String(window.localStorage.getItem("restocash_saved_username") || "")
+          .trim()
+          .toLowerCase();
+        if (
+          removedUsernames.has(savedUname) ||
+          removedEmails.has(savedUname)
+        ) {
+          window.localStorage.setItem("restocash_saved_username", keptUsername);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+  consolidateFirstAdminAccount(preferredUserId?: string): {
+    keptAdmin: SystemUser | null;
+    removedAdmins: SystemUser[];
+  } {
+    const result = consolidateFirstAdminUsers(this.state.users || [], {
+      preferredUserId,
+    });
+    if (result.removedAdmins.length > 0 && result.keptAdmin) {
+      this.state.users = result.users;
+      this.migrateReferencesAfterAdminConsolidation(
+        result.keptAdmin,
+        result.removedAdmins,
+      );
+      if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+        try {
+          localStorage.setItem("local_system_users", JSON.stringify(this.state.users));
+        } catch {
+          // ignore
+        }
+      }
+      this.saveState();
+    }
+    return { keptAdmin: result.keptAdmin, removedAdmins: result.removedAdmins };
+  }
   upsertUser(user: SystemUser) {
     if (!this.state.users) this.state.users = [];
     this.state.employees = ensureEmployeesWithUniqueCodes(this.state.employees || DEFAULT_EMPLOYEES);
@@ -1651,7 +1793,8 @@ export class ERPStore {
         u.id === user.id ||
         String(u.username || "").trim().toLowerCase() === normalizedUsername ||
         (normalizedEmail &&
-          String(u.email || "").trim().toLowerCase() === normalizedEmail),
+          String(u.email || "").trim().toLowerCase() === normalizedEmail) ||
+        (isFirstAdminAliasUser(user) && isFirstAdminAliasUser(u)),
     );
 
     const existingUser = idx >= 0 ? this.state.users[idx] : undefined;
@@ -1696,6 +1839,45 @@ export class ERPStore {
       this.state.users[idx] = nextUser;
     } else {
       this.state.users.push(nextUser);
+    }
+
+    const consolidatedAfterUpsert = consolidateFirstAdminUsers(this.state.users, {
+      preferredUserId: isFirstAdminAliasUser(nextUser) ? nextUser.id : undefined,
+    });
+    this.state.users = consolidatedAfterUpsert.users;
+    if (
+      consolidatedAfterUpsert.removedAdmins.length > 0 &&
+      consolidatedAfterUpsert.keptAdmin
+    ) {
+      this.migrateReferencesAfterAdminConsolidation(
+        consolidatedAfterUpsert.keptAdmin,
+        consolidatedAfterUpsert.removedAdmins,
+      );
+    }
+
+    // Remove saved username from deleted tombstone list so offline login works immediately
+    if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
+      try {
+        const deletedRaw = localStorage.getItem("restocash_deleted_usernames_v1");
+        if (deletedRaw) {
+          const parsed = JSON.parse(deletedRaw);
+          if (Array.isArray(parsed)) {
+            const nextDeleted = parsed.filter(
+              (u: any) =>
+                String(u || "").trim().toLowerCase() !== normalizedUsername &&
+                String(u || "").trim().toLowerCase() !== normalizedEmail,
+            );
+            if (nextDeleted.length !== parsed.length) {
+              localStorage.setItem(
+                "restocash_deleted_usernames_v1",
+                JSON.stringify(nextDeleted),
+              );
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
     }
 
     // If matched to an HR employee, keep their employee_code, phone, and email in sync

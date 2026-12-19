@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { isFirstAdminAliasUser, isMahmoudHendamName } from "@/shared/services/erpDefaults";
 import { erpStore, SystemUser, ROOT_DEFAULT_ADMIN, type UserPermission } from "@/shared/services/erpStore";
 import { authService } from "@/features/auth/services/authService";
 import { verifyOfflineUserPassword } from "@/features/auth/services/offlineLogin";
@@ -122,8 +123,13 @@ function findMatchingLocalUser(
   directoryUsers: SystemUser[] = localLoginUsers(),
 ): SystemUser | undefined {
   const normalized = normalizeDigits(String(rawUsernameOrEmail || "").trim().toLowerCase());
-  if (!normalized || isDeletedDirectoryUsername(normalized)) return undefined;
+  if (!normalized) return undefined;
   const inputBaseUsername = normalized.includes("@") ? normalized.split("@")[0] : normalized;
+  const normalizedName = normalized
+    .replace(/\s+/g, " ")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه");
+  const digitsOnly = normalized.replace(/\D/g, "");
 
   const exactMatch = directoryUsers.find((user) => {
     const storedUsername = String(user.username || "")
@@ -149,14 +155,45 @@ function findMatchingLocalUser(
 
   if (exactMatch) return exactMatch;
 
-  // If signing in with standard admin aliases and there is a primary admin account in the directory, match it
+  // Allow unique match by full name (Arabic/English) or phone number registered on the Users page
+  const nameMatches = directoryUsers.filter((user) => {
+    const arName = normalizeDigits(String(user.full_name || "").trim().toLowerCase())
+      .replace(/\s+/g, " ")
+      .replace(/[أإآ]/g, "ا")
+      .replace(/ة/g, "ه");
+    const enName = normalizeDigits(String((user as any).full_name_en || "").trim().toLowerCase())
+      .replace(/\s+/g, " ");
+    return (
+      (Boolean(arName) && arName === normalizedName) ||
+      (Boolean(enName) && enName === normalizedName)
+    );
+  });
+  if (nameMatches.length === 1) return nameMatches[0];
+
+  if (digitsOnly.length >= 8) {
+    const phoneMatches = directoryUsers.filter((user) => {
+      const storedPhoneDigits = normalizeDigits(String(user.phone || "")).replace(/\D/g, "");
+      return Boolean(storedPhoneDigits) && storedPhoneDigits === digitsOnly;
+    });
+    if (phoneMatches.length === 1) return phoneMatches[0];
+  }
+
+  // If signing in with consolidated first-admin aliases (e.g. admin / mahmoud.admin / محمود هندام),
+  // resolve cleanly to the single canonical Mahmoud Hendam admin record in the directory.
   const isAdminAlias =
     normalized === "admin" ||
     normalized === "mahmoud.admin" ||
+    normalized === "mahmoud.hendam" ||
+    normalized === "mahmoudhindam9" ||
     normalized === "admin@restocash.com" ||
     normalized === "admin@juba.com" ||
-    normalized === "mahmoudhindam9@gmail.com";
+    normalized === "mahmoudhindam9@gmail.com" ||
+    isMahmoudHendamName(normalized);
   if (isAdminAlias) {
+    const canonicalFirstAdmins = directoryUsers.filter((u) => isFirstAdminAliasUser(u));
+    if (canonicalFirstAdmins.length === 1) {
+      return canonicalFirstAdmins[0];
+    }
     const adminUsers = directoryUsers.filter((u) => {
       const r = String(u.role || "").trim().toLowerCase();
       return r === "super_admin" || r === "admin";
@@ -732,8 +769,13 @@ function LoginPage() {
     };
 
     try {
-      // 0. Immediately block any account deleted from the Users page
-      if (isDeletedDirectoryUsername(normalizedUsername)) {
+      // 1. Check the Users Directory (exact same source of truth as /admin/users) for instant 0ms offline/online sign-in
+      const directoryUsers = localLoginUsers();
+      const foundUser = findMatchingLocalUser(normalizedUsername, directoryUsers);
+
+      // Block deleted accounts only when they do not resolve to an active directory user
+      // (so consolidated aliases like old "admin" still resolve cleanly to the retained Mahmoud Hendam account).
+      if (!foundUser && isDeletedDirectoryUsername(normalizedUsername)) {
         setError(
           lang === "en"
             ? "This user account has been removed from the Users directory."
@@ -741,10 +783,6 @@ function LoginPage() {
         );
         return;
       }
-
-      // 1. Check the Users Directory (exact same source of truth as /admin/users) for instant 0ms sign-in
-      const directoryUsers = localLoginUsers();
-      const foundUser = findMatchingLocalUser(normalizedUsername, directoryUsers);
 
       const passwordMatches = verifyOfflineUserPassword(
         foundUser,
@@ -916,13 +954,16 @@ function LoginPage() {
         return;
       }
 
-      // Fast-fail for local-only Users table accounts when password clearly does not match (0ms, no cloud stall)
+      // Fast-fail for any Users-table account with a locally cached password when offline or non-admin local-only
+      const isBrowserOffline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
       const isLocalOnlyAccountWithStoredPassword =
         Boolean(foundUser) &&
         Boolean(String(foundUser?.password || "").trim()) &&
-        !UUID_REGEX.test(String(foundUser?.id || "")) &&
-        String(foundUser?.role || "").toLowerCase() !== "super_admin" &&
-        String(foundUser?.role || "").toLowerCase() !== "admin";
+        (isBrowserOffline ||
+          (!UUID_REGEX.test(String(foundUser?.id || "")) &&
+            String(foundUser?.role || "").toLowerCase() !== "super_admin" &&
+            String(foundUser?.role || "").toLowerCase() !== "admin"));
 
       if (isLocalOnlyAccountWithStoredPassword) {
         setError(
@@ -935,7 +976,7 @@ function LoginPage() {
 
       // An offline device cannot validate a user it has never cached. Fail locally instead
       // of waiting on a Supabase Auth request that cannot succeed without a connection.
-      if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      if (isBrowserOffline) {
         setError(
           foundUser
             ? (lang === "en"
@@ -1351,7 +1392,9 @@ function LoginPage() {
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               required
-              placeholder="admin / admin@restocash.com"
+              placeholder={
+                isEn ? "Username, email, or phone" : "اسم المستخدم أو البريد الإلكتروني أو الهاتف"
+              }
               autoComplete="username"
               dir="ltr"
               className="h-11 rounded-xl bg-muted/40 focus:bg-background font-mono text-sm"

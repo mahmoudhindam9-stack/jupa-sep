@@ -51,16 +51,48 @@ function appendMainLog(message) {
 let mainWindow = null;
 let serverProc = null;
 
+function readExpectedAppVersion() {
+  try {
+    const pkgPath = path.join(ROOT_DIR, "package.json");
+    if (fs.existsSync(pkgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
+      return String(parsed?.version || "").trim();
+    }
+  } catch {
+    // ignore
+  }
+  return "";
+}
+
 function checkHealth() {
   return new Promise((resolve) => {
     const req = http.get(`${APP_URL}/api/health`, { timeout: 1500 }, (res) => {
-      res.resume();
-      resolve(res.statusCode === 200);
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        body += chunk;
+      });
+      res.on("end", () => {
+        if (res.statusCode !== 200) {
+          resolve({ ok: false, version: "", mode: "" });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(body || "{}");
+          resolve({
+            ok: Boolean(parsed?.ok !== false),
+            version: String(parsed?.version || "").trim(),
+            mode: String(parsed?.mode || "").trim(),
+          });
+        } catch {
+          resolve({ ok: true, version: "", mode: "" });
+        }
+      });
     });
-    req.on("error", () => resolve(false));
+    req.on("error", () => resolve({ ok: false, version: "", mode: "" }));
     req.on("timeout", () => {
       req.destroy();
-      resolve(false);
+      resolve({ ok: false, version: "", mode: "" });
     });
   });
 }
@@ -108,10 +140,35 @@ function spawnLocalServerProcess() {
 }
 
 async function ensureLocalServerRunning() {
-  const alreadyRunning = await checkHealth();
-  if (alreadyRunning) {
-    // Starting the desktop shell must not trigger a GitHub pull or replace editable files.
-    return true;
+  const expectedVersion = readExpectedAppVersion();
+  let alreadyRunning = await checkHealth();
+
+  if (alreadyRunning.ok) {
+    const versionMatches =
+      !isPackaged ||
+      !expectedVersion ||
+      !alreadyRunning.version ||
+      alreadyRunning.version === expectedVersion;
+    if (versionMatches) {
+      // Starting the desktop shell must not trigger a GitHub pull or replace editable files.
+      return true;
+    }
+
+    appendMainLog(
+      `Detected stale local server v${alreadyRunning.version} on port ${PORT} (expected v${expectedVersion}); waiting briefly for previous instance to exit.`,
+    );
+    for (let wait = 0; wait < 12; wait++) {
+      await new Promise((r) => setTimeout(r, 350));
+      alreadyRunning = await checkHealth();
+      if (!alreadyRunning.ok) break;
+      if (alreadyRunning.version === expectedVersion) return true;
+    }
+    if (alreadyRunning.ok && alreadyRunning.version !== expectedVersion) {
+      appendMainLog(
+        `Port ${PORT} is still occupied by server v${alreadyRunning.version} (expected v${expectedVersion}).`,
+      );
+      return false;
+    }
   }
 
   serverProc = spawnLocalServerProcess();
@@ -119,7 +176,8 @@ async function ensureLocalServerRunning() {
 
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 250));
-    if (await checkHealth()) {
+    const health = await checkHealth();
+    if (health.ok) {
       return true;
     }
   }

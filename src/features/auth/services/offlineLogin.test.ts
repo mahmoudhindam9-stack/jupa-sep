@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, beforeEach } from "vitest";
 import { verifyOfflineUserPassword } from "./offlineLogin";
+import {
+  consolidateFirstAdminUsers,
+  ensureCurrentManagedUsers,
+  PRIMARY_ADMIN_EMAIL,
+  PRIMARY_ADMIN_NAME_AR,
+  ROOT_DEFAULT_ADMIN,
+} from "@/shared/services/erpDefaults";
+import { erpStore } from "@/shared/services/erpStore";
 import type { SystemUser } from "@/shared/services/erpStore";
 
 const user = (overrides: Partial<SystemUser> = {}): SystemUser =>
@@ -16,6 +24,11 @@ const user = (overrides: Partial<SystemUser> = {}): SystemUser =>
   }) as SystemUser;
 
 describe("offline Users directory login", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
   it("accepts the password cached in the local Users record without requiring Supabase", () => {
     expect(verifyOfflineUserPassword(user(), "Cashier@2468")).toBe(true);
   });
@@ -54,5 +67,119 @@ describe("offline Users directory login", () => {
         "Admin@123456",
       ),
     ).toBe(false);
+  });
+
+  it("consolidates duplicate first-admin aliases into the single Mahmoud Hendam account while preserving other admins and staff", () => {
+    const users: SystemUser[] = [
+      {
+        ...ROOT_DEFAULT_ADMIN,
+        id: "u-admin",
+        username: "admin",
+        full_name: "المدير العام (System Admin)",
+        email: "admin@restocash.com",
+        password: "Admin@12345",
+      },
+      {
+        ...ROOT_DEFAULT_ADMIN,
+        id: "u-owner-mahmoud",
+        username: "mahmoud.admin",
+        full_name: "المدير العام (mahmoudhindam9)",
+        email: "mahmoudhindam9@gmail.com",
+        phone: "01000000161",
+        password: "Admin@12345",
+      },
+      {
+        ...ROOT_DEFAULT_ADMIN,
+        id: "11111111-2222-3333-4444-555555555555",
+        username: "mahmoud.hendam",
+        full_name: "محمود هندام",
+        email: "mahmoudhindam9@gmail.com",
+        password: "MahmoudStrong@2026",
+        password_changed_at: "2026-12-15T12:00:00.000Z",
+      },
+      {
+        id: "second-admin-id",
+        username: "branch_manager",
+        full_name: "مدير الفرع",
+        email: "branch@example.com",
+        phone: "01099998888",
+        role: "admin",
+        password: "Branch@2026",
+        created_at: "2026-12-01T00:00:00.000Z",
+      },
+      user(),
+    ];
+
+    const result = consolidateFirstAdminUsers(users);
+    expect(result.removedAdmins).toHaveLength(2);
+    expect(result.keptAdmin?.full_name).toBe(PRIMARY_ADMIN_NAME_AR);
+    expect(result.keptAdmin?.username).toBe("mahmoud.hendam");
+    expect(result.keptAdmin?.email).toBe(PRIMARY_ADMIN_EMAIL);
+    expect(result.keptAdmin?.phone).toBe("01000000161");
+    expect(result.keptAdmin?.password).toBe("MahmoudStrong@2026");
+    expect(result.users).toHaveLength(3);
+    expect(result.users.some((u) => u.username === "branch_manager")).toBe(true);
+    expect(result.users.some((u) => u.username === "offline.user")).toBe(true);
+    expect(verifyOfflineUserPassword(result.keptAdmin, "MahmoudStrong@2026")).toBe(true);
+  });
+
+  it("does not assign the default admin password to unrelated Users-page records lacking a cached password", () => {
+    const normalized = ensureCurrentManagedUsers([
+      { ...ROOT_DEFAULT_ADMIN, id: "real-admin-uuid" },
+      {
+        id: "cloud-cashier-uuid",
+        username: "synced_cashier",
+        full_name: "كاشير متزامن",
+        email: "synced@example.com",
+        phone: "",
+        role: "cashier",
+        password: undefined,
+        password_changed_at: "2026-12-12T10:00:00.000Z",
+        created_at: "2026-12-01T00:00:00.000Z",
+      } as SystemUser,
+    ]);
+    const cashier = normalized.find((u) => u.username === "synced_cashier");
+    expect(cashier?.password).toBeUndefined();
+    expect(verifyOfflineUserPassword(cashier, "Admin@12345")).toBe(false);
+  });
+
+  it("migrates active session and deleted-username tombstones safely during erpStore consolidation", () => {
+    const originalUsers = erpStore.state.users;
+    const originalCurrent = erpStore.state.currentUser;
+    try {
+      erpStore.state.users = [
+        {
+          ...ROOT_DEFAULT_ADMIN,
+          id: "u-admin",
+          username: "admin",
+          full_name: "المدير العام (System Admin)",
+          email: "admin@restocash.com",
+        },
+        {
+          ...ROOT_DEFAULT_ADMIN,
+          id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+          username: "mahmoud.hendam",
+          full_name: "محمود هندام",
+          email: "mahmoudhindam9@gmail.com",
+          password: "Mahmoud@2026",
+        },
+      ];
+      erpStore.state.currentUser = "admin";
+      localStorage.setItem("restocash_auth_user", "admin@restocash.com");
+      sessionStorage.setItem("restocash_auth_user", "admin@restocash.com");
+
+      const { keptAdmin, removedAdmins } = erpStore.consolidateFirstAdminAccount();
+      expect(keptAdmin?.username).toBe("mahmoud.hendam");
+      expect(removedAdmins.map((u) => u.username)).toEqual(["admin"]);
+      expect(erpStore.state.currentUser).toBe("mahmoud.hendam");
+      expect(localStorage.getItem("restocash_auth_user")).toBe("mahmoudhindam9@gmail.com");
+      expect(sessionStorage.getItem("restocash_auth_user")).toBe("mahmoudhindam9@gmail.com");
+      const deleted = JSON.parse(localStorage.getItem("restocash_deleted_usernames_v1") || "[]");
+      expect(deleted).toContain("admin");
+      expect(deleted).not.toContain("mahmoud.hendam");
+    } finally {
+      erpStore.state.users = originalUsers;
+      erpStore.state.currentUser = originalCurrent;
+    }
   });
 });

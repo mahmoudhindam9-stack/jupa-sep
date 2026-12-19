@@ -294,4 +294,57 @@ describe("global ERP snapshot conflict safety", () => {
     expect(merged?.description).toBe("New cloud copy");
   });
 
+  it("advances _updatedAt past a future-clocked cloud snapshot and treats PostgreSQL 40001 as a conflict", async () => {
+    const futureCloudTs = Date.now() + 120_000;
+    database.row = {
+      id: "global_erp_state",
+      updated_at: "2026-12-18T10:00:00.000Z",
+      state: {
+        _updatedAt: futureCloudTs,
+        productionResetEpoch: Number((erpStore.getState() as any).productionResetEpoch || 0),
+        deletedEntities: {},
+        vouchers: [
+          {
+            id: "voucher-future-clock",
+            type: "receipt",
+            amount: 50,
+            currency: "USD",
+            created_at: "2026-12-18T10:00:00.000Z",
+          },
+        ],
+      },
+    };
+
+    const pulled = await pullGlobalErpStateFromSupabase({ force: true });
+    expect(pulled.ok).toBe(true);
+
+    // Simulate a Windows PC whose clock is behind the cloud device
+    (erpStore.state as any)._updatedAt = Date.now() - 60_000;
+    const pushed = await pushGlobalErpStateToSupabase({ force: true });
+    expect(pushed.ok).toBe(true);
+    expect(database.row.state._updatedAt).toBeGreaterThan(futureCloudTs);
+
+    // Simulate the DB stale-snapshot guard raising PostgreSQL ERRCODE 40001
+    mockFrom.mockImplementationOnce(() => {
+      const builder: any = {};
+      builder.update = vi.fn(() => builder);
+      builder.eq = vi.fn(() => builder);
+      builder.is = vi.fn(() => builder);
+      builder.select = vi.fn(() => builder);
+      builder.maybeSingle = vi.fn(async () => ({
+        data: null,
+        error: {
+          code: "40001",
+          message:
+            "ERP_SYNC_STALE_SNAPSHOT_REJECTED: the incoming ERP snapshot is older than the current cloud revision.",
+        },
+      }));
+      return builder;
+    });
+
+    const conflictResult = await pushGlobalErpStateToSupabase({ force: true });
+    expect(conflictResult.ok).toBe(false);
+    expect(conflictResult.conflict).toBe(true);
+  });
+
 });
