@@ -1,6 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
 import { erpStore } from "./erpStore";
-import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
 
 export interface TableStorageStat {
   tableName: string;
@@ -564,18 +563,7 @@ export async function executeDatabaseMaintenanceCleanup(
       }
     }
 
-    // Delete redundant duplicate `default` row in erp_store_state
-    try {
-      const { error: defErr } = await (supabase as any)
-        .from("erp_store_state")
-        .delete()
-        .eq("id", "default");
-      if (!defErr) {
-        cloudDeletedByTable.erp_store_state_default = 1;
-      }
-    } catch {
-      // ignore
-    }
+    // Retain every erp_store_state row, including the legacy default snapshot, for recovery.
 
     cloudDeletedTotal = Object.values(cloudDeletedByTable).reduce((sum, n) => sum + Number(n || 0), 0);
   }
@@ -631,7 +619,7 @@ export function generateReclaimSpaceSql(options: {
 
   lines.push(
     ``,
-    `-- 4. Clean optional operational tables & remove duplicate erp_store_state 'default' row`,
+    `-- 4. Clean optional non-financial studio/review history only`,
     `DO $$`,
     `BEGIN`,
   );
@@ -657,12 +645,7 @@ export function generateReclaimSpaceSql(options: {
   }
 
   lines.push(
-    `  IF to_regclass('public.warehouse_transfers') IS NOT NULL THEN`,
-    `    DELETE FROM public.warehouse_transfers WHERE created_at < '${cutoffIso}';`,
-    `  END IF;`,
-    `  IF to_regclass('public.erp_store_state') IS NOT NULL THEN`,
-    `    DELETE FROM public.erp_store_state WHERE id = 'default';`,
-    `  END IF;`,
+    `  -- Preserve warehouse transfers and all erp_store_state snapshots; no deletes are issued.`,
     `END $$;`,
     ``,
     `-- 5. IMMEDIATELY reclaim physical disk space on PostgreSQL (fixes >0.5 GB limit)`,
