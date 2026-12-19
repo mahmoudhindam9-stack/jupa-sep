@@ -1857,13 +1857,14 @@ async function performCloudSync(options?: { manual?: boolean }) {
 
     // 2. Reconcile Users Directory & HR Employees from their cloud-backed source.
     if (
+      options?.manual ||
       !lastLinkedProfileUserId ||
       pendingSummary.syncedCount > 0 ||
       pendingSummary.remainingCount > 0
     ) {
       await syncUsersDirectoryWithDatabase().catch(() => null);
     }
-    if (session?.user?.id && !lastLinkedProfileUserId) {
+    if (session?.user?.id && (options?.manual || !lastLinkedProfileUserId)) {
       await resolveAndLinkSingleCloudUser(session.user.id);
       lastLinkedProfileUserId = session.user.id;
     }
