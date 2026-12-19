@@ -309,6 +309,14 @@ describe("Menu Recipes ↔ Warehouse Stock ↔ POS Sale & Refund Linking", () =>
         .getWarehouseInventory("wh-sub-kitchen")
         .find((row) => row.inventory_id === inventoryId)?.quantity || 0,
     );
+    console.log("[offline-menu-stock-test]", {
+      isOffline: navigator.onLine === false,
+      catalogHasIngredient: localWarehouseStore.getInventory().some((item) => item.id === inventoryId),
+      warehouseIds: localWarehouseStore.getWarehouses().map((warehouse) => warehouse.id),
+      customMenuItem: JSON.parse(localStorage.getItem("local_custom_menu_items") || "{}")[customItemId],
+      localRecipe: JSON.parse(localStorage.getItem("local_menu_ingredients") || "{}")[customItemId],
+      startQty,
+    });
     expect(startQty).toBe(10);
 
     const orderItems = [
