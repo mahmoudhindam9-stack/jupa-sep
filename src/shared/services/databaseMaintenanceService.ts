@@ -488,10 +488,10 @@ export async function executeDatabaseMaintenanceCleanup(
       "admin_purge_old_database_data",
       {
         p_cutoff: cutoffIso,
-        p_purge_all_shift_logs: Boolean(options.purgeAllShiftLogs),
-        p_purge_orders: Boolean(options.purgeOldOrders),
-        p_purge_inventory_tx: Boolean(options.purgeOldInventoryTx),
-        // Financial journal history is append-only; never ask the cleanup RPC to delete it.
+        // Preserve HR history, orders, inventory transactions, and financial journals.
+        p_purge_all_shift_logs: false,
+        p_purge_orders: false,
+        p_purge_inventory_tx: false,
         p_purge_journals: false,
         p_purge_studio_history: Boolean(options.purgeOldStudioHistory),
         p_purge_order_feedback: Boolean(options.purgeOldOrderFeedback),
@@ -524,52 +524,19 @@ export async function executeDatabaseMaintenanceCleanup(
 
   // 2. Fallback to safe chunked batch deletes if RPC is not installed yet
   if (!usedRpc) {
-    if (options.purgeAllShiftLogs) {
-      options.onProgress?.("جاري تفريغ سجلات shift_audit_logs على دفعات...");
-      const res = await deleteRowsInBatches(
-        "shift_audit_logs",
-        (q) => q.neq("id", "00000000-0000-0000-0000-000000000000"),
-        {
-          onBatch: (n) =>
-            options.onProgress?.(`جاري حذف سجلات shift_audit_logs... (${n} سجل)`),
-        },
-      );
-      cloudDeletedByTable.shift_audit_logs = res.deleted;
-      if (res.error) warnings.push(`shift_audit_logs: ${res.error}`);
-    } else if (options.purgeShiftLogBloat) {
-      options.onProgress?.("جاري حذف سجلات المزامنة المتراكمة من shift_audit_logs...");
-      const resBloat = await deleteRowsInBatches(
-        "shift_audit_logs",
-        (q) =>
-          q.or(
-            `shift_id.eq.GLOBAL_USERS_DIRECTORY_SYNC_V1,shift_number.eq.USERS_DIRECTORY_SYNC,cashier_name.eq.UsersDirectorySync,created_at.lt.${cutoffIso}`,
-          ),
-        {
-          onBatch: (n) =>
-            options.onProgress?.(`جاري تنظيف shift_audit_logs... (${n} سجل)`),
-        },
-      );
-      cloudDeletedByTable.shift_audit_logs = resBloat.deleted;
-      if (resBloat.error) warnings.push(`shift_audit_logs: ${resBloat.error}`);
+    if (options.purgeAllShiftLogs || options.purgeShiftLogBloat) {
+      warnings.push("حذف سجلات الموارد البشرية والورديات معطل للحفاظ على سجل التدقيق.");
+      cloudDeletedByTable.shift_audit_logs = 0;
     }
 
     if (options.purgeOldOrders) {
-      options.onProgress?.("جاري حذف الطلبات القديمة من Supabase...");
-      const res = await deleteRowsInBatches("orders", (q) => q.lt("created_at", cutoffIso), {
-        onBatch: (n) => options.onProgress?.(`جاري حذف الطلبات القديمة... (${n} طلب)`),
-      });
-      cloudDeletedByTable.orders = res.deleted;
-      if (res.error) warnings.push(`orders: ${res.error}`);
+      warnings.push("حذف الطلبات القديمة معطل للحفاظ على سجل المبيعات.");
+      cloudDeletedByTable.orders = 0;
     }
 
     if (options.purgeOldInventoryTx) {
-      options.onProgress?.("جاري حذف حركات المخزون القديمة...");
-      const res = await deleteRowsInBatches(
-        "inventory_transactions",
-        (q) => q.lt("created_at", cutoffIso),
-      );
-      cloudDeletedByTable.inventory_transactions = res.deleted;
-      if (res.error) warnings.push(`inventory_transactions: ${res.error}`);
+      warnings.push("حذف حركات المخزون القديمة معطل للحفاظ على سجل حركة الأصناف.");
+      cloudDeletedByTable.inventory_transactions = 0;
     }
 
     if (options.purgeOldJournals) {
@@ -652,33 +619,14 @@ export function generateReclaimSpaceSql(options: {
     `-- 1. Clean bloated & old shift_audit_logs`,
   ];
 
-  if (options.purgeAllShiftLogs) {
-    lines.push(`TRUNCATE TABLE public.shift_audit_logs;`);
-  } else {
-    lines.push(
-      `DELETE FROM public.shift_audit_logs`,
-      `WHERE shift_id = 'GLOBAL_USERS_DIRECTORY_SYNC_V1'`,
-      `   OR shift_number = 'USERS_DIRECTORY_SYNC'`,
-      `   OR cashier_name = 'UsersDirectorySync'`,
-      `   OR (metadata IS NOT NULL AND metadata ? 'users')`,
-      `   OR created_at < '${cutoffIso}';`,
-    );
-  }
+  lines.push(`-- HR/shift audit deletion is disabled; preserve shift_audit_logs.`);
 
   if (options.purgeOldOrders !== false) {
-    lines.push(
-      ``,
-      `-- 2. Delete old orders prior to ${cutoffDate}`,
-      `DELETE FROM public.orders WHERE created_at < '${cutoffIso}';`,
-    );
+    lines.push(`-- Order deletion is disabled; preserve public.orders sales history.`);
   }
 
   if (options.purgeOldInventoryTx !== false) {
-    lines.push(
-      ``,
-      `-- 3. Delete old inventory transactions prior to ${cutoffDate}`,
-      `DELETE FROM public.inventory_transactions WHERE created_at < '${cutoffIso}';`,
-    );
+    lines.push(`-- Inventory transaction deletion is disabled; preserve public.inventory_transactions.`);
   }
 
   lines.push(
