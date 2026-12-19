@@ -29,6 +29,7 @@ import {
   User,
   DollarSign,
   CreditCard,
+  DoorOpen,
   CheckCircle2,
   AlertCircle,
   X,
@@ -95,7 +96,10 @@ import {
 } from "@/shared/services/userAuthorization";
 import { shiftAuditService } from "@/features/shifts/services/shiftAuditService";
 import { printerService } from "@/shared/services/printerService";
-import { openCashDrawerForCompletedSale } from "@/shared/services/cashDrawerService";
+import {
+  openCashDrawerForCompletedSale,
+  openNetworkCashDrawerManually,
+} from "@/shared/services/cashDrawerService";
 import { RestocashLogo } from "@/components/RestocashLogo";
 import { ChefDishIcon } from "@/components/icons/ChefDishIcon";
 import { ParkShiftLauncherModal } from "@/components/mall/ParkShiftLauncherModal";
@@ -231,6 +235,7 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
   const [isCashierTreasuryModalOpen, setIsCashierTreasuryModalOpen] = useState(false);
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [completedSaleResult, setCompletedSaleResult] = useState<any>(null);
+  const [isOpeningCashDrawer, setIsOpeningCashDrawer] = useState(false);
 
   // Quick Customer Add Modal
   const [isQuickAddCustomerOpen, setIsQuickAddCustomerOpen] = useState(false);
@@ -561,6 +566,23 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
     toast.success(`تم إضافة العميل (${newCust.name_ar}) واختياره بنجاح`);
   };
 
+  const handleManualCashDrawerOpen = async () => {
+    if (isOpeningCashDrawer) return;
+    setIsOpeningCashDrawer(true);
+    try {
+      const result = await openNetworkCashDrawerManually();
+      if (result.success) {
+        toast.success("تم إرسال أمر فتح درج الكاشير.");
+      } else {
+        toast.error(result.message);
+      }
+    } catch (error: any) {
+      toast.error(error?.message || "تعذر إرسال إشارة فتح درج الكاشير.");
+    } finally {
+      setIsOpeningCashDrawer(false);
+    }
+  };
+
   const handleProcessSale = () => {
     if (cartItems.length === 0) {
       toast.error("سلة التذاكر فارغة! يرجى إضافة تذاكر أولاً.");
@@ -736,6 +758,17 @@ export function ParkTicketsPOSView({ onClosePOS }: ParkTicketsPOSViewProps) {
       >
         {/* Quick Action Navigation Buttons */}
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={handleManualCashDrawerOpen}
+            disabled={isOpeningCashDrawer}
+            data-testid="park-open-cash-drawer"
+            className="bg-amber-950/90 hover:bg-amber-900 text-amber-200 text-xs font-bold px-3 py-1.5 rounded-xl border border-amber-700/80 transition flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+          >
+            <DoorOpen size={14} className="text-amber-400" />
+            <span>{isOpeningCashDrawer ? "جارٍ الإرسال..." : "فتح الدرج"}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setIsCashierTreasuryModalOpen(true)}
