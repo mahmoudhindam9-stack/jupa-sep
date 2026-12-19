@@ -674,7 +674,8 @@ export class ERPStore {
         parsed.financial_transactions_zero_reset_2026_10_26 = true;
         parsed.park_sales_hard_zero_reset_v4_2026_09_03 = true;
         // No automatic balance reset, transaction clearing, or POS cache deletion occurs
-        // while loading an existing production snapshot.        const previousEmployeeIds = Array.isArray(parsed.employees)
+        // while loading an existing production snapshot.
+        const previousEmployeeIds = Array.isArray(parsed.employees)
           ? parsed.employees
               .map((e: any) => String(e?.id || "").trim())
               .filter((id: string) => id && id !== MAHMOUD_HENDAM_EMPLOYEE_ID)
