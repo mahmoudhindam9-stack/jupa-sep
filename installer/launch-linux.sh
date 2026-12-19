@@ -21,6 +21,7 @@ if ! is_running; then
   done
 else
   # Server already running: do not pull or replace source files automatically.
+  : # no-op; keep the existing source tree unchanged.
 fi
 
 # 1. Preferred: Launch built-in standalone Electron desktop window (NO external browser required — works on Linux & FydeOS)
