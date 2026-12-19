@@ -177,12 +177,21 @@ describe("global ERP snapshot conflict safety", () => {
     );
     const snapshot = {
       ...(erpStore.getDefaultState() as any),
-      treasuries: Array.from({ length: 28 }, (_, index) => ({
-        id: `treasury-${index + 1}`,
-        name_ar: `Treasury ${index + 1}`,
-        deleted: index < 25,
-        updated_at: index < 25 ? "2026-12-15T10:00:00.000Z" : "2026-12-18T10:00:00.000Z",
-      })),
+      treasuries: [
+        {
+          id: "tr-1",
+          name_ar: "خزينة الكاشير",
+          account_code: "13010130",
+          deleted: false,
+          updated_at: "2026-12-18T10:00:00.000Z",
+        },
+        ...Array.from({ length: 27 }, (_, index) => ({
+          id: `treasury-${index + 1}`,
+          name_ar: `Treasury ${index + 1}`,
+          deleted: index < 25,
+          updated_at: index < 25 ? "2026-12-15T10:00:00.000Z" : "2026-12-18T10:00:00.000Z",
+        })),
+      ],
       deletedEntities: { treasuries: localTombstones },
     };
     localStorage.setItem("erp_store_state", JSON.stringify(snapshot));
