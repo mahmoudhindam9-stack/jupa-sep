@@ -51,7 +51,7 @@ const REAL_SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im15cXR2YmZpYnZneGtxd3h2dXJ1Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQ4MjY0NjgsImV4cCI6MjEwMDQwMjQ2OH0.LDFW826N2GRzG9WnLHgYxoeOcTkDOeLjTiFK6aQ-BSE";
 
 // Browser builds (web and Windows EXE) use the production Vercel reverse proxy.
-const VERCEL_SUPABASE_PROXY_URL = "https://juba-aug.vercel.app";
+const VERCEL_SUPABASE_PROXY_URL = "https://jupa-sep.vercel.app";
 
 function isPlaceholderUrl(val?: string) {
   if (!val) return true;
