@@ -12,6 +12,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { isFirstAdminAliasUser, isMahmoudHendamName } from "@/shared/services/erpDefaults";
 import { erpStore, SystemUser, ROOT_DEFAULT_ADMIN, type UserPermission } from "@/shared/services/erpStore";
 import { authService } from "@/features/auth/services/authService";
+import { isSupabaseAuthUnavailable } from "@/features/auth/services/authErrors";
 import { verifyOfflineUserPassword } from "@/features/auth/services/offlineLogin";
 import {
   DEFAULT_NEW_USER_PASSWORD,
@@ -284,21 +285,23 @@ async function signInHostedUser(username: string, password: string) {
     };
   };
 
-  try {
-    const attemptPromises = uniqueCandidates.map(async (email) => {
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-      if (error || !data?.session?.user?.id) {
-        throw error || new Error("Invalid login credentials");
-      }
-      return { session: data.session, email };
-    });
+  let winner: { session: any; email: string } | null = null;
 
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("SIGN_IN_TIMEOUT")), 1300),
-    );
+  // Try the exact Users-directory email first, then legacy aliases one by one.
+  // Parallel attempts can overload an unhealthy Auth service and the old 1.3s
+  // race reported a false "wrong password" while valid requests were still pending.
+  for (const email of uniqueCandidates) {
+    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) {
+      if (isSupabaseAuthUnavailable(error)) throw error;
+      continue;
+    }
+    if (!data?.session?.user?.id) continue;
+    winner = { session: data.session, email };
+    break;
+  }
 
-    const winner = await Promise.race([Promise.any(attemptPromises), timeoutPromise]);
-    if (!winner?.session?.user?.id) return null;
+  if (!winner?.session?.user?.id) return null;
 
     let profile: any = null;
     try {
@@ -323,8 +326,6 @@ async function signInHostedUser(username: string, password: string) {
       email: winner.email,
       profile: resolvedProfile,
     };
-  } catch {
-    return null;
   }
 }
 
@@ -757,6 +758,7 @@ function LoginPage() {
       new URLSearchParams(window.location.search).get("redirect"),
     );
     localStorage.setItem("remember_me", rememberMe ? "true" : "false");
+    let hostedAuthUnavailable = false;
 
     const persistRememberedCredentials = () => {
       if (rememberMe) {
@@ -1106,7 +1108,17 @@ function LoginPage() {
           return;
         }
       } catch (hostedErr) {
-        console.warn("Supabase authentication check did not match:", hostedErr);
+        hostedAuthUnavailable = isSupabaseAuthUnavailable(hostedErr);
+        console.warn("Supabase authentication check did not complete:", hostedErr);
+      }
+
+      if (hostedAuthUnavailable) {
+        setError(
+          lang === "en"
+            ? "The sign-in service is temporarily unavailable. Your password was not rejected. Please try again when the connection is restored."
+            : "خدمة تسجيل الدخول غير متاحة مؤقتًا. لم يتم رفض كلمة المرور. أعد المحاولة عند عودة الاتصال بالخادم.",
+        );
+        return;
       }
 
       const isKnownAccount =
