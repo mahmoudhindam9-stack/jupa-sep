@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCashDrawerKickCommand,
+  openNetworkCashDrawerManually,
   isPrivateLanIPv4,
   normalizeNetworkCashDrawerSettings,
 } from "./cashDrawerService";
@@ -36,6 +37,13 @@ describe("network cash drawer configuration", () => {
       port: 9100,
       drawerPin: 0,
     });
+  });
+
+  it("keeps the manual drawer command independent from automatic sale opening", async () => {
+    const result = await openNetworkCashDrawerManually();
+    expect(result.skipped).toBeUndefined();
+    expect(result.success).toBe(false);
+    expect(result.message).toContain("عنوان IPv4 خاص");
   });
 
   it("builds the ESC/POS drawer-kick pulse for either drawer pin", () => {
