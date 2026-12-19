@@ -363,6 +363,21 @@ export const menuService = {
       // Ignore background fetch error, use local
     }
 
+    if (dbCategories.length > 0) {
+      const pendingCategoryIds = new Set(
+        readPendingMenuSyncQueue()
+          .filter((operation) => operation.entity === "category")
+          .map((operation) => operation.id),
+      );
+      const categoryCache = getLocal<Record<string, Category>>(LOCAL_CATEGORIES_KEY, {});
+      for (const category of dbCategories) {
+        if (!localDeletedCats.has(category.id) && !pendingCategoryIds.has(category.id)) {
+          categoryCache[category.id] = category;
+        }
+      }
+      setLocal(LOCAL_CATEGORIES_KEY, categoryCache);
+    }
+
     const latestLocalCats = getLocal<Record<string, Category>>(LOCAL_CATEGORIES_KEY, {});
     const resultMap = new Map<string, Category>();
 
@@ -450,13 +465,20 @@ export const menuService = {
     const localTracking = getLocal<Record<string, string>>(LOCAL_TRACKING_KEY, {});
     const latestLocalItems = getLocal<Record<string, MenuItem>>(LOCAL_ITEMS_KEY, {});
     const localDeletedItems = new Set(getLocal<string[]>(LOCAL_DELETED_ITEMS_KEY, []));
+    const pendingLocalMenuItemIds = new Set(
+      readPendingMenuSyncQueue()
+        .filter((operation) => operation.entity === "menu_item")
+        .map((operation) => operation.id),
+    );
 
     const enrichItem = (base: MenuItem): MenuItem => {
       const localOverride = latestLocalItems[base.id];
+      const preferPendingLocal = pendingLocalMenuItemIds.has(base.id);
       const merged: MenuItem = {
-        ...(localOverride || {}),
-        ...base,
+        ...(preferPendingLocal ? base : localOverride || {}),
+        ...(preferPendingLocal ? localOverride || {} : base),
         image_url:
+          (preferPendingLocal ? localOverride?.image_url : base.image_url) ||
           base.image_url ||
           localOverride?.image_url ||
           REAL_MENU_DEFAULT_IMAGE_BY_ID.get(base.id) ||
@@ -525,12 +547,14 @@ export const menuService = {
             : [];
 
       const ingredientsList =
-        dbIngs.length > 0 &&
-        !(isLegacyPlaceholderRecipe(dbIngs) && localIngs.length > 0 && !isLegacyPlaceholderRecipe(localIngs))
-          ? dbIngs
-          : localIngs.length > 0
-            ? localIngs
-            : dbIngs;
+        pendingLocalMenuItemIds.has(item.id) && localIngs.length > 0
+          ? localIngs
+          : dbIngs.length > 0 &&
+              !(isLegacyPlaceholderRecipe(dbIngs) && localIngs.length > 0 && !isLegacyPlaceholderRecipe(localIngs))
+            ? dbIngs
+            : localIngs.length > 0
+              ? localIngs
+              : dbIngs;
 
       const trackingMode =
         localTracking[item.id] ||
@@ -567,6 +591,19 @@ export const menuService = {
     if (items.length === 0 && localDeletedItems.size === 0) {
       items = REAL_MENU_ITEMS.map((item) => enrichItem(item));
     }
+
+    // Store the fully enriched cloud catalog locally so previously downloaded
+    // custom items and recipes are still usable after an Internet outage.
+    if (!onlyAvailable && dbData.length > 0) {
+      const offlineCatalog = getLocal<Record<string, MenuItem>>(LOCAL_ITEMS_KEY, {});
+      for (const item of items) {
+        if (!localDeletedItems.has(item.id)) {
+          offlineCatalog[item.id] = item;
+        }
+      }
+      setLocal(LOCAL_ITEMS_KEY, offlineCatalog);
+    }
+
     if (onlyAvailable) {
       items = items.filter((i) => i.is_available);
     }
