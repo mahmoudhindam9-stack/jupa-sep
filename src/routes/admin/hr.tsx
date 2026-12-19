@@ -602,7 +602,8 @@ function HRPage() {
     email: "",
     hire_date: new Date().toISOString().split("T")[0],
     salary: 5000,
-    currency: "EGP",
+    salary_period: "monthly" as NonNullable<Employee["salary_period"]>,
+    currency: "USD",
     status: "active" as Employee["status"],
     photo_url: "",
   });
@@ -665,8 +666,11 @@ function HRPage() {
   const [loanForm, setLoanForm] = useState({
     employee_id: "",
     amount: 1000,
-    currency: "EGP",
+    currency: "USD",
     repayment_months: 2,
+    deduction_frequency: "monthly" as "daily" | "monthly",
+    repayment_days: 10,
+    deduction_start_date: new Date().toISOString().split("T")[0],
     treasury_id: "",
     notes: "",
   });
@@ -683,7 +687,8 @@ function HRPage() {
       email: "",
       hire_date: new Date().toISOString().split("T")[0],
       salary: 5000,
-      currency: "EGP",
+      salary_period: "monthly",
+      currency: "USD",
       status: "active",
       photo_url: "",
     });
@@ -1197,7 +1202,8 @@ function HRPage() {
       email: emp.email || matchedUser?.email || "",
       hire_date: emp.hire_date || new Date().toISOString().split("T")[0],
       salary: emp.salary || 0,
-      currency: emp.currency || "EGP",
+      salary_period: (emp.salary_period || "monthly") as NonNullable<Employee["salary_period"]>,
+      currency: emp.currency || "USD",
       status: emp.status || "active",
       photo_url: emp.photo_url || "",
     });
@@ -1379,6 +1385,12 @@ function HRPage() {
         loanForm.repayment_months,
         loanNotes,
         legacyLoanMatches[0]?.id || linkedLoan?.id,
+        {
+          deduction_frequency: loanForm.deduction_frequency,
+          deduction_start_date: loanForm.deduction_start_date || loanDate,
+          repayment_days: loanForm.repayment_days,
+          exchange_rate: erpStore.getExchangeRate(loanCurrency),
+        },
       );
 
       const tr = (erpState.treasuries || []).find((t) => t.id === loanForm.treasury_id);
@@ -2530,22 +2542,47 @@ function HRPage() {
                         </div>
                       </div>
 
-                      <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl flex items-center justify-between">
+                      <div className="bg-slate-50 dark:bg-slate-900/40 p-3 rounded-xl flex items-center justify-between gap-2">
                         <div className="space-y-0.5">
-                          <span className="text-muted-foreground block font-bold text-[10px]">
-                            الراتب الأساسي
-                          </span>
-                          <span className="font-black text-sm text-slate-800 dark:text-slate-200">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-muted-foreground font-bold text-[10px]">
+                              الراتب الأساسي
+                            </span>
+                            <Badge variant="outline" className="text-[9px] px-1.5 py-0 font-bold">
+                              {emp.salary_period === "daily"
+                                ? "يومي"
+                                : emp.salary_period === "weekly"
+                                  ? "أسبوعي"
+                                  : emp.salary_period === "biweekly"
+                                    ? "نصف شهري"
+                                    : "شهري"}
+                            </Badge>
+                          </div>
+                          <span className="font-black text-sm text-slate-800 dark:text-slate-200 block">
                             {formatTreasuryCurrency(emp.salary, emp.currency)}
                           </span>
                         </div>
                         <div className="text-left space-y-0.5">
                           <span className="text-muted-foreground block font-bold text-[10px]">
-                            الراتب المقوم ({currency})
+                            اليومية / المقوم ({currency})
                           </span>
-                          <span className="font-black text-xs text-primary tabular-nums">
-                            {formatPrice(Number(emp.salary) || 0, (emp.currency || "EGP") as any)}
+                          <span className="font-black text-xs text-primary tabular-nums block">
+                            {formatPrice(Number(emp.salary) || 0, (emp.currency || "USD") as any)}
                           </span>
+                          {emp.salary_period && emp.salary_period !== "daily" && (
+                            <span className="text-[9px] font-mono text-muted-foreground block">
+                              يومية:{" "}
+                              {(
+                                (Number(emp.salary) || 0) /
+                                (emp.salary_period === "weekly"
+                                  ? 7
+                                  : emp.salary_period === "biweekly"
+                                    ? 15
+                                    : 30)
+                              ).toLocaleString("en-US", { maximumFractionDigits: 2 })}{" "}
+                              {emp.currency}
+                            </span>
+                          )}
                         </div>
                       </div>
 
@@ -3007,41 +3044,60 @@ function HRPage() {
                       <th className="p-3.5 pr-6">اسم الموظف</th>
                       <th className="p-3.5">تاريخ السلفة</th>
                       <th className="p-3.5">مبلغ السلفة الأصلي</th>
-                      <th className="p-3.5">شهور السداد</th>
-                      <th className="p-3.5">القسط الشهري</th>
-                      <th className="p-3.5 text-emerald-600">المبلغ المسدد حتى الآن</th>
-                      <th className="p-3.5 text-rose-600">المبلغ المتبقي للتحصيل</th>
-                      <th className="p-3.5">الحالة العامة</th>
+                      <th className="p-3.5 text-blue-600">المقوم بعملة الراتب</th>
+                      <th className="p-3.5">نظام السداد وبدء الخصم</th>
+                      <th className="p-3.5">القسط</th>
+                      <th className="p-3.5 text-emerald-600">المسدد</th>
+                      <th className="p-3.5 text-rose-600">المتبقي</th>
+                      <th className="p-3.5">الحالة</th>
                       <th className="p-3.5 text-center pl-6">المستند والطباعة</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/60">
                     {loans.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="p-8 text-center text-muted-foreground">
+                        <td colSpan={10} className="p-8 text-center text-muted-foreground">
                           لا يوجد سلف أو قروض مسجلة في هذا الحساب حالياً.
                         </td>
                       </tr>
                     ) : (
                       loans.map((l) => {
                         const emp = employees.find((e) => e.id === l.employee_id);
-                        const monthlyInstallment = l.amount / l.repayment_months;
+                        const empCurr = String(emp?.currency || l.salary_currency || l.currency || "USD").toUpperCase();
+                        const eqAmt = erpStore.convertAmountBetweenCurrencies(
+                          l.amount,
+                          l.currency,
+                          empCurr,
+                          l.exchange_rate,
+                        );
+                        const isDaily = l.deduction_frequency === "daily";
+                        const installmentAmt = isDaily
+                          ? l.daily_deduction || l.amount / Math.max(1, l.repayment_days || 1)
+                          : l.amount / Math.max(1, l.repayment_months || 1);
                         const remainingAmount = l.amount - l.paid_amount;
                         return (
                           <tr key={l.id} className="hover:bg-muted/30 transition">
-                            <td className="p-3.5 pr-6 font-bold text-slate-800">
+                            <td className="p-3.5 pr-6 font-bold text-slate-800 dark:text-slate-100">
                               {emp ? emp.name : "موظف محذوف"}
                             </td>
                             <td className="p-3.5 font-mono text-xs">{l.date}</td>
                             <td className="p-3.5 font-mono font-bold">
                               {formatTreasuryCurrency(l.amount, l.currency)}
                             </td>
-                            <td className="p-3.5 font-mono text-xs font-bold">
-                              {l.repayment_months} أشهر
+                            <td className="p-3.5 font-mono font-bold text-blue-700 dark:text-blue-300">
+                              {eqAmt.toLocaleString("en-US", { maximumFractionDigits: 2 })} {empCurr}
                             </td>
-                            <td className="p-3.5 font-mono font-bold text-slate-600">
-                              {formatTreasuryCurrency(Math.round(monthlyInstallment), l.currency)} /
-                              شهر
+                            <td className="p-3.5 text-xs font-bold space-y-0.5">
+                              <div>
+                                {isDaily ? `يومي (${l.repayment_days || 1} يوم)` : `شهري (${l.repayment_months} أشهر)`}
+                              </div>
+                              <div className="text-[10px] font-mono text-muted-foreground">
+                                يبدأ: {l.deduction_start_date || l.date}
+                              </div>
+                            </td>
+                            <td className="p-3.5 font-mono font-bold text-slate-600 dark:text-slate-300">
+                              {formatTreasuryCurrency(Number(installmentAmt.toFixed(2)), l.currency)} /{" "}
+                              {isDaily ? "يوم" : "شهر"}
                             </td>
                             <td className="p-3.5 font-mono font-bold text-emerald-600">
                               {formatTreasuryCurrency(l.paid_amount, l.currency)}
@@ -3277,6 +3333,8 @@ function HRPage() {
                         <th className="p-3 pr-5">الموظف</th>
                         <th className="p-3">تاريخ السلفة</th>
                         <th className="p-3">مبلغ السلفة</th>
+                        <th className="p-3 text-blue-600">المقوم بعملة الراتب</th>
+                        <th className="p-3">الخصم وتاريخ البدء</th>
                         <th className="p-3 text-emerald-600">المسدد</th>
                         <th className="p-3 text-rose-600">المتبقي</th>
                         <th className="p-3">الحالة</th>
@@ -3285,19 +3343,35 @@ function HRPage() {
                     <tbody className="divide-y divide-border/60">
                       {loans.length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="p-6 text-center text-muted-foreground">
+                          <td colSpan={8} className="p-6 text-center text-muted-foreground">
                             لا توجد سلف مسجلة حالياً.
                           </td>
                         </tr>
                       ) : (
                         loans.map((l) => {
                           const emp = employees.find((e) => e.id === l.employee_id);
+                          const empCurr = String(emp?.currency || l.salary_currency || l.currency || "USD").toUpperCase();
+                          const eqAmt = erpStore.convertAmountBetweenCurrencies(
+                            l.amount,
+                            l.currency,
+                            empCurr,
+                            l.exchange_rate,
+                          );
                           return (
                             <tr key={l.id} className="hover:bg-muted/30">
                               <td className="p-3 pr-5 font-bold">{emp?.name || "موظف"}</td>
                               <td className="p-3 font-mono text-xs">{l.date}</td>
                               <td className="p-3 font-mono font-bold">
                                 {formatTreasuryCurrency(l.amount, l.currency)}
+                              </td>
+                              <td className="p-3 font-mono font-bold text-blue-700 dark:text-blue-300">
+                                {eqAmt.toLocaleString("en-US", { maximumFractionDigits: 2 })} {empCurr}
+                              </td>
+                              <td className="p-3 text-xs font-bold">
+                                <div>{l.deduction_frequency === "daily" ? `يومي (${l.repayment_days || 1} يوم)` : `شهري (${l.repayment_months} أشهر)`}</div>
+                                <div className="text-[10px] font-mono text-muted-foreground">
+                                  يبدأ: {l.deduction_start_date || l.date}
+                                </div>
                               </td>
                               <td className="p-3 font-mono text-emerald-600">
                                 {formatTreasuryCurrency(l.paid_amount, l.currency)}
@@ -3507,9 +3581,9 @@ function HRPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-right">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-right">
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">الراتب الأساسي *</Label>
+                <Label className="font-bold text-xs">الراتب / اليومية *</Label>
                 <Input
                   type="number"
                   value={empForm.salary}
@@ -3520,18 +3594,55 @@ function HRPage() {
                 />
               </div>
               <div className="space-y-1.5">
+                <Label className="font-bold text-xs">الفترة الزمنية للمرتب *</Label>
+                <select
+                  value={empForm.salary_period || "monthly"}
+                  onChange={(e) =>
+                    setEmpForm((prev) => ({
+                      ...prev,
+                      salary_period: e.target.value as NonNullable<Employee["salary_period"]>,
+                    }))
+                  }
+                  className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none"
+                >
+                  <option value="monthly">شهري (Monthly)</option>
+                  <option value="biweekly">نصف شهري (15 يوم)</option>
+                  <option value="weekly">أسبوعي (7 أيام)</option>
+                  <option value="daily">يومي (عمال اليومية)</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
                 <Label className="font-bold text-xs">عملة الراتب وصرف الراتب *</Label>
                 <select
                   value={empForm.currency}
                   onChange={(e) => setEmpForm((prev) => ({ ...prev, currency: e.target.value }))}
                   className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none"
                 >
-                  <option value="EGP">EGP - جنيه مصري</option>
                   <option value="USD">USD - دولار أمريكي</option>
                   <option value="SSP">SSP - جنيه جنوب سوداني</option>
+                  <option value="EGP">EGP - جنيه مصري</option>
                 </select>
               </div>
             </div>
+            {empForm.salary > 0 && (
+              <div className="text-[11px] font-bold text-muted-foreground text-right px-1">
+                اليومية المحتسبة:{" "}
+                <span className="font-mono font-black text-primary">
+                  {(
+                    Number(empForm.salary || 0) /
+                    (empForm.salary_period === "daily"
+                      ? 1
+                      : empForm.salary_period === "weekly"
+                        ? 7
+                        : empForm.salary_period === "biweekly"
+                          ? 15
+                          : 30)
+                  ).toLocaleString("en-US", { maximumFractionDigits: 2 })}{" "}
+                  {empForm.currency}
+                </span>{" "}
+                / يوم
+              </div>
+            )}
 
             {/* OPTIONAL USER ACCOUNT CREATION & LINKING SECTION (OFF BY DEFAULT) */}
             <div className="rounded-2xl border border-border bg-muted/25 p-3.5 space-y-3 text-right">
@@ -3886,9 +3997,9 @@ function HRPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3 text-right">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-right">
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">الراتب الأساسي *</Label>
+                <Label className="font-bold text-xs">الراتب / اليومية *</Label>
                 <Input
                   type="number"
                   value={empForm.salary}
@@ -3899,18 +4010,55 @@ function HRPage() {
                 />
               </div>
               <div className="space-y-1.5">
+                <Label className="font-bold text-xs">الفترة الزمنية للمرتب *</Label>
+                <select
+                  value={empForm.salary_period || "monthly"}
+                  onChange={(e) =>
+                    setEmpForm((prev) => ({
+                      ...prev,
+                      salary_period: e.target.value as NonNullable<Employee["salary_period"]>,
+                    }))
+                  }
+                  className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none"
+                >
+                  <option value="monthly">شهري (Monthly)</option>
+                  <option value="biweekly">نصف شهري (15 يوم)</option>
+                  <option value="weekly">أسبوعي (7 أيام)</option>
+                  <option value="daily">يومي (عمال اليومية)</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
                 <Label className="font-bold text-xs">عملة الراتب *</Label>
                 <select
                   value={empForm.currency}
                   onChange={(e) => setEmpForm((prev) => ({ ...prev, currency: e.target.value }))}
                   className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none"
                 >
-                  <option value="EGP">EGP - جنيه مصري</option>
                   <option value="USD">USD - دولار أمريكي</option>
                   <option value="SSP">SSP - جنيه جنوب سوداني</option>
+                  <option value="EGP">EGP - جنيه مصري</option>
                 </select>
               </div>
             </div>
+            {empForm.salary > 0 && (
+              <div className="text-[11px] font-bold text-muted-foreground text-right px-1">
+                اليومية المحتسبة:{" "}
+                <span className="font-mono font-black text-primary">
+                  {(
+                    Number(empForm.salary || 0) /
+                    (empForm.salary_period === "daily"
+                      ? 1
+                      : empForm.salary_period === "weekly"
+                        ? 7
+                        : empForm.salary_period === "biweekly"
+                          ? 15
+                          : 30)
+                  ).toLocaleString("en-US", { maximumFractionDigits: 2 })}{" "}
+                  {empForm.currency}
+                </span>{" "}
+                / يوم
+              </div>
+            )}
 
             {/* USER ACCOUNT CREATION & LINKING SECTION IN EDIT MODAL */}
             <div className="rounded-2xl border border-primary/25 bg-primary/5 p-3.5 space-y-3 text-right">
@@ -4117,7 +4265,8 @@ function HRPage() {
                   setLoanForm((prev) => ({
                     ...prev,
                     employee_id: empId,
-                    currency: emp?.currency || prev.currency || "EGP",
+                    currency: emp?.currency || prev.currency || "USD",
+                    deduction_frequency: emp?.salary_period === "daily" ? "daily" : "monthly",
                   }));
                 }}
                 className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none"
@@ -4127,7 +4276,7 @@ function HRPage() {
                   .filter((e) => e.status === "active")
                   .map((e) => (
                     <option key={e.id} value={e.id}>
-                      {e.name} ({e.job_title} - عملة الراتب: {e.currency})
+                      {e.name} ({e.job_title} - {e.salary_period === "daily" ? "يومي" : e.salary_period === "weekly" ? "أسبوعي" : e.salary_period === "biweekly" ? "نصف شهري" : "شهري"} - راتب: {e.currency})
                     </option>
                   ))}
               </select>
@@ -4135,7 +4284,7 @@ function HRPage() {
 
             <div className="grid grid-cols-2 gap-3 text-right">
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">مبلغ السلفة الجملي *</Label>
+                <Label className="font-bold text-xs">مبلغ السلفة الإجمالي *</Label>
                 <Input
                   type="number"
                   value={loanForm.amount}
@@ -4146,35 +4295,100 @@ function HRPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <Label className="font-bold text-xs">عملة السلفة *</Label>
+                <Label className="font-bold text-xs">عملة السلفة (تقبل العملتين) *</Label>
                 <select
                   value={loanForm.currency}
                   onChange={(e) => setLoanForm((prev) => ({ ...prev, currency: e.target.value }))}
                   className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none font-mono"
                 >
-                  <option value="EGP">EGP - جنيه مصري</option>
                   <option value="USD">USD - دولار أمريكي</option>
                   <option value="SSP">SSP - جنيه جنوب سوداني</option>
+                  <option value="EGP">EGP - جنيه مصري</option>
                 </select>
               </div>
             </div>
 
-            <div className="space-y-1.5 text-right">
-              <Label className="font-bold text-xs">مدة السداد (بالأشهر) *</Label>
-              <select
-                value={loanForm.repayment_months}
-                onChange={(e) =>
-                  setLoanForm((prev) => ({ ...prev, repayment_months: Number(e.target.value) }))
-                }
-                className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none"
-              >
-                <option value={1}>شهر واحد</option>
-                <option value={2}>شهرين</option>
-                <option value={3}>3 أشهر</option>
-                <option value={4}>4 أشهر</option>
-                <option value={6}>6 أشهر</option>
-                <option value={12}>12 شهر</option>
-              </select>
+            {(() => {
+              const targetEmp = employees.find((item) => item.id === loanForm.employee_id);
+              if (!targetEmp || Number(loanForm.amount || 0) <= 0) return null;
+              const empCurr = String(targetEmp.currency || loanForm.currency || "USD").toUpperCase();
+              const eqAmt = erpStore.convertAmountBetweenCurrencies(
+                Number(loanForm.amount || 0),
+                loanForm.currency,
+                empCurr,
+              );
+              return (
+                <div className="rounded-xl border border-blue-500/30 bg-blue-500/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-blue-900 dark:text-blue-200">
+                    المبلغ المقوم بعملة الراتب ({empCurr}):
+                  </span>
+                  <span className="font-mono font-black text-blue-700 dark:text-blue-300" dir="ltr">
+                    {eqAmt.toLocaleString("en-US", { maximumFractionDigits: 2 })} {empCurr}
+                  </span>
+                </div>
+              );
+            })()}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-right">
+              <div className="space-y-1.5">
+                <Label className="font-bold text-xs">نظام الخصم *</Label>
+                <select
+                  value={loanForm.deduction_frequency}
+                  onChange={(e) =>
+                    setLoanForm((prev) => ({
+                      ...prev,
+                      deduction_frequency: e.target.value as "daily" | "monthly",
+                    }))
+                  }
+                  className="w-full bg-card border border-border text-xs rounded-xl h-10 px-2.5 font-bold outline-none"
+                >
+                  <option value="monthly">شهري من الراتب</option>
+                  <option value="daily">يومي (عمال اليومية)</option>
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <Label className="font-bold text-xs">
+                  {loanForm.deduction_frequency === "daily" ? "عدد أيام الخصم *" : "مدة السداد (شهور) *"}
+                </Label>
+                {loanForm.deduction_frequency === "daily" ? (
+                  <Input
+                    type="number"
+                    min={1}
+                    max={365}
+                    value={loanForm.repayment_days}
+                    onChange={(e) =>
+                      setLoanForm((prev) => ({ ...prev, repayment_days: Number(e.target.value) }))
+                    }
+                    className="rounded-xl font-mono h-10"
+                  />
+                ) : (
+                  <select
+                    value={loanForm.repayment_months}
+                    onChange={(e) =>
+                      setLoanForm((prev) => ({ ...prev, repayment_months: Number(e.target.value) }))
+                    }
+                    className="w-full bg-card border border-border text-xs rounded-xl h-10 px-3 font-bold outline-none"
+                  >
+                    <option value={1}>شهر واحد</option>
+                    <option value={2}>شهرين</option>
+                    <option value={3}>3 أشهر</option>
+                    <option value={4}>4 أشهر</option>
+                    <option value={6}>6 أشهر</option>
+                    <option value={12}>12 شهر</option>
+                  </select>
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <Label className="font-bold text-xs">تاريخ بدء الخصم *</Label>
+                <Input
+                  type="date"
+                  value={loanForm.deduction_start_date}
+                  onChange={(e) =>
+                    setLoanForm((prev) => ({ ...prev, deduction_start_date: e.target.value }))
+                  }
+                  className="rounded-xl font-mono h-10 text-xs"
+                />
+              </div>
             </div>
 
             <div className="space-y-1.5 text-right">

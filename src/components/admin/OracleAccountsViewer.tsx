@@ -174,11 +174,31 @@ export function OracleAccountsViewer({
     );
     if (leafAccounts.length > 0) {
       return leafAccounts.reduce(
-        (sum, a) => sum + Number(a.balance ?? a.initial_balance ?? 0),
+        (sum, a) => sum + Number(a.balance_usd ?? a.balance ?? a.initial_balance ?? 0),
         0,
       );
     }
-    return Number(directAcc?.balance ?? directAcc?.initial_balance ?? 0);
+    return Number(directAcc?.balance_usd ?? directAcc?.balance ?? directAcc?.initial_balance ?? 0);
+  };
+
+  const getSubtreeCurrencyTotals = (rootCode: string): { byCurrency: Record<string, number>; totalUsd: number } => {
+    const directAcc = allAccounts.find((a) => a.code === rootCode);
+    const leafAccounts = allAccounts.filter(
+      (a) => Number(a.level) === 4 && (a.code === rootCode || a.code.startsWith(rootCode) || a.parent_code === rootCode),
+    );
+    const targets = leafAccounts.length > 0 ? leafAccounts : directAcc ? [directAcc] : [];
+    const byCurrency: Record<string, number> = {};
+    let totalUsd = 0;
+    targets.forEach((a) => {
+      totalUsd += Number(a.balance_usd ?? 0);
+      if (a.currency_balances && typeof a.currency_balances === "object") {
+        Object.entries(a.currency_balances).forEach(([curr, val]) => {
+          const codeKey = String(curr || "USD").toUpperCase();
+          byCurrency[codeKey] = Number(byCurrency[codeKey] || 0) + Number(val || 0);
+        });
+      }
+    });
+    return { byCurrency, totalUsd: Number(totalUsd.toFixed(2)) };
   };
 
   const handleSelectSearchResult = (acc: any) => {
@@ -577,7 +597,10 @@ export function OracleAccountsViewer({
             ) : (
               level4Accounts.map((acc) => {
                 const isSelected = selectedL4 === acc.code;
-                const bal = Number(acc.balance ?? acc.initial_balance ?? 0);
+                const currTotals = getSubtreeCurrencyTotals(acc.code);
+                const usdAmt = Number(currTotals.byCurrency["USD"] || 0);
+                const sspAmt = Number(currTotals.byCurrency["SSP"] || 0);
+                const totalUsd = currTotals.totalUsd;
                 return (
                   <button
                     key={acc.code}
@@ -592,21 +615,30 @@ export function OracleAccountsViewer({
                       <span className="font-mono text-xs font-black px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">
                         {acc.code}
                       </span>
-                      <Badge variant="outline" className="text-[10px] border-slate-700 text-slate-300">
-                        {acc.currency || "USD"}
+                      <Badge variant="outline" className="text-[10px] border-indigo-500/40 text-indigo-300">
+                        متعدد العملات
                       </Badge>
                     </div>
                     <div className="font-bold text-sm">{acc.name_ar}</div>
-                    <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-800/60 mt-1">
-                      <span className="text-slate-400">الرصيد الحالي:</span>
-                      <span
-                        className={`font-mono font-bold ${
-                          bal > 0 ? "text-emerald-400" : bal < 0 ? "text-rose-400" : "text-slate-400"
-                        }`}
-                        dir="ltr"
-                      >
-                        {bal.toLocaleString()}
-                      </span>
+                    <div className="flex flex-col gap-0.5 text-[11px] pt-1 border-t border-slate-800/60 mt-1" dir="ltr">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">USD:</span>
+                        <span className={`font-mono font-bold ${usdAmt > 0 ? "text-emerald-400" : usdAmt < 0 ? "text-rose-400" : "text-slate-400"}`}>
+                          {usdAmt.toLocaleString("en-US", { maximumFractionDigits: 2 })} $
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">SSP:</span>
+                        <span className={`font-mono font-bold ${sspAmt > 0 ? "text-sky-400" : sspAmt < 0 ? "text-rose-400" : "text-slate-400"}`}>
+                          {sspAmt.toLocaleString("en-US", { maximumFractionDigits: 2 })} SSP
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between border-t border-slate-800/50 pt-0.5 mt-0.5">
+                        <span className="text-amber-300 font-bold">Total ($):</span>
+                        <span className={`font-mono font-black ${totalUsd > 0 ? "text-emerald-300" : totalUsd < 0 ? "text-rose-400" : "text-slate-300"}`}>
+                          {totalUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })} USD
+                        </span>
+                      </div>
                     </div>
                   </button>
                 );
@@ -681,15 +713,43 @@ export function OracleAccountsViewer({
                 </Button>
               )}
 
-              <div className="bg-slate-950 border border-slate-800 px-4 py-2.5 rounded-xl text-left">
-                <div className="text-[11px] text-slate-400">إجمالي رصيد الحساب / البند</div>
-                <div className="text-xl font-black font-mono text-emerald-400" dir="ltr">
-                  {getSubtreeBalance(activeAccountDetails.code).toLocaleString()}{" "}
-                  <span className="text-xs text-slate-400">
-                    {activeAccountDetails.currency || "USD"}
-                  </span>
-                </div>
-              </div>
+              {(() => {
+                const totals = getSubtreeCurrencyTotals(activeAccountDetails.code);
+                const extraCurrs = Object.entries(totals.byCurrency).filter(
+                  ([k, v]) => k !== "USD" && k !== "SSP" && Math.abs(v) > 0.001,
+                );
+                return (
+                  <div className="bg-slate-950 border border-slate-800 px-4 py-2.5 rounded-xl text-left min-w-[220px] space-y-1">
+                    <div className="text-[11px] text-slate-400 text-right">إجمالي رصيد الحساب بالعملتين + الدولار</div>
+                    <div className="flex items-center justify-between gap-3 text-xs font-mono" dir="ltr">
+                      <span className="text-slate-400">USD:</span>
+                      <span className="font-bold text-emerald-400">
+                        {Number(totals.byCurrency["USD"] || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} $
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 text-xs font-mono" dir="ltr">
+                      <span className="text-slate-400">SSP:</span>
+                      <span className="font-bold text-sky-400">
+                        {Number(totals.byCurrency["SSP"] || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} SSP
+                      </span>
+                    </div>
+                    {extraCurrs.map(([cKey, cVal]) => (
+                      <div key={cKey} className="flex items-center justify-between gap-3 text-xs font-mono" dir="ltr">
+                        <span className="text-slate-400">{cKey}:</span>
+                        <span className="font-bold text-slate-200">
+                          {Number(cVal || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} {cKey}
+                        </span>
+                      </div>
+                    ))}
+                    <div className="flex items-center justify-between gap-3 text-sm font-black font-mono text-emerald-300 border-t border-slate-800 pt-1 mt-1" dir="ltr">
+                      <span className="text-[11px] text-amber-300">الإجمالي ($):</span>
+                      <span>
+                        {totals.totalUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })} USD
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </Card>

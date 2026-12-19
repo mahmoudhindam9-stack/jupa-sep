@@ -359,8 +359,8 @@ export function VouchersLedgerSection({
   const [formAmount, setFormAmount] = useState("");
   const [formInvoiceTotal, setFormInvoiceTotal] = useState("");
   const [userEditedPaidAmount, setUserEditedPaidAmount] = useState(false);
-  const [formCurrency, setFormCurrency] = useState("EGP");
-  const [formExchangeRate, setFormExchangeRate] = useState("50");
+  const [formCurrency, setFormCurrency] = useState("USD");
+  const [formExchangeRate, setFormExchangeRate] = useState("1");
   const [formTreasuryId, setFormTreasuryId] = useState("");
   const initializedTreasuryRef = useRef(false);
   const userLockedCurrencyRef = useRef(false);
@@ -374,7 +374,7 @@ export function VouchersLedgerSection({
   const [formDenominations, setFormDenominations] = useState<DenominationCounts>(() =>
     createEmptyDenominationCounts(),
   );
-  const [showVoucherDenominations, setShowVoucherDenominations] = useState<boolean>(true);
+  const [showVoucherDenominations, setShowVoucherDenominations] = useState<boolean>(false);
 
   // Inline New Category Creator & Search
   const [isAddingCategory, setIsAddingCategory] = useState(false);
@@ -400,6 +400,11 @@ export function VouchersLedgerSection({
   const [isSalaryDisbursement, setIsSalaryDisbursement] = useState<boolean>(false);
   const [isLoanDisbursement, setIsLoanDisbursement] = useState<boolean>(false);
   const [loanRepaymentMonths, setLoanRepaymentMonths] = useState<number>(2);
+  const [loanDeductionFrequency, setLoanDeductionFrequency] = useState<"daily" | "monthly">("monthly");
+  const [loanRepaymentDays, setLoanRepaymentDays] = useState<number>(10);
+  const [loanDeductionStartDate, setLoanDeductionStartDate] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10),
+  );
 
   // Park Event Reservation State (حجز إيفنت / حفلة في سندات قبض الحديقة -> مربع الحجوزات)
   const [isEventReservation, setIsEventReservation] = useState<boolean>(false);
@@ -433,10 +438,27 @@ export function VouchersLedgerSection({
   const [isScanningInvoice, setIsScanningInvoice] = useState(false);
   const invoiceScanInputRef = React.useRef<HTMLInputElement>(null);
 
-  // Step-by-Step Voucher Wizard State (1: Type -> 2: Department -> 3: Form -> 4: Print Preview)
+  // Step-by-Step Voucher Wizard State (1: Type -> 2: Department -> 3: Form / FX Transfer -> 4: Print Preview)
   const [wizardStep, setWizardStep] = useState<
-    "select_type" | "select_dept" | "entry_form" | "print_preview"
+    "select_type" | "select_dept" | "entry_form" | "currency_transfer" | "print_preview"
   >("select_type");
+  const [fxSourceTreasuryId, setFxSourceTreasuryId] = useState<string>("");
+  const [fxTargetTreasuryId, setFxTargetTreasuryId] = useState<string>("");
+  const [fxAmount, setFxAmount] = useState<string>("");
+  const [fxRate, setFxRate] = useState<string>("");
+  const [fxTargetAmount, setFxTargetAmount] = useState<string>("");
+  const [fxTargetEditedManually, setFxTargetEditedManually] = useState<boolean>(false);
+  const [fxNote, setFxNote] = useState<string>("");
+  const [fxLastReceipt, setFxLastReceipt] = useState<{
+    reference: string;
+    sourceName: string;
+    targetName: string;
+    sourceCurrency: string;
+    targetCurrency: string;
+    sourceAmount: number;
+    targetAmount: number;
+    rate: number;
+  } | null>(null);
   const [confirmAction, setConfirmAction] = useState<"cancel" | "draft" | "post" | null>(null);
   const [isExitConfirmOpen, setIsExitConfirmOpen] = useState(false);
   const [pendingExitHref, setPendingExitHref] = useState<string | null>(null);
@@ -522,7 +544,7 @@ export function VouchersLedgerSection({
       const defTr = activeTreasuries[0];
       setFormTreasuryId((prev) => prev || defTr.id);
       if (!userLockedCurrencyRef.current) {
-        const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
+        const curr = defTr.currency === "MULTI" ? "USD" : defTr.currency || "USD";
         setFormCurrency(curr);
         setFormExchangeRate(String(rates[curr as keyof typeof rates] || 1));
       }
@@ -663,6 +685,9 @@ export function VouchersLedgerSection({
     );
   }, [formDepartment, formType, formCategory]);
 
+  // Inventory-item goods purchase requires supplier + items ONLY when user did NOT switch to multi-statement split lines
+  const isGoodsInventoryPurchaseActive = isRestaurantPurchaseMode && !isSplitLinesEnabled;
+
   // Auto-calculate purchase items total & sync to formInvoiceTotal / formAmount
   const purchaseInvoiceTotal = useMemo(() => {
     return purchaseItems.reduce(
@@ -773,6 +798,9 @@ export function VouchersLedgerSection({
     setIsSalaryDisbursement(false);
     setIsLoanDisbursement(false);
     setLoanRepaymentMonths(2);
+    setLoanDeductionFrequency("monthly");
+    setLoanRepaymentDays(10);
+    setLoanDeductionStartDate(new Date().toISOString().slice(0, 10));
     setIsEventReservation(false);
     setEventTitle("");
     const defEvRange = getDefaultEventDateRange();
@@ -782,6 +810,7 @@ export function VouchersLedgerSection({
     setIsSplitLinesEnabled(false);
     setSplitLines([]);
     setFormDenominations(createEmptyDenominationCounts());
+    setShowVoucherDenominations(false);
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
     setWizardStep("select_type");
@@ -820,6 +849,116 @@ export function VouchersLedgerSection({
     setWizardStep("select_dept");
   };
 
+  const resolveDefaultFxRate = (src?: Treasury, dst?: Treasury): string => {
+    if (!src || !dst) return "1";
+    const sc = String(src.currency || "USD").toUpperCase();
+    const dc = String(dst.currency || "SSP").toUpperCase();
+    if (sc === dc) return "1";
+    const sRate = sc === "USD" ? 1 : Number(exchangeRates[sc] || erpStore.getExchangeRate(sc) || 1);
+    const dRate = dc === "USD" ? 1 : Number(exchangeRates[dc] || erpStore.getExchangeRate(dc) || 1);
+    if (sc === "USD") return String(dRate);
+    if (dc === "USD") return String(sRate);
+    return String(Number((dRate / (sRate || 1)).toFixed(4)));
+  };
+
+  const computeFxTargetValue = (
+    srcId: string,
+    dstId: string,
+    amountStr: string,
+    rateStr: string,
+  ): string => {
+    const src = treasuries.find((t) => t.id === srcId);
+    const dst = treasuries.find((t) => t.id === dstId);
+    const amt = Number(amountStr || 0);
+    const r = Number(rateStr || 0);
+    if (!src || !dst || !Number.isFinite(amt) || amt <= 0 || !Number.isFinite(r) || r <= 0) {
+      return "";
+    }
+    const sc = String(src.currency || "USD").toUpperCase();
+    const dc = String(dst.currency || "SSP").toUpperCase();
+    let res = 0;
+    if (sc === dc) {
+      res = Number((amt * r).toFixed(2));
+    } else if (sc === "USD") {
+      res = dc === "SSP" ? Math.round(amt * r) : Number((amt * r).toFixed(2));
+    } else if (dc === "USD") {
+      res = Number((amt / r).toFixed(2));
+    } else {
+      res = dc === "SSP" ? Math.round(amt * r) : Number((amt * r).toFixed(2));
+    }
+    return res > 0 ? String(res) : "";
+  };
+
+  const handleOpenQuickCurrencyTransfer = () => {
+    const active = treasuries.filter((t) => !t.deleted);
+    const usdSafe = active.find((t) => String(t.currency).toUpperCase() === "USD") || active[0];
+    const sspSafe =
+      active.find((t) => t.id !== usdSafe?.id && String(t.currency).toUpperCase() === "SSP") ||
+      active.find((t) => t.id !== usdSafe?.id) ||
+      active[0];
+    const srcId = usdSafe?.id || "";
+    const dstId = sspSafe?.id || "";
+    const defaultRate = resolveDefaultFxRate(usdSafe, sspSafe);
+    setFxSourceTreasuryId(srcId);
+    setFxTargetTreasuryId(dstId);
+    setFxAmount("");
+    setFxRate(defaultRate);
+    setFxTargetAmount("");
+    setFxTargetEditedManually(false);
+    setFxNote("");
+    setFxLastReceipt(null);
+    setWizardStep("currency_transfer");
+  };
+
+  const handleSwapFxTreasuries = () => {
+    const prevSrc = fxSourceTreasuryId;
+    const prevDst = fxTargetTreasuryId;
+    const nextSrcObj = treasuries.find((t) => t.id === prevDst);
+    const nextDstObj = treasuries.find((t) => t.id === prevSrc);
+    const nextRate = resolveDefaultFxRate(nextSrcObj, nextDstObj);
+    setFxSourceTreasuryId(prevDst);
+    setFxTargetTreasuryId(prevSrc);
+    setFxRate(nextRate);
+    setFxTargetEditedManually(false);
+    setFxTargetAmount(computeFxTargetValue(prevDst, prevSrc, fxAmount, nextRate));
+  };
+
+  const handleExecuteQuickCurrencyTransfer = () => {
+    const amt = Number(fxAmount || 0);
+    const rate = Number(fxRate || 0);
+    const explicitTarget = fxTargetEditedManually ? Number(fxTargetAmount || 0) : undefined;
+    try {
+      const res = erpStore.transferCurrencyBetweenTreasuries({
+        sourceTreasuryId: fxSourceTreasuryId,
+        targetTreasuryId: fxTargetTreasuryId,
+        sourceAmount: amt,
+        exchangeRate: rate,
+        targetAmount: explicitTarget && explicitTarget > 0 ? explicitTarget : undefined,
+        note: fxNote.trim() || undefined,
+      });
+      loadData();
+      setFxLastReceipt({
+        reference: res.reference,
+        sourceName: res.sourceTreasury.name_ar,
+        targetName: res.targetTreasury.name_ar,
+        sourceCurrency: res.sourceCurrency,
+        targetCurrency: res.targetCurrency,
+        sourceAmount: res.sourceAmount,
+        targetAmount: res.targetAmount,
+        rate,
+      });
+      toast.success(
+        `تم تحويل ${res.sourceAmount.toLocaleString()} ${res.sourceCurrency} إلى ${res.targetAmount.toLocaleString()} ${res.targetCurrency} بنجاح (${res.reference})`,
+      );
+      setFxAmount("");
+      setFxTargetAmount("");
+      setFxTargetEditedManually(false);
+      setFxNote("");
+    } catch (err: any) {
+      toast.error(err?.message || "تعذر تنفيذ التحويل بين الخزائن");
+    }
+  };
+
   const handleSelectWizardDepartment = (chosenDept: VoucherDepartmentKey) => {
     setFormDepartment(chosenDept);
     const preset = DEPARTMENT_PRESETS[chosenDept] || DEPARTMENT_PRESETS.restaurant;
@@ -841,7 +980,7 @@ export function VouchersLedgerSection({
     if (defTr) {
       setFormTreasuryId(defTr.id);
       if (!userLockedCurrencyRef.current) {
-        const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
+        const curr = defTr.currency === "MULTI" ? "USD" : defTr.currency || "USD";
         setFormCurrency(curr);
         setFormExchangeRate(String(exchangeRates[curr] || 1));
       }
@@ -932,7 +1071,7 @@ export function VouchersLedgerSection({
     const defTr = resolveDefaultTreasuryForDepartment(defaultDept);
     if (defTr) {
       setFormTreasuryId(defTr.id);
-      const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
+      const curr = defTr.currency === "MULTI" ? "USD" : defTr.currency || "USD";
       setFormCurrency(curr);
       setFormExchangeRate(String(exchangeRates[curr] || 1));
     }
@@ -946,6 +1085,9 @@ export function VouchersLedgerSection({
     setIsSalaryDisbursement(false);
     setIsLoanDisbursement(false);
     setLoanRepaymentMonths(2);
+    setLoanDeductionFrequency("monthly");
+    setLoanRepaymentDays(10);
+    setLoanDeductionStartDate(new Date().toISOString().slice(0, 10));
     setSelectedMallShopId("");
     setMallRentYear(new Date().getFullYear());
     setMallRentMonth(new Date().getMonth() + 1);
@@ -953,8 +1095,10 @@ export function VouchersLedgerSection({
     setIsSplitLinesEnabled(false);
     setSplitLines([]);
     setFormDenominations(createEmptyDenominationCounts());
+    setShowVoucherDenominations(false);
     setIsAddingInventoryItem(false);
     setIsAddingCategory(false);
+    isSavingVoucherRef.current = false;
     setWizardStep("select_type");
     if (mode !== "operations") {
       setIsAddModalOpen(true);
@@ -1075,10 +1219,18 @@ export function VouchersLedgerSection({
     setSplitLines(existingSplit);
     setIsSplitLinesEnabled(existingSplit.length > 0);
     setFormDenominations(normalizeDenominationCounts(v.cash_denominations));
+    setShowVoucherDenominations(false);
+    setLoanDeductionFrequency(v.loan_deduction_frequency || "monthly");
+    setLoanRepaymentDays(v.loan_repayment_days || 10);
+    setLoanDeductionStartDate(
+      v.loan_deduction_start_date ||
+        String(v.created_at || new Date().toISOString()).slice(0, 10),
+    );
     setIsAddingCategory(false);
     setIsAddingSupplier(false);
     setIsAddingCustomer(false);
     setIsAddingInventoryItem(false);
+    isSavingVoucherRef.current = false;
     setWizardStep("entry_form");
     setIsAddModalOpen(true);
   };
@@ -1114,7 +1266,7 @@ export function VouchersLedgerSection({
           : undefined;
         setFormTreasuryId(currencyTreasury?.id || defTr.id);
         if (!userLockedCurrencyRef.current) {
-          const curr = defTr.currency === "MULTI" ? "EGP" : defTr.currency || "EGP";
+          const curr = defTr.currency === "MULTI" ? "USD" : defTr.currency || "USD";
           setFormCurrency(curr);
           setFormExchangeRate(String(exchangeRates[curr] || 1));
         }
@@ -1638,6 +1790,11 @@ export function VouchersLedgerSection({
     return computedPaidAmount > Number(selectedTreasuryObj.balance || 0);
   }, [formType, selectedTreasuryObj, computedPaidAmount]);
 
+  const defaultDepartmentCurrency = (() => {
+    const c = resolveDefaultTreasuryForDepartment(formDepartment)?.currency;
+    return c && c !== "MULTI" ? c : "USD";
+  })();
+
   const hasEnteredVoucherData = Boolean(
     editingVoucher ||
       activeDraftId ||
@@ -1645,7 +1802,7 @@ export function VouchersLedgerSection({
       formDepartment !== "restaurant" ||
       formCategory !== "شراء خامات ومواد" ||
       formAccountCode !== "31010100" ||
-      formCurrency !== "EGP" ||
+      formCurrency !== defaultDepartmentCurrency ||
       formExchangeRate !== String(exchangeRates[formCurrency] || 1) ||
       userEditedExchangeRateRef.current ||
       formTreasuryId !== (resolveDefaultTreasuryForDepartment(formDepartment)?.id || "") ||
@@ -1813,11 +1970,7 @@ export function VouchersLedgerSection({
 
   const validateVoucherBeforePost = (): boolean => {
     if (computedInvoiceTotal <= 0 && computedPaidAmount <= 0) {
-      toast.error(
-        isRestaurantPurchaseMode
-          ? "يرجى إضافة صنف واحد على الأقل بكمية وسعر أكبر من الصفر"
-          : "يرجى إدخال مبلغ صحيح أكبر من الصفر",
-      );
+      toast.error("يرجى إدخال مبلغ صحيح أكبر من الصفر");
       return false;
     }
     if (computedPaidAmount > computedInvoiceTotal && Number(formInvoiceTotal) > 0) {
@@ -1832,14 +1985,7 @@ export function VouchersLedgerSection({
       toast.error("يرجى اختيار بند السند");
       return false;
     }
-    if (isRestaurantPurchaseMode && !selectedSupplierId) {
-      toast.error("يرجى اختيار المورد لفاتورة المشتريات");
-      return false;
-    }
-    if (isRestaurantPurchaseMode && purchaseItems.length === 0) {
-      toast.error("يرجى إضافة الأصناف المشتراة");
-      return false;
-    }
+    // Invoices / purchase items and suppliers are optional unless remaining credit needs a counterparty
     if (computedRemainingCredit > 0 && !selectedSupplierId && !selectedCustomerId) {
       toast.error(
         "عند وجود مبلغ متبقٍ بالآجل يجب تحديد المورد أو العميل لترحيل المبلغ الآجل على حسابه",
@@ -1851,8 +1997,22 @@ export function VouchersLedgerSection({
         toast.error("يرجى اختيار الموظف المستفيد من السلفة.");
         return false;
       }
-      if (!Number.isInteger(Number(loanRepaymentMonths)) || loanRepaymentMonths < 1 || loanRepaymentMonths > 60) {
+      if (
+        loanDeductionFrequency === "monthly" &&
+        (!Number.isInteger(Number(loanRepaymentMonths)) || loanRepaymentMonths < 1 || loanRepaymentMonths > 60)
+      ) {
         toast.error("يرجى تحديد مدة خصم صحيحة من شهر إلى 60 شهرًا.");
+        return false;
+      }
+      if (
+        loanDeductionFrequency === "daily" &&
+        (!Number.isInteger(Number(loanRepaymentDays)) || loanRepaymentDays < 1 || loanRepaymentDays > 365)
+      ) {
+        toast.error("يرجى تحديد عدد أيام خصم صحيح من يوم إلى 365 يومًا.");
+        return false;
+      }
+      if (!loanDeductionStartDate) {
+        toast.error("يرجى تحديد تاريخ بدء خصم السلفة.");
         return false;
       }
     }
@@ -1861,7 +2021,7 @@ export function VouchersLedgerSection({
       toast.error("يجب اختيار حساب محاسبي تشغيلي من المستوى الرابع");
       return false;
     }
-    if (isSplitLinesEnabled && !isRestaurantPurchaseMode) {
+    if (isSplitLinesEnabled && purchaseItems.length === 0) {
       if (splitLines.length === 0) {
         toast.error("أضف بنداً واحداً على الأقل عند تفعيل توزيع البنود المتعددة");
         return false;
@@ -1953,7 +2113,7 @@ export function VouchersLedgerSection({
 
     const autoDescription = formDescription.trim()
       ? formDescription.trim()
-      : isRestaurantPurchaseMode
+      : isGoodsInventoryPurchaseActive
         ? `فاتورة شراء خامات ومواد للمطعم (${purchaseItems.length} أصناف)`
         : "";
 
@@ -1963,7 +2123,7 @@ export function VouchersLedgerSection({
       ? normalizeDenominationCounts(formDenominations)
       : undefined;
     const normalizedSplitLinesToSave: VoucherSplitLine[] | undefined =
-      isSplitLinesEnabled && !isRestaurantPurchaseMode && splitLines.length > 0
+      isSplitLinesEnabled && purchaseItems.length === 0 && splitLines.length > 0
         ? splitLines.map((line, idx) => {
             const acc = accounts.find((a) => a.code === line.account_code);
             return {
@@ -2054,7 +2214,7 @@ export function VouchersLedgerSection({
           customer_id: selectedCustomerId || undefined,
           customer_name: customerObj?.name_ar || undefined,
           customer_account_code: customerObj?.account_code || undefined,
-          purchase_items: isRestaurantPurchaseMode ? purchaseItems : [],
+          purchase_items: isGoodsInventoryPurchaseActive ? purchaseItems : [],
           split_lines: normalizedSplitLinesToSave || null,
           is_custody:
             formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
@@ -2133,6 +2293,12 @@ export function VouchersLedgerSection({
             loanRepaymentMonths,
             autoDescription || `صرف سلفة للموظف ${employeeObj.name}`,
             currentLinkedLoan?.id,
+            {
+              deduction_frequency: loanDeductionFrequency,
+              deduction_start_date: loanDeductionStartDate,
+              repayment_days: loanRepaymentDays,
+              exchange_rate: rateNum,
+            },
           );
         }
 
@@ -2143,13 +2309,13 @@ export function VouchersLedgerSection({
         setConfirmAction(null);
         setEditingVoucher(null);
         loadData();
+        isSavingVoucherRef.current = false;
         if (shouldPrintAfterSave) {
           setPrintedVoucherAfterPost(updated);
           setWizardStep("print_preview");
           handlePrintSingleVoucher(updated);
         } else {
           setIsAddModalOpen(false);
-          isSavingVoucherRef.current = false;
         }
       } else {
         const shouldBookEventReservation =
@@ -2193,7 +2359,7 @@ export function VouchersLedgerSection({
             invoice_total: invTotalAmt,
             paid_amount: paidAmt,
             remaining_credit: remCreditAmt,
-            purchase_items: isRestaurantPurchaseMode ? purchaseItems : undefined,
+            purchase_items: isGoodsInventoryPurchaseActive ? purchaseItems : undefined,
             split_lines: normalizedSplitLinesToSave,
             is_custody:
               formType === "payment" && isCustodyDisbursement && Boolean(selectedEmployeeId),
@@ -2271,6 +2437,13 @@ export function VouchersLedgerSection({
             formCurrency,
             loanRepaymentMonths,
             autoDescription || `صرف سلفة للموظف ${employeeObj.name}`,
+            undefined,
+            {
+              deduction_frequency: loanDeductionFrequency,
+              deduction_start_date: loanDeductionStartDate,
+              repayment_days: loanRepaymentDays,
+              exchange_rate: rateNum,
+            },
           );
         }
 
@@ -2329,6 +2502,7 @@ export function VouchersLedgerSection({
         setIsEventReservation(false);
         setEventTitle("");
         loadData();
+        isSavingVoucherRef.current = false;
         if (shouldPrintAfterSave) {
           setPrintedVoucherAfterPost(created);
           setWizardStep("print_preview");
@@ -3614,6 +3788,8 @@ export function VouchersLedgerSection({
                 <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center">
                   {wizardStep === "select_type" ? (
                     <Receipt className="w-4 h-4" />
+                  ) : wizardStep === "currency_transfer" ? (
+                    <ArrowLeftRight className="w-4 h-4 text-sky-400" />
                   ) : formType === "receipt" ? (
                     <ArrowDownLeft className="w-4 h-4 text-emerald-400" />
                   ) : (
@@ -3624,12 +3800,14 @@ export function VouchersLedgerSection({
                   {editingVoucher
                     ? `تعديل سند #${editingVoucher.reference_number || editingVoucher.id.substring(4, 9)}`
                     : wizardStep === "select_type"
-                      ? "إصدار سند مالي — الخطوة 1: اختر نوع السند"
-                      : wizardStep === "select_dept"
-                        ? `إصدار ${formType === "receipt" ? "سند قبض" : "سند صرف"} — الخطوة 2: اختر القسم المطلوب`
-                        : wizardStep === "print_preview"
-                          ? `تم الحفظ والترحيل بنجاح — طباعة السند #${printedVoucherAfterPost?.reference_number || ""}`
-                          : `${formType === "receipt" ? "إيصال سند قبض" : "إيصال سند صرف"} — ${DEPARTMENT_PRESETS[formDepartment].entityTitle}`}
+                      ? "إصدار سند مالي — الخطوة 1: اختر نوع العملية"
+                      : wizardStep === "currency_transfer"
+                        ? "تحويل سريع للعملة بين الخزائن"
+                        : wizardStep === "select_dept"
+                          ? `إصدار ${formType === "receipt" ? "سند قبض" : "سند صرف"} — الخطوة 2: اختر القسم المطلوب`
+                          : wizardStep === "print_preview"
+                            ? `تم الحفظ والترحيل بنجاح — طباعة السند #${printedVoucherAfterPost?.reference_number || ""}`
+                            : `${formType === "receipt" ? "إيصال سند قبض" : "إيصال سند صرف"} — ${DEPARTMENT_PRESETS[formDepartment].entityTitle}`}
                 </h3>
               </div>
 
@@ -3646,30 +3824,41 @@ export function VouchersLedgerSection({
                 >
                   1. النوع
                 </button>
-                <span className="text-white/50">←</span>
-                <button
-                  type="button"
-                  onClick={() => handleWizardBack("select_dept")}
-                  className={`px-2 py-0.5 rounded-md underline cursor-pointer ${
-                    wizardStep === "select_dept"
-                      ? "bg-white text-slate-900"
-                      : "bg-white/15 text-white/90 hover:bg-white/25"
-                  }`}
-                >
-                  2. القسم
-                </button>
-                <span className="text-white/50">←</span>
-                <button
-                  type="button"
-                  onClick={() => setWizardStep("entry_form")}
-                  className={`px-2 py-0.5 rounded-md underline cursor-pointer ${
-                    wizardStep === "entry_form"
-                      ? "bg-white text-slate-900"
-                      : "bg-white/15 text-white/90 hover:bg-white/25"
-                  }`}
-                >
-                  3. تحرير السند
-                </button>
+                {wizardStep === "currency_transfer" ? (
+                  <>
+                    <span className="text-white/50">←</span>
+                    <span className="px-2 py-0.5 rounded-md bg-white text-slate-900">
+                      تحويل عملة سريع
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-white/50">←</span>
+                    <button
+                      type="button"
+                      onClick={() => handleWizardBack("select_dept")}
+                      className={`px-2 py-0.5 rounded-md underline cursor-pointer ${
+                        wizardStep === "select_dept"
+                          ? "bg-white text-slate-900"
+                          : "bg-white/15 text-white/90 hover:bg-white/25"
+                      }`}
+                    >
+                      2. القسم
+                    </button>
+                    <span className="text-white/50">←</span>
+                    <button
+                      type="button"
+                      onClick={() => setWizardStep("entry_form")}
+                      className={`px-2 py-0.5 rounded-md underline cursor-pointer ${
+                        wizardStep === "entry_form"
+                          ? "bg-white text-slate-900"
+                          : "bg-white/15 text-white/90 hover:bg-white/25"
+                      }`}
+                    >
+                      3. تحرير السند
+                    </button>
+                  </>
+                )}
 
                 {mode !== "operations" && (
                   <button
@@ -3684,11 +3873,11 @@ export function VouchersLedgerSection({
             </div>
 
             {/* =============================================================== */}
-            {/* STEP 1: SELECT VOUCHER TYPE (صرف ولا قبض)                       */}
+            {/* STEP 1: SELECT VOUCHER TYPE (صرف | قبض | تحويل سريع للعملة)    */}
             {/* =============================================================== */}
             {wizardStep === "select_type" && (
               <div className="p-5 sm:p-6 space-y-5">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <button
                     type="button"
                     onClick={() => handleSelectWizardType("payment")}
@@ -3712,6 +3901,22 @@ export function VouchersLedgerSection({
                     </div>
                     <span className="text-xl font-black text-teal-800 dark:text-teal-300 underline">
                       سند قبض
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleOpenQuickCurrencyTransfer}
+                    className="group p-6 sm:p-8 rounded-2xl border-2 border-sky-500/45 bg-sky-500/[0.05] hover:bg-sky-500/[0.12] hover:border-sky-600 transition-all flex flex-col items-center justify-center gap-3 text-center cursor-pointer shadow-xs"
+                  >
+                    <div className="w-14 h-14 rounded-2xl bg-sky-600 text-white flex items-center justify-center shadow-md group-hover:scale-105 transition-transform">
+                      <ArrowLeftRight className="w-7 h-7" />
+                    </div>
+                    <span className="text-xl font-black text-sky-800 dark:text-sky-300 underline">
+                      تحويل سريع للعملة
+                    </span>
+                    <span className="text-xs font-bold text-muted-foreground">
+                      بين الخزائن مع تحديد المبلغ والمعامل
                     </span>
                   </button>
                 </div>
@@ -3766,6 +3971,297 @@ export function VouchersLedgerSection({
                 )}
               </div>
             )}
+
+            {/* =============================================================== */}
+            {/* QUICK CURRENCY TRANSFER PANEL (التحويل السريع للعملة بين الخزائن) */}
+            {/* =============================================================== */}
+            {wizardStep === "currency_transfer" && (() => {
+              const srcTreasury = treasuries.find((t) => t.id === fxSourceTreasuryId);
+              const dstTreasury = treasuries.find((t) => t.id === fxTargetTreasuryId);
+              const srcCurr = String(srcTreasury?.currency || "USD").toUpperCase();
+              const dstCurr = String(dstTreasury?.currency || "SSP").toUpperCase();
+              const numAmt = Number(fxAmount || 0);
+              const numTarget = Number(fxTargetAmount || 0);
+              const sameTreasury = Boolean(fxSourceTreasuryId && fxSourceTreasuryId === fxTargetTreasuryId);
+              const exceedsSource = Boolean(srcTreasury && numAmt > Number(srcTreasury.balance || 0));
+
+              return (
+                <div className="p-4 sm:p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-border">
+                    <div className="flex items-center gap-2">
+                      <ArrowLeftRight className="w-4 h-4 text-sky-600" />
+                      <span className="text-sm font-black text-foreground">
+                        تحويل عملة سريع بين الخزائن النشطة
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setWizardStep("select_type")}
+                      className="btn-uniform-close px-3 py-1.5 rounded-xl text-xs font-black cursor-pointer"
+                    >
+                      رجوع للرئيسية
+                    </button>
+                  </div>
+
+                  {fxLastReceipt && (
+                    <div className="rounded-xl border-2 border-emerald-500/40 bg-emerald-500/10 p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-black text-emerald-800 dark:text-emerald-300">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>
+                          تم تنفيذ التحويل #{fxLastReceipt.reference}: خصم{" "}
+                          <span className="font-mono">
+                            {fxLastReceipt.sourceAmount.toLocaleString()} {fxLastReceipt.sourceCurrency}
+                          </span>{" "}
+                          من {fxLastReceipt.sourceName} وإيداع{" "}
+                          <span className="font-mono">
+                            {fxLastReceipt.targetAmount.toLocaleString()} {fxLastReceipt.targetCurrency}
+                          </span>{" "}
+                          في {fxLastReceipt.targetName} (معامل: {fxLastReceipt.rate})
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-end">
+                    <div className="md:col-span-5 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-black text-foreground">
+                          الخزينة المحوّل منها (المصدر)
+                        </label>
+                        {srcTreasury && (
+                          <span className="text-[11px] font-mono font-black text-amber-700 dark:text-amber-300">
+                            الرصيد: {Number(srcTreasury.balance || 0).toLocaleString()} {srcTreasury.currency}
+                          </span>
+                        )}
+                      </div>
+                      <select
+                        value={fxSourceTreasuryId}
+                        aria-label="الخزينة المحول منها"
+                        onChange={(e) => {
+                          const nextSrc = e.target.value;
+                          const nextSrcObj = treasuries.find((t) => t.id === nextSrc);
+                          let nextDst = fxTargetTreasuryId;
+                          if (nextDst === nextSrc) {
+                            nextDst = treasuries.find((t) => t.id !== nextSrc)?.id || "";
+                            setFxTargetTreasuryId(nextDst);
+                          }
+                          const nextDstObj = treasuries.find((t) => t.id === nextDst);
+                          const nextRate = resolveDefaultFxRate(nextSrcObj, nextDstObj);
+                          setFxSourceTreasuryId(nextSrc);
+                          setFxRate(nextRate);
+                          setFxTargetEditedManually(false);
+                          setFxTargetAmount(computeFxTargetValue(nextSrc, nextDst, fxAmount, nextRate));
+                        }}
+                        className="w-full h-10 px-3 bg-background border-2 border-amber-500/40 rounded-xl text-xs font-black text-foreground"
+                      >
+                        {treasuries.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name_ar} ({t.currency}) — رصيد:{" "}
+                            {Number(t.balance || 0).toLocaleString()}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="md:col-span-1 flex justify-center pb-0.5">
+                      <button
+                        type="button"
+                        onClick={handleSwapFxTreasuries}
+                        title="تبديل الخزينة المحوّل منها وإليها"
+                        className="h-10 w-10 rounded-xl border-2 border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 flex items-center justify-center cursor-pointer transition"
+                      >
+                        <ArrowLeftRight className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="md:col-span-5 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-black text-foreground">
+                          الخزينة المحوّل إليها (الوجهة)
+                        </label>
+                        {dstTreasury && (
+                          <span className="text-[11px] font-mono font-black text-emerald-700 dark:text-emerald-300">
+                            الرصيد: {Number(dstTreasury.balance || 0).toLocaleString()} {dstTreasury.currency}
+                          </span>
+                        )}
+                      </div>
+                      <select
+                        value={fxTargetTreasuryId}
+                        aria-label="الخزينة المحول إليها"
+                        onChange={(e) => {
+                          const nextDst = e.target.value;
+                          const nextDstObj = treasuries.find((t) => t.id === nextDst);
+                          const nextRate = resolveDefaultFxRate(srcTreasury, nextDstObj);
+                          setFxTargetTreasuryId(nextDst);
+                          setFxRate(nextRate);
+                          setFxTargetEditedManually(false);
+                          setFxTargetAmount(
+                            computeFxTargetValue(fxSourceTreasuryId, nextDst, fxAmount, nextRate),
+                          );
+                        }}
+                        className="w-full h-10 px-3 bg-background border-2 border-emerald-500/40 rounded-xl text-xs font-black text-foreground"
+                      >
+                        {treasuries.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name_ar} ({t.currency}) — رصيد:{" "}
+                            {Number(t.balance || 0).toLocaleString()}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                    <div className="sm:col-span-4 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        المبلغ المحوّل ({srcCurr})
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        dir="ltr"
+                        value={fxAmount}
+                        onWheel={(e) => e.currentTarget.blur()}
+                        onChange={(e) => {
+                          const nextAmt = e.target.value;
+                          setFxAmount(nextAmt);
+                          if (!fxTargetEditedManually) {
+                            setFxTargetAmount(
+                              computeFxTargetValue(
+                                fxSourceTreasuryId,
+                                fxTargetTreasuryId,
+                                nextAmt,
+                                fxRate,
+                              ),
+                            );
+                          }
+                        }}
+                        placeholder="0.00"
+                        aria-label="المبلغ المحول"
+                        className="w-full h-10 px-3 bg-background border-2 border-sky-600 rounded-xl text-sm font-black font-mono text-center text-foreground"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-4 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        المعامل ({srcCurr === "USD" ? `1 USD = ? ${dstCurr}` : dstCurr === "USD" ? `1 USD = ? ${srcCurr}` : `${srcCurr} → ${dstCurr}`})
+                      </label>
+                      <input
+                        type="number"
+                        min="0.0001"
+                        step="0.01"
+                        dir="ltr"
+                        value={fxRate}
+                        onWheel={(e) => e.currentTarget.blur()}
+                        onChange={(e) => {
+                          const nextRate = e.target.value;
+                          setFxRate(nextRate);
+                          setFxTargetEditedManually(false);
+                          setFxTargetAmount(
+                            computeFxTargetValue(
+                              fxSourceTreasuryId,
+                              fxTargetTreasuryId,
+                              fxAmount,
+                              nextRate,
+                            ),
+                          );
+                        }}
+                        placeholder="المعامل"
+                        aria-label="معامل التحويل"
+                        className="w-full h-10 px-3 bg-background border border-input rounded-xl text-sm font-black font-mono text-center text-foreground"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-4 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        المبلغ المحوّل إليه ({dstCurr})
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        dir="ltr"
+                        value={fxTargetAmount}
+                        onWheel={(e) => e.currentTarget.blur()}
+                        onChange={(e) => {
+                          setFxTargetEditedManually(true);
+                          setFxTargetAmount(e.target.value);
+                        }}
+                        placeholder="0.00"
+                        aria-label="المبلغ المستلم بالخزينة المحول إليها"
+                        className="w-full h-10 px-3 bg-emerald-500/5 border-2 border-emerald-500/40 rounded-xl text-sm font-black font-mono text-center text-emerald-700 dark:text-emerald-300"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-12 space-y-1">
+                      <label className="text-xs font-black text-foreground block">
+                        البيان (اختياري)
+                      </label>
+                      <input
+                        type="text"
+                        value={fxNote}
+                        onChange={(e) => setFxNote(e.target.value)}
+                        placeholder="اكتب بيان تحويل العملة بين الخزائن..."
+                        className="w-full h-9 px-3 bg-background border border-input rounded-xl text-xs font-bold"
+                      />
+                    </div>
+                  </div>
+
+                  {srcTreasury && dstTreasury && !sameTreasury && numAmt > 0 && numTarget > 0 && (
+                    <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-muted-foreground">
+                          رصيد {srcTreasury.name_ar} بعد التحويل:
+                        </span>
+                        <span
+                          className={`font-mono font-black ${
+                            exceedsSource
+                              ? "text-rose-600"
+                              : "text-amber-700 dark:text-amber-300"
+                          }`}
+                        >
+                          {(Number(srcTreasury.balance || 0) - numAmt).toLocaleString()} {srcCurr}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-muted-foreground">
+                          رصيد {dstTreasury.name_ar} بعد التحويل:
+                        </span>
+                        <span className="font-mono font-black text-emerald-700 dark:text-emerald-300">
+                          {(Number(dstTreasury.balance || 0) + numTarget).toLocaleString()} {dstCurr}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {exceedsSource && (
+                    <div className="text-xs font-black text-rose-600 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+                      تنبيه: المبلغ المطلوب تحويله أكبر من الرصيد المتاح في {srcTreasury?.name_ar}.
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border">
+                    <button
+                      type="button"
+                      onClick={() => setWizardStep("select_type")}
+                      className="btn-uniform-close px-4 py-2 rounded-xl text-xs font-black cursor-pointer"
+                    >
+                      إلغاء
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sameTreasury || numAmt <= 0 || Number(fxRate || 0) <= 0}
+                      onClick={handleExecuteQuickCurrencyTransfer}
+                      className="btn-uniform-save px-6 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <ArrowLeftRight className="w-4 h-4" />
+                      <span>تنفيذ التحويل وترحيل القيد</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* =============================================================== */}
             {/* STEP 2: SELECT TARGET DEPARTMENT (القسم المطلوب)                */}
@@ -4011,42 +4507,46 @@ export function VouchersLedgerSection({
                     </div>
                   </div>
 
-                  {/* CASH DENOMINATIONS PANEL (فئات النقدية المستلمة / المنصرفة) */}
-                  <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/30 dark:bg-indigo-950/15 p-2.5 space-y-2">
+                  {/* CASH DENOMINATIONS PANEL (مخفي افتراضياً بناءً على طلب المستخدم) */}
+                  {!showVoucherDenominations ? (
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"
-                        onClick={() => setShowVoucherDenominations((prev) => !prev)}
-                        className="inline-flex items-center gap-1.5 text-xs font-black text-indigo-800 dark:text-indigo-300 cursor-pointer"
+                        onClick={() => setShowVoucherDenominations(true)}
+                        className="inline-flex items-center gap-1.5 text-[11px] font-black text-indigo-700 dark:text-indigo-400 hover:underline cursor-pointer"
                       >
-                        <Banknote className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                        <span>
-                          {formType === "receipt"
-                            ? "تحديد فئات النقدية المستلمة (تُضاف للخزينة)"
-                            : "تحديد فئات النقدية المنصرفة (تُخصم من الخزينة)"}
-                        </span>
+                        <Banknote className="w-3.5 h-3.5" />
+                        <span>إظهار مربع إدخال الفئات النقدية (اختياري)</span>
                       </button>
-
-                      <div className="flex items-center gap-2">
-                        {hasAnyDenominations(formDenominations) && (() => {
-                          const bd = getDenominationBreakdown(formDenominations);
-                          return (
-                            <span className="text-[11px] font-mono tabular-nums font-black text-indigo-700 dark:text-indigo-300 bg-background border border-indigo-200 dark:border-indigo-800 px-2 py-0.5 rounded-lg">
-                              {bd.totalAmount.toLocaleString()} {formCurrency} ({bd.totalBundles} رزمة + {bd.totalLoose} ورقة)
-                            </span>
-                          );
-                        })()}
+                      {hasAnyDenominations(formDenominations) && (() => {
+                        const bd = getDenominationBreakdown(formDenominations);
+                        return (
+                          <span className="text-[11px] font-mono tabular-nums font-black text-indigo-700 dark:text-indigo-300 bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 px-2 py-0.5 rounded-lg">
+                            {bd.totalAmount.toLocaleString()} {formCurrency} ({bd.totalBundles} رزمة + {bd.totalLoose} ورقة)
+                          </span>
+                        );
+                      })()}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/60 bg-indigo-50/30 dark:bg-indigo-950/15 p-2.5 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-black text-indigo-800 dark:text-indigo-300">
+                          <Banknote className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                          <span>
+                            {formType === "receipt"
+                              ? "تحديد فئات النقدية المستلمة (تُضاف للخزينة)"
+                              : "تحديد فئات النقدية المنصرفة (تُخصم من الخزينة)"}
+                          </span>
+                        </span>
                         <button
                           type="button"
-                          onClick={() => setShowVoucherDenominations((prev) => !prev)}
+                          onClick={() => setShowVoucherDenominations(false)}
                           className="app-link underline text-[11px] font-black text-indigo-700 dark:text-indigo-400 cursor-pointer"
                         >
-                          {showVoucherDenominations ? "إخفاء الفئات" : "إظهار جدول الفئات"}
+                          إخفاء الفئات
                         </button>
                       </div>
-                    </div>
 
-                    {showVoucherDenominations && (
                       <DenominationBreakdownGrid
                         counts={formDenominations}
                         onChange={setFormDenominations}
@@ -4068,8 +4568,8 @@ export function VouchersLedgerSection({
                             : "فئات النقدية المنصرفة — سند صرف"
                         }
                       />
-                    )}
-                  </div>
+                    </div>
+                  )}
 
                   {/* ROW 2: البند | الحساب المحاسبي | إجمالي الفاتورة (للآجل) */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
@@ -4186,13 +4686,13 @@ export function VouchersLedgerSection({
                     </div>
                   </div>
 
-                  {/* MULTI-ITEM SPLIT LINES SECTION (تقسيم مبلغ السند على عدة بنود في نفس السند) */}
-                  {!isRestaurantPurchaseMode && (
+                  {/* MULTI-ITEM SPLIT LINES SECTION (إضافة أكثر من بيان وبند وتوزيع مبلغ السند عليها) */}
+                  {purchaseItems.length === 0 && (
                     <div
                       className={`rounded-2xl border-2 p-3 transition-all ${
                         isSplitLinesEnabled
-                          ? "border-indigo-400 bg-indigo-50/40 dark:bg-indigo-950/20"
-                          : "border-border bg-muted/20 hover:border-indigo-300"
+                          ? "border-indigo-500 bg-indigo-50/50 dark:bg-indigo-950/25"
+                          : "border-indigo-300/70 bg-indigo-50/20 dark:bg-indigo-950/10 hover:border-indigo-400"
                       }`}
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -4239,10 +4739,10 @@ export function VouchersLedgerSection({
                             }}
                             className="h-4 w-4 rounded accent-indigo-600 cursor-pointer shrink-0"
                           />
-                          <span className="text-xs font-black text-foreground">
+                          <span className="text-xs font-black text-indigo-900 dark:text-indigo-200">
                             {formType === "receipt"
-                              ? "إضافة وتوزيع عدة بنود قبض داخل نفس السند"
-                              : "إضافة وتوزيع عدة بنود صرف داخل نفس السند"}
+                              ? "إضافة أكثر من بيان / بند قبض وتوزيع المبلغ في نفس السند"
+                              : "إضافة أكثر من بيان / بند صرف وتوزيع المبلغ في نفس السند"}
                           </span>
                         </label>
 
@@ -4893,28 +5393,92 @@ export function VouchersLedgerSection({
                             #15010240
                           </span>
                         </label>
-                        {isLoanDisbursement && (
-                          <div className="sm:col-span-2 rounded-xl border border-blue-500/30 bg-blue-500/[0.05] p-3 space-y-1.5">
-                            <label className="block text-xs font-black text-foreground">
-                              عدد شهور خصم السلفة من الراتب
-                            </label>
-                            <input
-                              type="number"
-                              min={1}
-                              max={60}
-                              step={1}
-                              required
-                              value={loanRepaymentMonths}
-                              onChange={(e) => setLoanRepaymentMonths(Number(e.target.value))}
-                              className="h-10 w-full rounded-xl border border-border bg-card px-3 text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500/30"
-                            />
-                            <p className="text-[11px] text-muted-foreground">
-                              القسط الشهري التقريبي: {computedPaidAmount > 0 && loanRepaymentMonths > 0
-                                ? (computedPaidAmount / loanRepaymentMonths).toFixed(2)
-                                : "—"} {formCurrency}
-                            </p>
-                          </div>
-                        )}
+                        {isLoanDisbursement && (() => {
+                          const targetEmp = employees.find((emp) => emp.id === selectedEmployeeId);
+                          const empCurr = String(targetEmp?.currency || formCurrency).toUpperCase();
+                          const rateNum = Number(formExchangeRate) || exchangeRates[formCurrency] || 1;
+                          const equivAmt = erpStore.convertAmountBetweenCurrencies(
+                            computedPaidAmount,
+                            formCurrency,
+                            empCurr,
+                            rateNum,
+                          );
+                          return (
+                            <div className="sm:col-span-2 rounded-xl border border-blue-500/30 bg-blue-500/[0.05] p-3 space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                                <div className="space-y-1">
+                                  <label className="block text-xs font-black text-foreground">
+                                    نظام خصم السلفة
+                                  </label>
+                                  <select
+                                    value={loanDeductionFrequency}
+                                    onChange={(e) =>
+                                      setLoanDeductionFrequency(e.target.value as "daily" | "monthly")
+                                    }
+                                    className="h-9 w-full rounded-xl border border-border bg-card px-2.5 text-xs font-bold"
+                                  >
+                                    <option value="monthly">خصم شهري من الراتب</option>
+                                    <option value="daily">خصم يومي (عمال اليومية)</option>
+                                  </select>
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="block text-xs font-black text-foreground">
+                                    {loanDeductionFrequency === "daily"
+                                      ? "عدد أيام السداد"
+                                      : "عدد شهور الخصم"}
+                                  </label>
+                                  {loanDeductionFrequency === "daily" ? (
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={365}
+                                      step={1}
+                                      value={loanRepaymentDays}
+                                      onChange={(e) => setLoanRepaymentDays(Number(e.target.value))}
+                                      className="h-9 w-full rounded-xl border border-border bg-card px-3 text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500/30"
+                                    />
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={60}
+                                      step={1}
+                                      value={loanRepaymentMonths}
+                                      onChange={(e) => setLoanRepaymentMonths(Number(e.target.value))}
+                                      className="h-9 w-full rounded-xl border border-border bg-card px-3 text-sm font-bold outline-none focus:ring-2 focus:ring-blue-500/30"
+                                    />
+                                  )}
+                                </div>
+
+                                <div className="space-y-1">
+                                  <label className="block text-xs font-black text-foreground">
+                                    تاريخ بدء الخصم
+                                  </label>
+                                  <input
+                                    type="date"
+                                    value={loanDeductionStartDate}
+                                    onChange={(e) => setLoanDeductionStartDate(e.target.value)}
+                                    className="h-9 w-full rounded-xl border border-border bg-card px-2.5 text-xs font-mono font-bold"
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-muted-foreground">
+                                <span>
+                                  {loanDeductionFrequency === "daily"
+                                    ? `القسط اليومي: ${computedPaidAmount > 0 && loanRepaymentDays > 0 ? (computedPaidAmount / loanRepaymentDays).toFixed(2) : "—"} ${formCurrency} / يوم`
+                                    : `القسط الشهري: ${computedPaidAmount > 0 && loanRepaymentMonths > 0 ? (computedPaidAmount / loanRepaymentMonths).toFixed(2) : "—"} ${formCurrency} / شهر`}
+                                </span>
+                                {targetEmp && empCurr !== formCurrency && computedPaidAmount > 0 && (
+                                  <span className="font-mono font-black text-blue-700 dark:text-blue-300 bg-blue-500/10 border border-blue-500/25 px-2 py-0.5 rounded-lg">
+                                    المقوم بعملة راتب الموظف: {equivAmt.toLocaleString("en-US", { maximumFractionDigits: 2 })} {empCurr}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </div>
                     )}
 
@@ -4929,8 +5493,7 @@ export function VouchersLedgerSection({
                       <div className="flex items-center justify-between gap-1">
                         <label className="text-xs font-black text-foreground flex items-center gap-1">
                           <Truck className="w-3.5 h-3.5 text-orange-600" />
-                          <span>المورد</span>
-                          {isRestaurantPurchaseMode && <span className="text-red-600">*</span>}
+                          <span>المورد (اختياري)</span>
                         </label>
                         <div className="flex items-center gap-1.5">
                           {selectedSupplierObj && (
@@ -5094,8 +5657,8 @@ export function VouchersLedgerSection({
                     </div>
                   </div>
 
-                  {/* Compact Restaurant Purchase Items Section (Only when category is Goods Purchase) */}
-                  {isRestaurantPurchaseMode && (
+                  {/* Compact Restaurant Purchase Items Section (Only when category is Goods Purchase & split lines disabled) */}
+                  {isGoodsInventoryPurchaseActive && (
                     <div className="bg-orange-500/[0.04] border border-orange-500/30 rounded-xl p-2 space-y-1.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2 flex-1 min-w-[220px]">

@@ -3212,6 +3212,70 @@ export class ERPStore {
     return { reference, sourceAmount: amount, targetAmount, sourceCurrency: fromCurrency, targetCurrency: toCurrency };
   }
 
+  transferCurrencyBetweenTreasuries(params: {
+    sourceTreasuryId: string;
+    targetTreasuryId: string;
+    sourceAmount: number;
+    exchangeRate?: number;
+    targetAmount?: number;
+    note?: string;
+    createdBy?: string;
+  }) {
+    const source = this.state.treasuries.find((t) => t.id === params.sourceTreasuryId && !t.deleted);
+    const target = this.state.treasuries.find((t) => t.id === params.targetTreasuryId && !t.deleted);
+    if (!source || !target) throw new Error("اختر خزينة مصدر وخزينة مستلمة فعالتين.");
+    if (source.id === target.id) throw new Error("لا يمكن التحويل إلى الخزينة نفسها.");
+
+    const fromCurrency =
+      String(source.currency || "USD").toUpperCase() === "MULTI"
+        ? "USD"
+        : String(source.currency || "USD").toUpperCase();
+    const toCurrency =
+      String(target.currency || "SSP").toUpperCase() === "MULTI"
+        ? "SSP"
+        : String(target.currency || "SSP").toUpperCase();
+
+    const sourceAmount = Number(Number(params.sourceAmount || 0).toFixed(2));
+    if (!Number.isFinite(sourceAmount) || sourceAmount <= 0) {
+      throw new Error("أدخل مبلغ تحويل أكبر من الصفر.");
+    }
+
+    let targetPerSourceRate = 1;
+    if (fromCurrency === toCurrency) {
+      targetPerSourceRate = 1;
+    } else if (params.targetAmount && Number(params.targetAmount) > 0) {
+      targetPerSourceRate = Number(params.targetAmount) / sourceAmount;
+    } else {
+      const rateNum = Number(params.exchangeRate || 0);
+      if (!Number.isFinite(rateNum) || rateNum <= 0) {
+        throw new Error("سعر الصرف / المعامل يجب أن يكون أكبر من الصفر.");
+      }
+      if (fromCurrency === "USD") {
+        targetPerSourceRate = rateNum;
+      } else if (toCurrency === "USD") {
+        targetPerSourceRate = 1 / rateNum;
+      } else {
+        targetPerSourceRate = rateNum;
+      }
+    }
+
+    const res = this.transferBetweenTreasuriesWithExchange(
+      source.id,
+      target.id,
+      sourceAmount,
+      fromCurrency,
+      toCurrency,
+      targetPerSourceRate,
+      params.note,
+      params.createdBy || this.state.currentUser || "admin",
+    );
+    return {
+      ...res,
+      sourceTreasury: source,
+      targetTreasury: target,
+    };
+  }
+
   setTreasuryOpenStatus(treasuryId, isOpen) {
     const tr = this.state.treasuries.find((t) => t.id === treasuryId);
     if (tr) {
@@ -3878,10 +3942,21 @@ export class ERPStore {
 
     const accountMap = new Map<string, any>();
     const balanceMap: Record<string, number> = {};
+    const currencyBalanceMap: Record<string, Record<string, number>> = {};
+    const usdBalanceMap: Record<string, number> = {};
 
     (this.state.accounts || []).forEach((acc) => {
       accountMap.set(acc.code, acc);
-      balanceMap[acc.code] = acc.initial_balance || 0;
+      const initBal = Number(acc.initial_balance || 0);
+      const prevCurr = String(acc.currency || "USD").toUpperCase();
+      const initCurr = prevCurr === "MULTI" || !prevCurr ? "USD" : prevCurr;
+      balanceMap[acc.code] = initBal;
+      currencyBalanceMap[acc.code] = {};
+      if (initBal !== 0) {
+        currencyBalanceMap[acc.code][initCurr] = initBal;
+      }
+      const initRate = initCurr === "USD" ? 1 : this.getExchangeRate(initCurr);
+      usdBalanceMap[acc.code] = initCurr === "USD" ? initBal : initBal / (initRate || 1);
     });
 
     (this.state.journalEntries || []).forEach((entry) => {
@@ -3891,15 +3966,41 @@ export class ERPStore {
         if (acc) {
           const debit = Number(line.debit || 0);
           const credit = Number(line.credit || 0);
-          if (acc.type === "asset" || acc.type === "expense")
-            balanceMap[acc.code] += debit - credit;
-          else balanceMap[acc.code] += credit - debit;
+          const lineCurr = String(line.currency || entry.currency || "USD")
+            .toUpperCase()
+            .trim() || "USD";
+          const lineRate =
+            line.rate && Number(line.rate) > 0 && !(Number(line.rate) === 1 && lineCurr !== "USD")
+              ? Number(line.rate)
+              : this.getExchangeRate(lineCurr);
+          const signedAmount =
+            acc.type === "asset" || acc.type === "expense" ? debit - credit : credit - debit;
+          const signedUsd =
+            lineCurr === "USD" ? signedAmount : signedAmount / (lineRate > 0 ? lineRate : 1);
+
+          balanceMap[acc.code] += signedAmount;
+          if (!currencyBalanceMap[acc.code]) currencyBalanceMap[acc.code] = {};
+          currencyBalanceMap[acc.code][lineCurr] =
+            Number(currencyBalanceMap[acc.code][lineCurr] || 0) + signedAmount;
+          usdBalanceMap[acc.code] = Number(usdBalanceMap[acc.code] || 0) + signedUsd;
         }
       });
     });
 
-    // General Ledger is the accounting source of truth for system-bound accounts and all chart of accounts.
+    // General Ledger is the accounting source of truth for all chart of accounts.
+    // All accounts are normalized to multi-currency ("MULTI") while retaining exact per-currency totals and USD base equivalent.
     (this.state.accounts || []).forEach((acc) => {
+      acc.currency = "MULTI";
+      const rawMap = currencyBalanceMap[acc.code] || {};
+      const cleanedMap: Record<string, number> = {};
+      Object.entries(rawMap).forEach(([currKey, val]) => {
+        const numVal = Number(Number(val || 0).toFixed(2));
+        if (Math.abs(numVal) > 0.0001) {
+          cleanedMap[currKey] = numVal;
+        }
+      });
+      acc.currency_balances = cleanedMap;
+      acc.balance_usd = Number(Number(usdBalanceMap[acc.code] || 0).toFixed(2));
       acc.balance = balanceMap[acc.code] ?? acc.initial_balance ?? 0;
       if (acc.system_binding && acc.system_binding !== "none" && acc.sync_status !== "pending") {
         acc.sync_status = "synced";
@@ -3921,7 +4022,21 @@ export class ERPStore {
           (c) => c.parent_code === acc.code,
         );
         if (directChildren.length > 0) {
-          acc.balance = directChildren.reduce((sum, c) => sum + Number(c.balance || 0), 0);
+          const rolledCurrencies: Record<string, number> = {};
+          let rolledUsd = 0;
+          directChildren.forEach((child) => {
+            rolledUsd += Number(child.balance_usd || 0);
+            Object.entries(child.currency_balances || {}).forEach(([cKey, cVal]) => {
+              rolledCurrencies[cKey] =
+                Number(rolledCurrencies[cKey] || 0) + Number(cVal || 0);
+            });
+          });
+          Object.keys(rolledCurrencies).forEach((cKey) => {
+            rolledCurrencies[cKey] = Number(rolledCurrencies[cKey].toFixed(2));
+          });
+          acc.currency_balances = rolledCurrencies;
+          acc.balance_usd = Number(rolledUsd.toFixed(2));
+          acc.balance = acc.balance_usd;
         }
       }
     });
@@ -3930,17 +4045,23 @@ export class ERPStore {
       this.state.treasuries.forEach((tr) => {
         const opening = Number(tr.opening_balance || 0);
         const matchedCode = String(tr.account_code || "").trim();
+        const trCurr = String(tr.currency || "USD").toUpperCase();
         const linkedAccount = this.state.accounts?.find(
           (a) => a.code && String(a.code).trim() === matchedCode,
         );
 
         // Real-time calculation of treasury balance directly from General Ledger Journal Entries
+        // Filter strictly by the treasury's currency when single-currency to prevent mixing USD and SSP
         let totalDebit = 0;
         let totalCredit = 0;
 
         (this.state.journalEntries || []).forEach((je) => {
           (je.lines || []).forEach((line) => {
             const lineAccCode = String(line.account_code || "").trim();
+            const lineCurr = String(line.currency || je.currency || "USD").toUpperCase();
+            if (trCurr !== "MULTI" && lineCurr !== trCurr) {
+              return;
+            }
             let isMatch = false;
 
             if (matchedCode && lineAccCode === matchedCode) {
@@ -3965,16 +4086,22 @@ export class ERPStore {
 
         const glCalculatedBalance = opening + (totalDebit - totalCredit);
 
-        // General Ledger account balance is the primary source of truth if available
+        // General Ledger account balance (in the treasury's native currency) is the source of truth
         let finalBalance = glCalculatedBalance;
-        if (matchedCode && balanceMap[matchedCode] !== undefined) {
+        if (trCurr !== "MULTI" && matchedCode && currencyBalanceMap[matchedCode]) {
+          const nativeAccBal = currencyBalanceMap[matchedCode][trCurr];
+          if (nativeAccBal !== undefined && (nativeAccBal !== 0 || glCalculatedBalance === 0)) {
+            finalBalance = Number(nativeAccBal.toFixed(2));
+          }
+        } else if (matchedCode && balanceMap[matchedCode] !== undefined && trCurr === "MULTI") {
           const accBal = balanceMap[matchedCode];
           if (accBal !== 0 || glCalculatedBalance === 0) {
             finalBalance = accBal;
           }
-        } else if (linkedAccount && linkedAccount.balance !== undefined) {
-          if (linkedAccount.balance !== 0 || glCalculatedBalance === 0) {
-            finalBalance = linkedAccount.balance;
+        } else if (linkedAccount && linkedAccount.currency_balances?.[trCurr] !== undefined && trCurr !== "MULTI") {
+          const nativeBal = Number(linkedAccount.currency_balances[trCurr] || 0);
+          if (nativeBal !== 0 || glCalculatedBalance === 0) {
+            finalBalance = nativeBal;
           }
         }
 
@@ -4936,6 +5063,11 @@ export class ERPStore {
         entries: [],
       };
     let currentBalance = acc.initial_balance || 0;
+    let runningUsd = this.getLineBaseValue(
+      acc.initial_balance || 0,
+      this.getExchangeRate("USD"),
+      "USD",
+    );
     const sortedEntries = [...this.state.journalEntries].sort(
       (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime(),
     );
@@ -4944,16 +5076,28 @@ export class ERPStore {
         if (line.account_code === accountCode) {
           const debit = Number(line.debit || 0);
           const credit = Number(line.credit || 0);
-          if (acc.type === "asset" || acc.type === "expense") currentBalance += debit - credit;
-          else currentBalance += credit - debit;
+          const lineCurr = String(line.currency || je.currency || "USD").toUpperCase();
+          const lineRate =
+            line.rate && Number(line.rate) > 0 && !(Number(line.rate) === 1 && lineCurr !== "USD")
+              ? Number(line.rate)
+              : this.getExchangeRate(lineCurr);
+          const signedNative =
+            acc.type === "asset" || acc.type === "expense" ? debit - credit : credit - debit;
+          const signedUsd =
+            lineCurr === "USD" ? signedNative : signedNative / (lineRate > 0 ? lineRate : 1);
+          currentBalance += signedNative;
+          runningUsd += signedUsd;
           entries.push({
             id: je.id,
             date: je.date,
-            description: je.description,
+            description: line.description || je.description,
             reference: je.reference,
+            currency: lineCurr,
+            rate: lineRate,
             debit,
             credit,
-            runningBalance: currentBalance,
+            runningBalance: Number(runningUsd.toFixed(2)),
+            runningNativeBalance: Number(currentBalance.toFixed(2)),
             created_by: je.created_by,
           });
         }
@@ -4998,6 +5142,34 @@ export class ERPStore {
     if (curr === "EGP") return 50;
     if (curr === "SSP") return 100;
     return 1;
+  }
+
+  convertAmountBetweenCurrencies(
+    amount: number,
+    fromCurrency?: string,
+    toCurrency?: string,
+    customFromRate?: number,
+    customToRate?: number,
+  ): number {
+    const val = Number(amount || 0);
+    if (!Number.isFinite(val) || val === 0) return 0;
+    const fromCurr = String(fromCurrency || "USD").toUpperCase().trim() || "USD";
+    const toCurr = String(toCurrency || "USD").toUpperCase().trim() || "USD";
+    if (fromCurr === toCurr) return val;
+    const fromRate =
+      fromCurr === "USD"
+        ? 1
+        : customFromRate && customFromRate > 0
+          ? Number(customFromRate)
+          : this.getExchangeRate(fromCurr);
+    const toRate =
+      toCurr === "USD"
+        ? 1
+        : customToRate && customToRate > 0
+          ? Number(customToRate)
+          : this.getExchangeRate(toCurr);
+    const usdAmount = fromCurr === "USD" ? val : val / (fromRate || 1);
+    return toCurr === "USD" ? usdAmount : usdAmount * (toRate || 1);
   }
 
   generateJournalReference(
@@ -8471,20 +8643,65 @@ export class ERPStore {
     this.saveState();
     this.notify();
   }
-  addLoan(employeeId, amount, currency, repaymentMonths, notes, treasuryId) {
+  addLoan(
+    employeeId,
+    amount,
+    currency,
+    repaymentMonths,
+    notes,
+    treasuryId,
+    options?: {
+      deduction_frequency?: "daily" | "monthly";
+      deduction_start_date?: string;
+      repayment_days?: number;
+      exchange_rate?: number;
+    },
+  ) {
     if (!this.state.loans) this.state.loans = [];
     const emp = this.state.employees?.find((e) => e.id === employeeId);
     const numAmount = Number(amount) || 0;
+    const loanCurr = String(currency || emp?.currency || "USD").toUpperCase();
+    const empCurr = String(emp?.currency || loanCurr).toUpperCase();
+    const deductionFreq: "daily" | "monthly" =
+      options?.deduction_frequency || (emp?.salary_period === "daily" ? "daily" : "monthly");
+    const todayIso = new Date().toISOString().split("T")[0];
+    const startDate = String(options?.deduction_start_date || todayIso).slice(0, 10);
+    const repDays =
+      deductionFreq === "daily"
+        ? Math.max(1, Math.round(Number(options?.repayment_days || repaymentMonths || 1)))
+        : undefined;
+    const repMonths =
+      deductionFreq === "monthly"
+        ? Math.max(1, Math.round(Number(repaymentMonths || 1)))
+        : Math.max(1, Math.ceil((repDays || 1) / 30));
+    const loanRate =
+      options?.exchange_rate && Number(options.exchange_rate) > 0
+        ? Number(options.exchange_rate)
+        : this.getExchangeRate(loanCurr);
+    const equivalentInSalaryCurrency = Number(
+      this.convertAmountBetweenCurrencies(numAmount, loanCurr, empCurr, loanRate).toFixed(2),
+    );
+    const dailyDed =
+      deductionFreq === "daily" && repDays
+        ? Number((numAmount / repDays).toFixed(2))
+        : undefined;
 
     const loan = {
       id: "loan-" + Date.now(),
       employee_id: employeeId,
       amount: numAmount,
-      date: new Date().toISOString().split("T")[0],
-      currency: currency || emp?.currency || "EGP",
-      repayment_months: Number(repaymentMonths) || 1,
+      date: todayIso,
+      currency: loanCurr,
+      exchange_rate: loanRate,
+      salary_currency: empCurr,
+      equivalent_in_salary_currency: equivalentInSalaryCurrency,
+      repayment_months: repMonths,
+      deduction_frequency: deductionFreq,
+      deduction_start_date: startDate,
+      ...(repDays ? { repayment_days: repDays } : {}),
+      ...(dailyDed ? { daily_deduction: dailyDed } : {}),
       paid_amount: 0,
-      status: "active",
+      status: "active" as const,
       notes: notes || "",
       treasury_id: treasuryId || "",
     };
@@ -8557,7 +8774,21 @@ export class ERPStore {
     this.notify();
     return loan;
   }
-  syncVoucherEmployeeLoan(voucherId, employeeId, amount, currency, repaymentMonths, notes, existingLoanId?: string) {
+  syncVoucherEmployeeLoan(
+    voucherId,
+    employeeId,
+    amount,
+    currency,
+    repaymentMonths,
+    notes,
+    existingLoanId?: string,
+    options?: {
+      deduction_frequency?: "daily" | "monthly";
+      deduction_start_date?: string;
+      repayment_days?: number;
+      exchange_rate?: number;
+    },
+  ) {
     if (!Array.isArray(this.state.loans)) this.state.loans = [];
     const voucher = (this.state.vouchers || []).find((item) => item.id === voucherId);
     if (!voucher || voucher.type !== "payment" || voucher.deleted || voucher.reverted) {
@@ -8567,17 +8798,45 @@ export class ERPStore {
     if (!employee) throw new Error("الموظف المختار غير موجود في النظام.");
 
     const loanAmount = Number(amount);
-    const months = Number(repaymentMonths);
     if (!Number.isFinite(loanAmount) || loanAmount <= 0) {
       throw new Error("مبلغ السلفة يجب أن يكون أكبر من الصفر.");
     }
-    if (!Number.isInteger(months) || months < 1 || months > 60) {
+
+    const deductionFreq: "daily" | "monthly" =
+      options?.deduction_frequency || (employee.salary_period === "daily" ? "daily" : "monthly");
+    const repDays =
+      deductionFreq === "daily"
+        ? Math.max(1, Math.round(Number(options?.repayment_days || repaymentMonths || 1)))
+        : undefined;
+    const months =
+      deductionFreq === "monthly"
+        ? Number(repaymentMonths)
+        : Math.max(1, Math.ceil((repDays || 1) / 30));
+
+    if (deductionFreq === "monthly" && (!Number.isInteger(months) || months < 1 || months > 60)) {
       throw new Error("مدة خصم السلفة يجب أن تكون من شهر إلى 60 شهرًا.");
     }
+    if (deductionFreq === "daily" && (!repDays || repDays < 1 || repDays > 365)) {
+      throw new Error("مدة خصم السلفة اليومية يجب أن تكون من يوم إلى 365 يومًا.");
+    }
 
-    const loanCurrency = String(currency || voucher.currency || employee.currency || "EGP").toUpperCase();
+    const loanCurrency = String(currency || voucher.currency || employee.currency || "USD").toUpperCase();
+    const empCurrency = String(employee.currency || loanCurrency).toUpperCase();
+    const loanRate =
+      options?.exchange_rate && Number(options.exchange_rate) > 0
+        ? Number(options.exchange_rate)
+        : Number(voucher.exchange_rate || this.getExchangeRate(loanCurrency) || 1);
+    const equivalentInSalaryCurrency = Number(
+      this.convertAmountBetweenCurrencies(loanAmount, loanCurrency, empCurrency, loanRate).toFixed(2),
+    );
+    const dailyDed =
+      deductionFreq === "daily" && repDays
+        ? Number((loanAmount / repDays).toFixed(2))
+        : undefined;
     const loanNotes = String(notes || `صرف سلفة للموظف ${employee.name}`).trim();
     const voucherDate = String(voucher.created_at || new Date().toISOString()).slice(0, 10);
+    const startDate = String(options?.deduction_start_date || voucherDate).slice(0, 10);
+
     let loan = this.state.loans.find(
       (item) =>
         item.linked_voucher_id === voucherId ||
@@ -8599,8 +8858,15 @@ export class ERPStore {
       loan.employee_id = employeeId;
       loan.amount = loanAmount;
       loan.currency = loanCurrency;
+      loan.exchange_rate = loanRate;
+      loan.salary_currency = empCurrency;
+      loan.equivalent_in_salary_currency = equivalentInSalaryCurrency;
       loan.date = loan.date || voucherDate;
       loan.repayment_months = months;
+      loan.deduction_frequency = deductionFreq;
+      loan.deduction_start_date = startDate;
+      loan.repayment_days = repDays;
+      loan.daily_deduction = dailyDed;
       loan.notes = loanNotes;
       loan.treasury_id = voucher.treasury_id || loan.treasury_id || "";
       loan.linked_voucher_id = voucherId;
@@ -8612,7 +8878,14 @@ export class ERPStore {
         amount: loanAmount,
         date: voucherDate,
         currency: loanCurrency,
+        exchange_rate: loanRate,
+        salary_currency: empCurrency,
+        equivalent_in_salary_currency: equivalentInSalaryCurrency,
         repayment_months: months,
+        deduction_frequency: deductionFreq,
+        deduction_start_date: startDate,
+        ...(repDays ? { repayment_days: repDays } : {}),
+        ...(dailyDed ? { daily_deduction: dailyDed } : {}),
         paid_amount: 0,
         status: "active",
         notes: loanNotes,
@@ -8629,11 +8902,14 @@ export class ERPStore {
     voucher.beneficiary = voucher.beneficiary || employee.name;
     voucher.employee_loan_id = loan.id;
     voucher.loan_repayment_months = months;
+    voucher.loan_deduction_frequency = deductionFreq;
+    voucher.loan_deduction_start_date = startDate;
+    if (repDays) voucher.loan_repayment_days = repDays;
     this.saveState();
     this.logAction(
       "HR",
       "ربط سلفة الموظف بسند الصرف",
-      `تم ربط سلفة الموظف ${employee.name} بسند الصرف ${voucher.reference_number || voucher.id} بقيمة ${loanAmount} ${loanCurrency} على ${months} شهرًا.`,
+      `تم ربط سلفة الموظف ${employee.name} بسند الصرف ${voucher.reference_number || voucher.id} بقيمة ${loanAmount} ${loanCurrency} (${deductionFreq === "daily" ? `${repDays} يوم` : `${months} شهر`}) بدءاً من ${startDate}.`,
       "TRANSACTION",
     );
     this.notify();
@@ -8666,37 +8942,90 @@ export class ERPStore {
           )
         )
           return;
+        const period = emp.salary_period || "monthly";
         const empAttendance =
           this.state.attendance?.filter(
             (r) => r.employee_id === emp.id && r.date && String(r.date).startsWith(month),
           ) || [];
         const absentDays = empAttendance.filter((r) => r.status === "absent").length;
         const lateDays = empAttendance.filter((r) => r.status === "late").length;
-        const dailyRate = (emp.salary || 0) / 30;
-        const deductions = Math.round(absentDays * dailyRate + lateDays * dailyRate * 0.25);
-        const activeLoan = this.state.loans?.find(
-          (l) => l.employee_id === emp.id && l.status === "active",
-        );
+        const presentDays = empAttendance.filter(
+          (r) => r.status === "present" || r.status === "late",
+        ).length;
+        const salaryVal = Number(emp.salary || 0);
+        const dailyRate =
+          period === "daily"
+            ? salaryVal
+            : period === "weekly"
+              ? salaryVal / 7
+              : period === "biweekly"
+                ? salaryVal / 15
+                : salaryVal / 30;
+        const basicSalaryForPeriod =
+          period === "daily"
+            ? presentDays > 0
+              ? Number((dailyRate * presentDays).toFixed(2))
+              : salaryVal
+            : period === "weekly"
+              ? Number((dailyRate * (presentDays > 0 ? presentDays : 30)).toFixed(2))
+              : period === "biweekly"
+                ? Number((dailyRate * (presentDays > 0 ? presentDays : 30)).toFixed(2))
+                : salaryVal;
+        const deductions =
+          period === "daily"
+            ? Number((lateDays * dailyRate * 0.25).toFixed(2))
+            : Math.round(absentDays * dailyRate + lateDays * dailyRate * 0.25);
+
+        const monthStart = `${month}-01`;
+        const monthEnd = `${month}-31`;
+        const activeLoans = (this.state.loans || []).filter((l) => {
+          if (l.employee_id !== emp.id || l.status !== "active") return false;
+          const startDate = String(l.deduction_start_date || l.date || monthStart).slice(0, 10);
+          return startDate <= monthEnd;
+        });
+
         let loanDeduction = 0;
-        if (activeLoan) {
-          const monthlyInstallment = activeLoan.amount / (activeLoan.repayment_months || 1);
-          const remainingLoan = activeLoan.amount - (activeLoan.paid_amount || 0);
-          const rawDeduction = Math.min(monthlyInstallment, remainingLoan);
+        activeLoans.forEach((activeLoan) => {
+          const remainingLoan = Math.max(0, Number(activeLoan.amount || 0) - Number(activeLoan.paid_amount || 0));
+          if (remainingLoan <= 0) return;
+          let rawDeduction = 0;
+          if (activeLoan.deduction_frequency === "daily") {
+            const perDay =
+              activeLoan.daily_deduction && activeLoan.daily_deduction > 0
+                ? Number(activeLoan.daily_deduction)
+                : Number(activeLoan.amount || 0) / Math.max(1, Number(activeLoan.repayment_days || 1));
+            const startStr = String(activeLoan.deduction_start_date || activeLoan.date || monthStart).slice(0, 10);
+            const eligibleDays = empAttendance.filter(
+              (r) =>
+                (r.status === "present" || r.status === "late") &&
+                String(r.date || "").slice(0, 10) >= startStr,
+            ).length;
+            rawDeduction = Math.min(remainingLoan, eligibleDays > 0 ? perDay * eligibleDays : perDay);
+          } else {
+            const monthlyInstallment =
+              Number(activeLoan.amount || 0) / Math.max(1, Number(activeLoan.repayment_months || 1));
+            rawDeduction = Math.min(monthlyInstallment, remainingLoan);
+          }
 
           if (!activeLoan.currency || activeLoan.currency === emp.currency) {
-            loanDeduction = Math.round(rawDeduction);
+            loanDeduction += rawDeduction;
           } else {
-            const rateLoan = this.getExchangeRate(activeLoan.currency);
-            const rateEmp = this.getExchangeRate(emp.currency);
-            loanDeduction = Math.round((rawDeduction * rateLoan) / (rateEmp || 1));
+            loanDeduction += this.convertAmountBetweenCurrencies(
+              rawDeduction,
+              activeLoan.currency,
+              emp.currency,
+              activeLoan.exchange_rate,
+            );
           }
-        }
-        const netSalary = Math.max(0, emp.salary - deductions - loanDeduction);
+        });
+        loanDeduction = Number(loanDeduction.toFixed(2));
+        const netSalary = Math.max(0, Number((basicSalaryForPeriod - deductions - loanDeduction).toFixed(2)));
         const record = {
           id: "pay-" + Date.now() + "-" + Math.random().toString(36).substr(2, 4),
           employee_id: emp.id,
           month,
-          basic_salary: emp.salary,
+          basic_salary: basicSalaryForPeriod,
+          salary_period: period,
           currency: emp.currency,
           bonuses: 0,
           deductions,
@@ -8727,13 +9056,17 @@ export class ERPStore {
         (l) => l.employee_id === emp.id && l.status === "active",
       );
       if (activeLoan) {
-        let repayAmt = record.loan_deduction;
-        if (activeLoan.currency && activeLoan.currency !== record.currency) {
-          const rateSalary = this.getExchangeRate(record.currency);
-          const rateLoan = this.getExchangeRate(activeLoan.currency);
-          repayAmt = (record.loan_deduction * rateSalary) / (rateLoan || 1);
-        }
-        this.repayLoan(activeLoan.id, repayAmt);
+        const repayAmt =
+          activeLoan.currency && activeLoan.currency !== record.currency
+            ? this.convertAmountBetweenCurrencies(
+                record.loan_deduction,
+                record.currency,
+                activeLoan.currency,
+                undefined,
+                activeLoan.exchange_rate,
+              )
+            : record.loan_deduction;
+        this.repayLoan(activeLoan.id, Number(repayAmt.toFixed(2)));
       }
     }
     record.status = "paid";

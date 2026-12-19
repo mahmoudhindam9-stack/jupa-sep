@@ -267,6 +267,9 @@ export interface Voucher {
   mall_rent_year?: number;
   mall_rent_month?: number;
   cash_denominations?: Record<string, number>;
+  loan_deduction_frequency?: "daily" | "monthly";
+  loan_deduction_start_date?: string;
+  loan_repayment_days?: number;
 }
 
 export interface Account {
@@ -294,6 +297,8 @@ export interface Account {
     | "disposed_waste_value"
     | string;
   currency?: string;
+  currency_balances?: Record<string, number>;
+  balance_usd?: number;
   sync_status?: "pending" | "synced";
 }
 
@@ -586,6 +591,7 @@ export interface Employee {
   linked_username?: string;
   hire_date: string;
   salary: number;
+  salary_period?: "daily" | "weekly" | "biweekly" | "monthly";
   currency: string;
   status: "active" | "inactive" | "suspended";
   photo_url?: string;
@@ -607,7 +613,14 @@ export interface EmployeeLoan {
   amount: number;
   date: string;
   currency: string;
+  exchange_rate?: number;
+  salary_currency?: string;
+  equivalent_in_salary_currency?: number;
   repayment_months: number;
+  deduction_frequency?: "daily" | "monthly";
+  deduction_start_date?: string;
+  repayment_days?: number;
+  daily_deduction?: number;
   paid_amount: number;
   status: "active" | "paid";
   treasury_id?: string;
@@ -620,6 +633,7 @@ export interface PayrollRecord {
   employee_id: string;
   month: string;
   basic_salary: number;
+  salary_period?: "daily" | "weekly" | "biweekly" | "monthly";
   currency: string;
   bonuses: number;
   deductions: number;

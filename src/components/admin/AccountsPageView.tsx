@@ -144,7 +144,7 @@ export function AccountsPage() {
     initial_balance: 0,
     status: "active" as "active" | "inactive",
     system_binding: "none" as Account["system_binding"],
-    currency: "USD",
+    currency: "MULTI",
   });
 
   // Oracle Import State & Handler
@@ -487,7 +487,7 @@ export function AccountsPage() {
       initial_balance: 0,
       status: "active",
       system_binding: "none",
-      currency: parentAcc?.currency || "USD",
+      currency: "MULTI",
     });
     setIsAddOpen(true);
   };
@@ -535,7 +535,7 @@ export function AccountsPage() {
         initial_balance: 0,
         status: "active",
         system_binding: "none",
-        currency: "USD",
+        currency: "MULTI",
       });
     } catch (err: any) {
       toast({
@@ -986,17 +986,36 @@ export function AccountsPage() {
                               </Badge>
                             </td>
 
-                            {/* Live Balance */}
-                            <td className="p-3.5 font-mono font-black text-sm dir-ltr text-left">
-                              <span
-                                className={
-                                  acc.balance < 0
-                                    ? "text-rose-600 dark:text-rose-400"
-                                    : "text-emerald-600 dark:text-emerald-400"
-                                }
-                              >
-                                {formatTreasuryCurrency(acc.balance, acc.currency)}
-                              </span>
+                            {/* Live Multi-Currency Balances (USD + SSP + Total in USD) */}
+                            <td className="p-3 font-mono text-xs dir-ltr text-left">
+                              {(() => {
+                                const cb = (acc as any).currency_balances || {};
+                                const usdVal = Number(cb["USD"] || 0);
+                                const sspVal = Number(cb["SSP"] || 0);
+                                const totalUsd = Number((acc as any).balance_usd ?? acc.balance ?? 0);
+                                return (
+                                  <div className="space-y-0.5 min-w-[140px]">
+                                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                                      <span className="text-muted-foreground">USD:</span>
+                                      <span className={usdVal < 0 ? "text-rose-600 dark:text-rose-400 font-bold" : "text-foreground font-bold"}>
+                                        {usdVal.toLocaleString("en-US", { maximumFractionDigits: 2 })} $
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                                      <span className="text-muted-foreground">SSP:</span>
+                                      <span className={sspVal < 0 ? "text-rose-600 dark:text-rose-400 font-bold" : "text-sky-700 dark:text-sky-400 font-bold"}>
+                                        {sspVal.toLocaleString("en-US", { maximumFractionDigits: 2 })} SSP
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-0.5 text-[11px] font-black">
+                                      <span className="text-amber-700 dark:text-amber-400">Total $:</span>
+                                      <span className={totalUsd < 0 ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"}>
+                                        {totalUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })} USD
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             {/* Status Toggle */}
@@ -1249,14 +1268,14 @@ export function AccountsPage() {
               <div>
                 <Label className="text-xs font-bold">عملة الحساب *</Label>
                 <select
-                  value={accountForm.currency || "USD"}
+                  value={accountForm.currency || "MULTI"}
                   onChange={(e) => setAccountForm({ ...accountForm, currency: e.target.value })}
                   className="w-full mt-1 h-9 px-2 rounded-xl text-xs font-bold bg-background border border-border text-foreground"
                 >
+                  <option value="MULTI">متعدد العملات (USD + SSP)</option>
                   <option value="USD">دولار أمريكي (USD)</option>
-                  <option value="EGP">جنيه مصري (EGP)</option>
                   <option value="SSP">جنيه جنوب السودان (SSP)</option>
-                  <option value="MULTI">متعدد (MULTI)</option>
+                  <option value="EGP">جنيه مصري (EGP)</option>
                 </select>
               </div>
             </div>
@@ -1494,16 +1513,16 @@ export function AccountsPage() {
                 <div>
                   <Label className="text-xs font-bold">عملة الحساب *</Label>
                   <select
-                    value={editingAccount.currency || "USD"}
+                    value={editingAccount.currency || "MULTI"}
                     onChange={(e) =>
                       setEditingAccount({ ...editingAccount, currency: e.target.value })
                     }
                     className="w-full mt-1 h-9 px-2 rounded-xl text-xs font-bold bg-background border border-border text-foreground"
                   >
+                    <option value="MULTI">متعدد العملات (USD + SSP)</option>
                     <option value="USD">دولار أمريكي (USD)</option>
-                    <option value="EGP">جنيه مصري (EGP)</option>
                     <option value="SSP">جنيه جنوب السودان (SSP)</option>
-                    <option value="MULTI">متعدد (MULTI)</option>
+                    <option value="EGP">جنيه مصري (EGP)</option>
                   </select>
                 </div>
               </div>
@@ -1713,9 +1732,23 @@ export function AccountsPage() {
                   - <strong className="text-foreground">{ledgerData.account?.name_ar}</strong>
                 </DialogDescription>
               </div>
-              <Badge variant="outline" className="text-xs font-bold font-mono px-3 py-1">
-                الرصيد الحالي: {formatPrice(ledgerData.account?.balance || 0)}
-              </Badge>
+              {(() => {
+                const cb = (ledgerData.account as any)?.currency_balances || {};
+                const totalUsd = Number((ledgerData.account as any)?.balance_usd ?? ledgerData.account?.balance ?? 0);
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono font-bold" dir="ltr">
+                    <Badge variant="outline" className="px-2 py-0.5 text-emerald-700 dark:text-emerald-300 border-emerald-500/30">
+                      USD: {Number(cb["USD"] || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} $
+                    </Badge>
+                    <Badge variant="outline" className="px-2 py-0.5 text-sky-700 dark:text-sky-300 border-sky-500/30">
+                      SSP: {Number(cb["SSP"] || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })} SSP
+                    </Badge>
+                    <Badge className="px-2 py-0.5 bg-amber-600 text-white">
+                      Total $: {totalUsd.toLocaleString("en-US", { maximumFractionDigits: 2 })} USD
+                    </Badge>
+                  </div>
+                );
+              })()}
             </div>
           </DialogHeader>
 
@@ -1738,6 +1771,7 @@ export function AccountsPage() {
                       <th className="p-2.5">التاريخ</th>
                       <th className="p-2.5">البيان / البيان المحاسبي</th>
                       <th className="p-2.5">رقم المرجع</th>
+                      <th className="p-2.5">العملة</th>
                       <th className="p-2.5 text-emerald-600">مدين (Debit)</th>
                       <th className="p-2.5 text-rose-600">دائن (Credit)</th>
                       <th className="p-2.5">الرصيد التراكمي</th>
@@ -1752,6 +1786,11 @@ export function AccountsPage() {
                         </td>
                         <td className="p-2.5 text-primary font-bold">
                           {entry.reference || entry.id}
+                        </td>
+                        <td className="p-2.5">
+                          <Badge variant="outline" className="text-[10px] font-mono">
+                            {(entry as any).currency || "USD"}
+                          </Badge>
                         </td>
                         <td className="p-2.5 text-emerald-600 font-bold">
                           {entry.debit > 0 ? entry.debit.toLocaleString() : "-"}
