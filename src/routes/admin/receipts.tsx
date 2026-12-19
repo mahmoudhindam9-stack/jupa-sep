@@ -123,11 +123,9 @@ function ReceiptDesignerPage() {
   };
 
   const updateCashDrawerSettings = (patch: Partial<NetworkCashDrawerSettings>) => {
-    setCashDrawerSettings((current) => {
-      const next = { ...current, ...patch };
-      saveNetworkCashDrawerSettings(next);
-      return next;
-    });
+    const next = { ...cashDrawerSettings, ...patch };
+    setCashDrawerSettings(next);
+    saveNetworkCashDrawerSettings(next);
   };
 
   const handleCashDrawerTest = async () => {
