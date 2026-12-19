@@ -45,7 +45,6 @@ import {
 import { Sheet, SheetContent } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { CURRENT_VERSION } from "@/shared/config/version";
-import { GitHubUpdateBanner } from "@/components/admin/GitHubUpdateBanner";
 import { AppMainNavbar } from "@/components/navigation/AppMainNavbar";
 import { AppBreadcrumbBar } from "@/components/navigation/AppBreadcrumbBar";
 import { extractTabParam } from "@/components/navigation/navigationRegistry";
@@ -860,9 +859,6 @@ function AdminLayout({ children }: { children?: ReactNode }) {
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-background text-foreground w-full max-w-full">
-      {/* GitHub Auto-Update Notification Banner */}
-      <GitHubUpdateBanner />
-
       {/* 1. Permanent Fixed Main Top Bar (Brand, Quick Departments, Temp Role Switcher, Language, Currency, Theme, User) */}
       <AppMainNavbar
         user={effectiveUser}
