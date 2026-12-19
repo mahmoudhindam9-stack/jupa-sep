@@ -111,6 +111,9 @@ class TableOrdersStore {
       window.addEventListener("online", () => {
         void this.flushOfflineOrderQueue();
       });
+      window.addEventListener("restocash-flush-offline-orders", () => {
+        void this.flushOfflineOrderQueue();
+      });
       setTimeout(() => {
         void this.flushOfflineOrderQueue();
       }, 1500);
