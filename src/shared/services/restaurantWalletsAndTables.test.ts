@@ -317,7 +317,7 @@ describe("30 Restaurant Tables Completion & Bulk 6-Per-Page QR Print Layout", ()
         tableNumber: t.number,
         tableName: t.name,
         qrSvgMarkup: `<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>`,
-        orderUrl: `https://juba-aug.vercel.app/menu?table=${t.number}`,
+        orderUrl: `https://jupa-sep.vercel.app/menu?table=${t.number}`,
       })),
     );
 
