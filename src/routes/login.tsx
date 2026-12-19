@@ -303,23 +303,23 @@ async function signInHostedUser(username: string, password: string) {
 
   if (!winner?.session?.user?.id) return null;
 
-    let profile: any = null;
-    try {
-      const profileTimeout = new Promise<null>((resolve) =>
-        setTimeout(() => resolve(null), 500),
-      );
-      profile = await Promise.race([
-        authService.getProfile(winner.session.user.id),
-        profileTimeout,
-      ]);
-    } catch {
-      profile = null;
-    }
+  let profile: any = null;
+  try {
+    const profileTimeout = new Promise<null>((resolve) =>
+      setTimeout(() => resolve(null), 500),
+    );
+    profile = await Promise.race([
+      authService.getProfile(winner.session.user.id),
+      profileTimeout,
+    ]);
+  } catch {
+    profile = null;
+  }
 
-    const resolvedProfile =
-      profile?.id && profile?.username
-        ? profile
-        : buildFallbackProfile(winner.session.user, winner.email, profile);
+  const resolvedProfile =
+    profile?.id && profile?.username
+      ? profile
+      : buildFallbackProfile(winner.session.user, winner.email, profile);
 
   return {
     session: winner.session,
