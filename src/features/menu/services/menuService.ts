@@ -50,6 +50,42 @@ type PendingMenuSyncOperation = {
   queued_at: string;
 };
 
+function getLocal<T>(key: string, fallback: T): T {
+  if (typeof localStorage === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) {
+    console.error(`Error reading ${key} from localStorage:`, e);
+    return fallback;
+  }
+}
+
+function setLocal<T>(key: string, val: T): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(key, JSON.stringify(val));
+  } catch (e) {
+    console.error(`Error writing ${key} to localStorage:`, e);
+  }
+}
+
+function isRLSorPermissionError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || "");
+  const msg = String(err.message || "").toLowerCase();
+  const status = Number(err.status || 0);
+  return (
+    code === "42501" ||
+    status === 401 ||
+    status === 403 ||
+    msg.includes("row-level security") ||
+    msg.includes("violates row-level security policy") ||
+    msg.includes("permission denied") ||
+    msg.includes("unauthorized")
+  );
+}
+
 function generateLocalRecordId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
