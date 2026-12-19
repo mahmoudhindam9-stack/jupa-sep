@@ -20,6 +20,212 @@ const LOCAL_CATEGORIES_KEY = "local_custom_categories";
 const LOCAL_DELETED_CATS_KEY = "local_deleted_categories";
 const LOCAL_RECIPES_KEY = "local_menu_ingredients";
 const LOCAL_TRACKING_KEY = "local_inventory_tracking";
+const OFFLINE_MENU_SYNC_QUEUE_KEY = "restocash_offline_menu_sync_v1";
+
+type PendingMenuSyncOperation = {
+  entity: "category" | "menu_item";
+  operation: "upsert" | "delete" | "availability";
+  id: string;
+  payload: Record<string, any>;
+  queued_at: string;
+};
+
+function generateLocalRecordId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (char) => {
+    const random = Math.floor(Math.random() * 16);
+    return (char === "x" ? random : (random & 0x3) | 0x8).toString(16);
+  });
+}
+
+function readPendingMenuSyncQueue(): PendingMenuSyncOperation[] {
+  try {
+    const raw = typeof localStorage !== "undefined"
+      ? localStorage.getItem(OFFLINE_MENU_SYNC_QUEUE_KEY)
+      : null;
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePendingMenuSyncQueue(queue: PendingMenuSyncOperation[]): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(OFFLINE_MENU_SYNC_QUEUE_KEY, JSON.stringify(queue.slice(-500)));
+    }
+  } catch (error) {
+    console.error("[MenuSync] Could not persist offline menu queue:", error);
+  }
+}
+
+function enqueueMenuSync(operation: PendingMenuSyncOperation): void {
+  const queue = readPendingMenuSyncQueue();
+  const index = queue.findIndex((item) => item.entity === operation.entity && item.id === operation.id);
+  const entry = { ...operation, queued_at: new Date().toISOString() };
+  if (index >= 0) {
+    queue[index] = entry;
+  } else {
+    queue.push(entry);
+  }
+  savePendingMenuSyncQueue(queue);
+}
+
+function removeMenuSyncOperation(entity: PendingMenuSyncOperation["entity"], id: string): void {
+  savePendingMenuSyncQueue(
+    readPendingMenuSyncQueue().filter((item) => item.entity !== entity || item.id !== id),
+  );
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+async function syncMenuRecipeToSupabase(itemId: string, payload: Record<string, any>): Promise<void> {
+  const { data: recipe, error: recipeError } = await (supabase as any)
+    .from("recipes")
+    .upsert(
+      {
+        menu_item_id: itemId,
+        notes: payload.prep_instructions || "وصفة مضافة من لوحة التحكم",
+      },
+      { onConflict: "menu_item_id" },
+    )
+    .select("id")
+    .single();
+  if (recipeError || !recipe?.id) {
+    throw recipeError || new Error("Recipe row was not confirmed by Supabase.");
+  }
+
+  const { error: deleteError } = await (supabase as any)
+    .from("recipe_ingredients")
+    .delete()
+    .eq("recipe_id", recipe.id);
+  if (deleteError) throw deleteError;
+
+  const ingredients = Array.isArray(payload.ingredients) ? payload.ingredients : [];
+  if (ingredients.length > 0) {
+    const rows = ingredients.map((ingredient: any) => ({
+      recipe_id: recipe.id,
+      inventory_id: ingredient.inventory_id,
+      quantity: Number(ingredient.weight || ingredient.quantity || 0),
+      weight: Number(ingredient.weight || ingredient.quantity || 0),
+      unit: ingredient.unit || "pcs",
+      optional: ingredient.optional || false,
+      waste_percent: ingredient.waste_percent ? Number(ingredient.waste_percent) : null,
+      notes: ingredient.notes || null,
+    }));
+    const { error } = await (supabase as any).from("recipe_ingredients").insert(rows);
+    if (error) throw error;
+  }
+}
+
+async function flushQueuedMenuMutations(): Promise<number> {
+  if (isBrowserOffline()) return 0;
+  const pending = readPendingMenuSyncQueue();
+  if (pending.length === 0) return 0;
+
+  try {
+    const { data } = await supabase.auth.getSession();
+    if (!data?.session?.user?.id) return 0;
+  } catch {
+    return 0;
+  }
+
+  let synced = 0;
+  const remaining: PendingMenuSyncOperation[] = [];
+  for (const operation of pending) {
+    try {
+      if (isBrowserOffline()) {
+        remaining.push(operation, ...pending.slice(pending.indexOf(operation) + 1));
+        break;
+      }
+
+      if (operation.entity === "category") {
+        if (operation.operation === "delete") {
+          const { error } = await supabase.from("menu_categories").delete().eq("id", operation.id);
+          if (error) throw error;
+        } else {
+          const { error } = await (supabase as any)
+            .from("menu_categories")
+            .upsert({ id: operation.id, ...operation.payload }, { onConflict: "id" });
+          if (error) throw error;
+        }
+      } else if (operation.operation === "delete") {
+        const { data: recipes, error: recipeReadError } = await (supabase as any)
+          .from("recipes")
+          .select("id")
+          .eq("menu_item_id", operation.id);
+        if (recipeReadError) throw recipeReadError;
+        for (const recipe of recipes || []) {
+          const { error } = await (supabase as any)
+            .from("recipe_ingredients")
+            .delete()
+            .eq("recipe_id", recipe.id);
+          if (error) throw error;
+        }
+        const { error: recipeDeleteError } = await (supabase as any)
+          .from("recipes")
+          .delete()
+          .eq("menu_item_id", operation.id);
+        if (recipeDeleteError) throw recipeDeleteError;
+        const { error } = await supabase.from("menu_items").delete().eq("id", operation.id);
+        if (error) throw error;
+      } else if (operation.operation === "availability") {
+        const { error } = await supabase
+          .from("menu_items")
+          .update({ is_available: Boolean(operation.payload.is_available) })
+          .eq("id", operation.id);
+        if (error) throw error;
+      } else {
+        const fullPayload = { id: operation.id, ...operation.payload };
+        let { error } = await (supabase as any)
+          .from("menu_items")
+          .upsert(fullPayload, { onConflict: "id" });
+        if (error) {
+          const fallbackPayload = { ...fullPayload };
+          for (const key of [
+            "ingredients",
+            "inventory_tracking",
+            "requires_oven",
+            "badge",
+            "additions",
+            "quick_options",
+            "prep_instructions",
+            "allergens",
+          ]) {
+            delete fallbackPayload[key];
+          }
+          const fallback = await (supabase as any)
+            .from("menu_items")
+            .upsert(fallbackPayload, { onConflict: "id" });
+          error = fallback.error;
+        }
+        if (error) throw error;
+        await syncMenuRecipeToSupabase(operation.id, operation.payload);
+      }
+
+      removeMenuSyncOperation(operation.entity, operation.id);
+      synced += 1;
+    } catch (error) {
+      console.warn("[MenuSync] Keeping local menu change queued:", error);
+      remaining.push(operation);
+    }
+  }
+
+  // Preserve entries that have not yet been attempted after a connectivity drop.
+  const attemptedIds = new Set(pending.map((operation) => `${operation.entity}:${operation.id}`));
+  const latestQueue = readPendingMenuSyncQueue();
+  const newlyQueued = latestQueue.filter(
+    (operation) => !attemptedIds.has(`${operation.entity}:${operation.id}`),
+  );
+  savePendingMenuSyncQueue([...remaining, ...newlyQueued]);
+  return synced;
+}
+
 
 function getLocal<T>(key: string, fallback: T): T {
   if (typeof localStorage === "undefined") return fallback;
@@ -106,6 +312,7 @@ export const menuService = {
 
     let dbCategories: Category[] = [];
     try {
+      if (isBrowserOffline()) throw new Error("Offline: using cached menu categories.");
       const queryPromise = supabase.from("menu_categories").select("*").order("sort_order");
 
       const timeoutPromise = new Promise((_, reject) =>
@@ -157,6 +364,7 @@ export const menuService = {
 
     let dbData: any[] = [];
     try {
+      if (isBrowserOffline()) throw new Error("Offline: using cached menu items.");
       const { data: authState } = await supabase.auth.getSession();
       const hasStaffSession = Boolean(authState?.session?.user?.id);
       if (hasStaffSession) {
@@ -336,62 +544,90 @@ export const menuService = {
     payload: { name_ar: string; sort_order: number },
     id?: string,
   ): Promise<Category> {
-    try {
-      if (id) {
-        const { data, error } = await supabase
+    const categoryId = id || generateLocalRecordId();
+    const existing = getLocal<Record<string, Category>>(LOCAL_CATEGORIES_KEY, {})[categoryId];
+    const localCategory: Category = {
+      ...existing,
+      id: categoryId,
+      name_ar: payload.name_ar,
+      sort_order: payload.sort_order,
+      created_at: existing?.created_at || new Date().toISOString(),
+    };
+
+    const localCategories = getLocal<Record<string, Category>>(LOCAL_CATEGORIES_KEY, {});
+    localCategories[categoryId] = localCategory;
+    setLocal(LOCAL_CATEGORIES_KEY, localCategories);
+    const deletedCategories = getLocal<string[]>(LOCAL_DELETED_CATS_KEY, []).filter((deletedId) => deletedId !== categoryId);
+    setLocal(LOCAL_DELETED_CATS_KEY, deletedCategories);
+
+    if (!isBrowserOffline()) {
+      try {
+        const { data, error } = await (supabase as any)
           .from("menu_categories")
-          .update(payload)
-          .eq("id", id)
+          .upsert(localCategory, { onConflict: "id" })
           .select()
           .single();
         if (error) throw error;
-        return data as Category;
-      } else {
-        const { data, error } = await supabase
-          .from("menu_categories")
-          .insert(payload)
-          .select()
-          .single();
-        if (error) throw error;
-        return data as Category;
+        const confirmed = (data || localCategory) as Category;
+        localCategories[categoryId] = confirmed;
+        setLocal(LOCAL_CATEGORIES_KEY, localCategories);
+        removeMenuSyncOperation("category", categoryId);
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("menu_updated"));
+        return confirmed;
+      } catch (error) {
+        console.warn("[MenuSync] Category saved locally and queued:", error);
       }
-    } catch (err: any) {
-      console.warn("Supabase category write failed, storing locally:", err);
-      const catId = id || `cat_local_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const localCat: Category = {
-        id: catId,
-        name_ar: payload.name_ar,
-        sort_order: payload.sort_order,
-        created_at: new Date().toISOString(),
-      };
-
-      const localCats = getLocal<Record<string, Category>>(LOCAL_CATEGORIES_KEY, {});
-      localCats[catId] = localCat;
-      setLocal(LOCAL_CATEGORIES_KEY, localCats);
-
-      return localCat;
     }
+
+    enqueueMenuSync({
+      entity: "category",
+      operation: "upsert",
+      id: categoryId,
+      payload: { name_ar: localCategory.name_ar, sort_order: localCategory.sort_order, created_at: localCategory.created_at },
+      queued_at: new Date().toISOString(),
+    });
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("menu_updated"));
+    return localCategory;
   },
 
   async deleteCategory(id: string): Promise<void> {
-    const localCats = getLocal<Record<string, Category>>(LOCAL_CATEGORIES_KEY, {});
-    delete localCats[id];
-    setLocal(LOCAL_CATEGORIES_KEY, localCats);
+    const localCategories = getLocal<Record<string, Category>>(LOCAL_CATEGORIES_KEY, {});
+    delete localCategories[id];
+    setLocal(LOCAL_CATEGORIES_KEY, localCategories);
 
-    const localDeleted = getLocal<string[]>(LOCAL_DELETED_CATS_KEY, []);
-    if (!localDeleted.includes(id)) {
-      localDeleted.push(id);
-      setLocal(LOCAL_DELETED_CATS_KEY, localDeleted);
-    }
+    const deleted = getLocal<string[]>(LOCAL_DELETED_CATS_KEY, []);
+    if (!deleted.includes(id)) deleted.push(id);
+    setLocal(LOCAL_DELETED_CATS_KEY, deleted);
 
-    try {
-      await supabase.from("menu_categories").delete().eq("id", id);
-    } catch (e) {
-      console.warn("Supabase category delete failed (using local fallback):", e);
+    if (!isBrowserOffline()) {
+      try {
+        const { error } = await supabase.from("menu_categories").delete().eq("id", id);
+        if (error) throw error;
+        removeMenuSyncOperation("category", id);
+      } catch (error) {
+        console.warn("[MenuSync] Category deletion saved locally and queued:", error);
+        enqueueMenuSync({
+          entity: "category",
+          operation: "delete",
+          id,
+          payload: {},
+          queued_at: new Date().toISOString(),
+        });
+      }
+    } else {
+      enqueueMenuSync({
+        entity: "category",
+        operation: "delete",
+        id,
+        payload: {},
+        queued_at: new Date().toISOString(),
+      });
     }
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("menu_updated"));
   },
 
   async upsertMenuItem(payload: Partial<MenuItem>, id?: string): Promise<MenuItem> {
+    const itemId = id || generateLocalRecordId();
     const trackingMode =
       payload.inventory_tracking ||
       (Array.isArray(payload.ingredients) && payload.ingredients.length > 0
@@ -411,91 +647,13 @@ export const menuService = {
       quick_options: payload.quick_options || [],
       prep_instructions: payload.prep_instructions || null,
       allergens: payload.allergens || [],
+      created_at: payload.created_at || new Date().toISOString(),
     };
 
-    let resultItem: any = null;
-
-    try {
-      if (id) {
-        const { data, error } = await supabase
-          .from("menu_items")
-          .update(formattedPayload)
-          .eq("id", id)
-          .select()
-          .single();
-        if (error) throw error;
-        resultItem = data;
-      } else {
-        const { data, error } = await supabase
-          .from("menu_items")
-          .insert(formattedPayload)
-          .select()
-          .single();
-        if (error) throw error;
-        resultItem = data;
-      }
-    } catch (err: any) {
-      if (isRLSorPermissionError(err)) {
-        console.warn("Supabase RLS policy blocked write, persisting item locally.", err);
-      } else {
-        const isSchemaError =
-          err?.code === "42703" ||
-          err?.code === "PGRST204" ||
-          err?.message?.includes("ingredients") ||
-          err?.message?.includes("inventory_tracking") ||
-          err?.message?.includes("requires_oven") ||
-          err?.message?.includes("quick_options") ||
-          err?.message?.includes("prep_instructions") ||
-          err?.message?.includes("allergens") ||
-          err?.message?.includes("column") ||
-          err?.message?.includes("schema cache");
-
-        if (isSchemaError) {
-          console.warn("Schema cache missing columns in Supabase. Trying fallback write.", err);
-          const fallbackPayload = { ...formattedPayload };
-          delete fallbackPayload.ingredients;
-          delete fallbackPayload.inventory_tracking;
-          delete fallbackPayload.requires_oven;
-          delete fallbackPayload.badge;
-          delete fallbackPayload.additions;
-          delete fallbackPayload.quick_options;
-          delete fallbackPayload.prep_instructions;
-          delete fallbackPayload.allergens;
-
-          try {
-            if (id) {
-              const { data, error } = await supabase
-                .from("menu_items")
-                .update(fallbackPayload)
-                .eq("id", id)
-                .select()
-                .single();
-              if (error) throw error;
-              resultItem = data;
-            } else {
-              const { data, error } = await supabase
-                .from("menu_items")
-                .insert(fallbackPayload)
-                .select()
-                .single();
-              if (error) throw error;
-              resultItem = data;
-            }
-          } catch (fallbackErr: any) {
-            console.warn("Fallback DB write also failed, storing locally:", fallbackErr);
-          }
-        } else {
-          console.warn("Supabase write failed, falling back to local storage:", err);
-        }
-      }
-    }
-
-    // Save local copy / overrides regardless so UI always succeeds
-    const itemId =
-      id ||
-      resultItem?.id ||
-      `item_local_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const localItems = getLocal<Record<string, MenuItem>>(LOCAL_ITEMS_KEY, {});
+    const previous = localItems[itemId];
     const finalItem: MenuItem = {
+      ...previous,
       id: itemId,
       name_ar: formattedPayload.name_ar,
       price: formattedPayload.price,
@@ -506,67 +664,63 @@ export const menuService = {
       inventory_tracking: trackingMode,
       ingredients: formattedPayload.ingredients,
       badge: formattedPayload.badge,
-      additions: formattedPayload.additions || [],
-      quick_options: formattedPayload.quick_options || [],
-      prep_instructions: formattedPayload.prep_instructions || null,
-      allergens: formattedPayload.allergens || [],
-      created_at: resultItem?.created_at || new Date().toISOString(),
+      additions: formattedPayload.additions,
+      quick_options: formattedPayload.quick_options,
+      prep_instructions: formattedPayload.prep_instructions,
+      allergens: formattedPayload.allergens,
+      created_at: previous?.created_at || formattedPayload.created_at,
     };
-
-    // Save in local storage
-    const localItems = getLocal<Record<string, MenuItem>>(LOCAL_ITEMS_KEY, {});
     localItems[itemId] = finalItem;
     setLocal(LOCAL_ITEMS_KEY, localItems);
 
     const localRecipes = getLocal<Record<string, any[]>>(LOCAL_RECIPES_KEY, {});
     localRecipes[itemId] = formattedPayload.ingredients;
     setLocal(LOCAL_RECIPES_KEY, localRecipes);
-
     const localTracking = getLocal<Record<string, string>>(LOCAL_TRACKING_KEY, {});
     localTracking[itemId] = trackingMode;
     setLocal(LOCAL_TRACKING_KEY, localTracking);
 
-    // Keep recipe DB tables in sync if DB item exists
-    if (resultItem?.id) {
-      try {
-        const { data: recipe, error: recError } = await (supabase as any)
-          .from("recipes")
-          .upsert(
-            {
-              menu_item_id: resultItem.id,
-              notes: formattedPayload.prep_instructions || "وصفة مضافة من لوحة التحكم",
-            },
-            { onConflict: "menu_item_id" },
-          )
-          .select("id")
-          .single();
+    enqueueMenuSync({
+      entity: "menu_item",
+      operation: "upsert",
+      id: itemId,
+      payload: formattedPayload,
+      queued_at: new Date().toISOString(),
+    });
 
-        if (!recError && recipe) {
-          await (supabase as any).from("recipe_ingredients").delete().eq("recipe_id", recipe.id);
-          const ingredients = formattedPayload.ingredients || [];
-          if (ingredients.length > 0) {
-            const rows = ingredients.map((ing: any) => ({
-              recipe_id: recipe.id,
-              inventory_id: ing.inventory_id,
-              quantity: Number(ing.weight || ing.quantity || 0),
-              weight: Number(ing.weight || ing.quantity || 0),
-              unit: ing.unit || "pcs",
-              optional: ing.optional || false,
-              waste_percent: ing.waste_percent ? Number(ing.waste_percent) : null,
-              notes: ing.notes || null,
-            }));
-            await (supabase as any).from("recipe_ingredients").insert(rows);
+    if (!isBrowserOffline()) {
+      try {
+        let { error } = await (supabase as any)
+          .from("menu_items")
+          .upsert({ id: itemId, ...formattedPayload }, { onConflict: "id" });
+        if (error) {
+          const fallbackPayload = { id: itemId, ...formattedPayload };
+          for (const key of [
+            "ingredients",
+            "inventory_tracking",
+            "requires_oven",
+            "badge",
+            "additions",
+            "quick_options",
+            "prep_instructions",
+            "allergens",
+          ]) {
+            delete fallbackPayload[key];
           }
+          const fallback = await (supabase as any)
+            .from("menu_items")
+            .upsert(fallbackPayload, { onConflict: "id" });
+          error = fallback.error;
         }
-      } catch (recErr) {
-        console.error("Error syncing recipe DB tables:", recErr);
+        if (error) throw error;
+        await syncMenuRecipeToSupabase(itemId, formattedPayload);
+        removeMenuSyncOperation("menu_item", itemId);
+      } catch (error) {
+        console.warn("[MenuSync] Menu item saved locally and queued:", error);
       }
     }
 
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("menu_updated"));
-    }
-
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("menu_updated"));
     return finalItem;
   },
 
@@ -578,59 +732,93 @@ export const menuService = {
     const localRecipes = getLocal<Record<string, any[]>>(LOCAL_RECIPES_KEY, {});
     delete localRecipes[id];
     setLocal(LOCAL_RECIPES_KEY, localRecipes);
-
     const localTracking = getLocal<Record<string, string>>(LOCAL_TRACKING_KEY, {});
     delete localTracking[id];
     setLocal(LOCAL_TRACKING_KEY, localTracking);
 
     const localDeleted = getLocal<string[]>(LOCAL_DELETED_ITEMS_KEY, []);
-    if (!localDeleted.includes(id)) {
-      localDeleted.push(id);
-      setLocal(LOCAL_DELETED_ITEMS_KEY, localDeleted);
-    }
+    if (!localDeleted.includes(id)) localDeleted.push(id);
+    setLocal(LOCAL_DELETED_ITEMS_KEY, localDeleted);
 
-    if (typeof window !== "undefined") {
-      window.dispatchEvent(new Event("menu_updated"));
-    }
+    enqueueMenuSync({
+      entity: "menu_item",
+      operation: "delete",
+      id,
+      payload: {},
+      queued_at: new Date().toISOString(),
+    });
 
-    try {
-      // Find recipe linked to this menu item
-      const { data: recipes } = await (supabase as any)
-        .from("recipes")
-        .select("id")
-        .eq("menu_item_id", id);
-
-      if (recipes && recipes.length > 0) {
-        for (const rec of recipes) {
-          await (supabase as any).from("recipe_ingredients").delete().eq("recipe_id", rec.id);
+    if (!isBrowserOffline()) {
+      try {
+        const { data: recipes, error: recipesError } = await (supabase as any)
+          .from("recipes")
+          .select("id")
+          .eq("menu_item_id", id);
+        if (recipesError) throw recipesError;
+        for (const recipe of recipes || []) {
+          const { error } = await (supabase as any)
+            .from("recipe_ingredients")
+            .delete()
+            .eq("recipe_id", recipe.id);
+          if (error) throw error;
         }
-        await (supabase as any).from("recipes").delete().eq("menu_item_id", id);
+        const { error: recipeDeleteError } = await (supabase as any)
+          .from("recipes")
+          .delete()
+          .eq("menu_item_id", id);
+        if (recipeDeleteError) throw recipeDeleteError;
+        const { error } = await supabase.from("menu_items").delete().eq("id", id);
+        if (error) throw error;
+        removeMenuSyncOperation("menu_item", id);
+      } catch (error) {
+        console.warn("[MenuSync] Menu item deletion saved locally and queued:", error);
       }
-
-      await supabase.from("menu_items").delete().eq("id", id);
-    } catch (e) {
-      console.warn("Supabase menu item delete failed (using local fallback):", e);
     }
+
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("menu_updated"));
   },
 
   async toggleMenuItemAvailability(id: string, isAvailable: boolean): Promise<void> {
     const localItems = getLocal<Record<string, MenuItem>>(LOCAL_ITEMS_KEY, {});
-    if (localItems[id]) {
-      localItems[id].is_available = isAvailable;
+    const existing = localItems[id] || REAL_MENU_ITEMS.find((item) => item.id === id);
+    if (existing) {
+      localItems[id] = { ...existing, is_available: isAvailable };
       setLocal(LOCAL_ITEMS_KEY, localItems);
     }
 
-    try {
-      const { error } = await supabase
-        .from("menu_items")
-        .update({ is_available: isAvailable })
-        .eq("id", id);
+    enqueueMenuSync({
+      entity: "menu_item",
+      operation: "availability",
+      id,
+      payload: { is_available: isAvailable },
+      queued_at: new Date().toISOString(),
+    });
 
-      if (error) {
-        console.warn("Supabase toggle availability error, saved locally:", error);
+    if (!isBrowserOffline()) {
+      try {
+        const { error } = await supabase
+          .from("menu_items")
+          .update({ is_available: isAvailable })
+          .eq("id", id);
+        if (error) throw error;
+        removeMenuSyncOperation("menu_item", id);
+      } catch (error) {
+        console.warn("[MenuSync] Availability change saved locally and queued:", error);
       }
-    } catch (e) {
-      console.warn("Failed to update availability on Supabase:", e);
     }
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("menu_updated"));
+  },
+
+  async flushPendingMenuSync(): Promise<number> {
+    return flushQueuedMenuMutations();
   },
 };
+
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => {
+    void flushQueuedMenuMutations();
+  });
+  window.addEventListener("restocash-flush-menu-sync", () => {
+    void flushQueuedMenuMutations();
+  });
+}
