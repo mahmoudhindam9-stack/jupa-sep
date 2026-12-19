@@ -543,6 +543,7 @@ class GitHubUpdateService {
               cache: "no-store",
             });
             const rebuildData = await rebuildRes.json().catch(() => ({}));
+
             if (!rebuildRes.ok || rebuildData?.error) {
               const detail = rebuildData?.error || rebuildData?.message || "HTTP " + rebuildRes.status;
               return {
@@ -581,8 +582,8 @@ class GitHubUpdateService {
           }
         }
       } else if (this.isVercelHostedWeb()) {
-        // Browser clients cannot replace the Vercel deployment from JavaScript.
-        // They may refresh only after Vercel has published the GitHub main build.
+        // Browser JavaScript cannot deploy source code to Vercel.
+        // It can only refresh once Vercel has deployed the latest GitHub main build.
         const deployed = await this.fetchHostedBuildMeta();
         if (!deployed) {
           return {
@@ -597,6 +598,7 @@ class GitHubUpdateService {
           this.getStatus().latestVersion || CURRENT_VERSION,
           deployed.version,
         );
+
         if (deploymentState.deploymentPending) {
           this.saveCachedInfo({
             ...this.currentInfo,
@@ -615,36 +617,15 @@ class GitHubUpdateService {
           return {
             success: false,
             message:
-              `موقع Vercel ما زال على الإصدار v${deployed.version}، وهو نفس الإصدار المفتوح حالياً. لم يتم العثور على نشر أحدث لإعادة تحميله.`,
-          };
-        }
-
-        this.saveCachedInfo({
-            ...this.currentInfo,
-            deploymentVersion: deployed.version,
-            deploymentBuildId: deployed.buildId,
-            deploymentPending: true,
-            deploymentStatusUnknown: false,
-          });
-          return {
-            success: false,
-            message: `GitHub يحتوي على الإصدار v${latestVersion}، لكن Vercel ما زال ينشر v${deployed.version}. لم يُنشر تحديث main بعد؛ لن أعيد تحميل النسخة القديمة أو أبلغك بنجاح غير حقيقي.`,
-          };
-        }
-
-        if (!isNewerVersion(deployed.version, CURRENT_VERSION)) {
-          return {
-            success: false,
-            message:
-              `موقع Vercel ما زال على الإصدار v${deployed.version}، وهو نفس الإصدار المفتوح حالياً. لم يتم العثور على نشر أحدث لإعادة تحميله.`,
+              `موقع Vercel ما زال على الإصدار v${deployed.version}، ولا يوجد إصدار أحدث منشور لإعادة تحميله.`,
           };
         }
 
         this.saveCachedInfo({
           ...this.currentInfo,
+          ...deploymentState,
           deploymentVersion: deployed.version,
           deploymentBuildId: deployed.buildId,
-          deploymentPending: false,
           deploymentStatusUnknown: false,
         });
         await flushAllLocalDataBeforeUpdate();
@@ -670,7 +651,9 @@ class GitHubUpdateService {
       if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
         try {
           const registrations = await navigator.serviceWorker.getRegistrations();
-          await Promise.all(registrations.map((registration) => registration.update().catch(() => {})));
+          await Promise.all(
+            registrations.map((registration) => registration.update().catch(() => {})),
+          );
         } catch (error) {
           console.warn("Service worker update check failed:", error);
         }
