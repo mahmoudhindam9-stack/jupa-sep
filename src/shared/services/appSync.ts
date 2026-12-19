@@ -55,6 +55,7 @@ let lastLinkedProfileUserId = "";
 let lastFocusCloudSyncAt = 0;
 let hasLocalUnsyncedMutation = false;
 let activeCloudSyncPromise: Promise<any> | null = null;
+let backgroundCloudSyncQueued = false;
 let manualCloudSyncQueued = false;
 let consecutiveCloudSyncFailures = 0;
 let nextBackgroundCloudSyncAt = 0;
@@ -78,6 +79,7 @@ export function resetCloudSyncCaches(): void {
   lastCloudSessionUserId = "";
   lastLinkedProfileUserId = "";
   hasLocalUnsyncedMutation = false;
+  backgroundCloudSyncQueued = false;
   manualCloudSyncQueued = false;
   consecutiveCloudSyncFailures = 0;
   nextBackgroundCloudSyncAt = 0;
@@ -1972,7 +1974,12 @@ async function performCloudSync(options?: { manual?: boolean }) {
  */
 export function syncNowWithCloud(options?: { manual?: boolean }): Promise<any> {
   if (activeCloudSyncPromise) {
-    if (options?.manual) manualCloudSyncQueued = true;
+    if (options?.manual) {
+      manualCloudSyncQueued = true;
+      backgroundCloudSyncQueued = true;
+    } else if (hasLocalUnsyncedMutation || hasPendingOfflineChanges()) {
+      backgroundCloudSyncQueued = true;
+    }
     return activeCloudSyncPromise;
   }
 
@@ -1994,6 +2001,7 @@ export function syncNowWithCloud(options?: { manual?: boolean }): Promise<any> {
     let nextOptions = options;
     let result: any;
     do {
+      backgroundCloudSyncQueued = false;
       manualCloudSyncQueued = false;
       try {
         result = await performCloudSync(nextOptions);
@@ -2020,7 +2028,7 @@ export function syncNowWithCloud(options?: { manual?: boolean }): Promise<any> {
       }
 
       nextOptions = manualCloudSyncQueued ? { manual: true } : undefined;
-    } while (manualCloudSyncQueued);
+    } while (backgroundCloudSyncQueued);
 
     return result;
   };
@@ -2028,10 +2036,12 @@ export function syncNowWithCloud(options?: { manual?: boolean }): Promise<any> {
   const tracked = run().finally(() => {
     activeCloudSyncPromise = null;
     // Cover a manual click at the completion boundary without starting parallel work.
-    if (manualCloudSyncQueued) {
+    if (backgroundCloudSyncQueued || manualCloudSyncQueued) {
+      const queuedAsManual = manualCloudSyncQueued;
+      backgroundCloudSyncQueued = false;
       manualCloudSyncQueued = false;
-      void syncNowWithCloud({ manual: true }).catch((error) => {
-        console.warn("[AppSync] Queued manual cloud sync failed:", error);
+      void syncNowWithCloud({ manual: queuedAsManual }).catch((error) => {
+        console.warn("[AppSync] Queued follow-up cloud sync failed:", error);
       });
     }
   });
