@@ -142,6 +142,7 @@ describe("POS Multi-Currency Cash Settlement (USD/SSP Split & Cross-Currency Cha
 
 describe("ERP Store Multi-Currency Drawers & Pre-4/12 Cleanup", () => {
   beforeEach(() => {
+    erpStore.state.production_golive_reset_2026_12_06 = false; // explicit first-run fixture only
     erpStore.wipeAllFinancialTransactionsToZero(false);
   });
 
