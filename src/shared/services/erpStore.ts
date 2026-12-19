@@ -659,7 +659,7 @@ export class ERPStore {
           if (
             dt.id !== "tr-admin-usd" &&
             !deletedTreasuryIds.has(dt.id) &&
-            !loadedTreasuries.some((lt) => lt.id === dt.id || lt.deleted)
+            !loadedTreasuries.some((lt) => lt.id === dt.id)
           )
             loadedTreasuries.push({ ...dt });
         });
