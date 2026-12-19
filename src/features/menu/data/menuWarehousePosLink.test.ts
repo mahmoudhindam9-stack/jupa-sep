@@ -228,6 +228,7 @@ describe("Menu Recipes ↔ Warehouse Stock ↔ POS Sale & Refund Linking", () =>
     expect(dupRestoreRes.skippedNotDeducted).toBe(true);
     expect(getKitchenQty(INV_AZAM)).toBeCloseTo(20, 4);
     expect(getKitchenQty(INV_SODA)).toBeCloseTo(30, 4);
+  });
 
   it("keeps custom menu edits and recipes locally queued while offline", async () => {
     Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
@@ -327,6 +328,5 @@ describe("Menu Recipes ↔ Warehouse Stock ↔ POS Sale & Refund Linking", () =>
           .find((row) => row.inventory_id === inventoryId)?.quantity || 0,
       ),
     ).toBe(10);
-  });
   });
 });
