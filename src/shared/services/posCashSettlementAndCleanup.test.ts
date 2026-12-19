@@ -147,21 +147,22 @@ describe("ERP Store Multi-Currency Drawers & Pre-4/12 Cleanup", () => {
   });
 
   it("updates restaurant USD & SSP cash containers accurately on cross-currency change without double-counting total revenue", () => {
-    const tr = erpStore.getState().treasuries.find((t) => t.id === "tr-1");
+    const tr = erpStore.getState().treasuries.find(
+      (t) => t.id === "tr-1" || t.linked_to_restaurant || String(t.name_ar || "").includes("الكاشير"),
+    );
     expect(tr).toBeDefined();
-    if (tr) {
-      tr.balance = 0;
-      tr.available_balance = 0;
-      if (!tr.containers) {
-        tr.containers = [
-          { id: "cnt-cash-usd", name: "USD Cash", currency: "USD", balance: 0 },
-          { id: "cnt-cash-ssp", name: "SSP Cash", currency: "SSP", balance: 0 },
-        ];
-      } else {
-        tr.containers.forEach((c) => {
-          c.balance = 0;
-        });
-      }
+    if (!tr) return;
+    tr.balance = 0;
+    tr.available_balance = 0;
+    if (!tr.containers) {
+      tr.containers = [
+        { id: "cnt-cash-usd", name: "USD Cash", currency: "USD", balance: 0 },
+        { id: "cnt-cash-ssp", name: "SSP Cash", currency: "SSP", balance: 0 },
+      ];
+    } else {
+      tr.containers.forEach((c) => {
+        c.balance = 0;
+      });
     }
 
     const settlement = calculatePosCashSettlement({
@@ -180,12 +181,12 @@ describe("ERP Store Multi-Currency Drawers & Pre-4/12 Cleanup", () => {
       "cash",
       "BR-001",
       "USD",
-      "tr-1",
+      tr.id,
       "cnt-cash-usd",
       settlement,
     );
 
-    const updatedTr = erpStore.getState().treasuries.find((t) => t.id === "tr-1")!;
+    const updatedTr = erpStore.getState().treasuries.find((t) => t.id === tr.id)!;
     const usdCnt = updatedTr.containers?.find((c) => c.id === "cnt-cash-usd");
     const sspCnt = updatedTr.containers?.find((c) => c.id === "cnt-cash-ssp");
 
