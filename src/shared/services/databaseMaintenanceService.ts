@@ -421,7 +421,6 @@ export function compactLocalErpState(cutoffDate: string): {
   const summary = erpStore.purgeOperationsBeforeDate(cutoffDate, { save: false });
   let removed = summary.totalRemoved;
 
-  const state = erpStore.state as any;
   // Keep audit history intact; it is required to investigate financial changes.
   // Preserve gate scan history for security and operational audits.
   // Keep every voided journal snapshot; it is part of the financial audit trail.
