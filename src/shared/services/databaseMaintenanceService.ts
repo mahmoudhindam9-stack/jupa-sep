@@ -423,48 +423,16 @@ export function compactLocalErpState(cutoffDate: string): {
   let removed = summary.totalRemoved;
 
   const state = erpStore.state as any;
-  if (Array.isArray(state.auditLogs) && state.auditLogs.length > 100) {
-    removed += state.auditLogs.length - 100;
-    state.auditLogs = state.auditLogs.slice(0, 100);
-  }
+  // Keep audit history intact; it is required to investigate financial changes.
   if (Array.isArray(state.gateScanLogs) && state.gateScanLogs.length > 100) {
     removed += state.gateScanLogs.length - 100;
     state.gateScanLogs = state.gateScanLogs.slice(0, 100);
   }
-  if (Array.isArray(state.deletedJournalEntries) && state.deletedJournalEntries.length > 25) {
-    removed += state.deletedJournalEntries.length - 25;
-    state.deletedJournalEntries = state.deletedJournalEntries.slice(0, 25);
-  }
+  // Keep every voided journal snapshot; it is part of the financial audit trail.
 
-  // Prune old shift audit logs in localStorage
-  try {
-    removed += shiftAuditService.purgeLocalLogsBeforeDate(cutoffDate);
-  } catch {
-    // ignore
-  }
+  // Preserve HR and shift audit history during local database maintenance.
 
-  // Cap cached pos_local_orders to the latest 100 entries on/after cutoff
-  if (typeof window !== "undefined") {
-    try {
-      const rawOrders = window.localStorage.getItem("pos_local_orders");
-      if (rawOrders) {
-        const parsed = JSON.parse(rawOrders);
-        if (Array.isArray(parsed)) {
-          const cutoffTs = Date.parse(`${cutoffDate}T00:00:00.000Z`);
-          const kept = parsed
-            .filter((o: any) => {
-              const ts = Date.parse(o?.created_at || o?.updated_at || "");
-              return !Number.isFinite(ts) || ts >= cutoffTs;
-            })
-            .slice(0, 100);
-          removed += Math.max(0, parsed.length - kept.length);
-          window.localStorage.setItem("pos_local_orders", JSON.stringify(kept));
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
+  // Preserve the local POS order cache; it can contain completed sales and receipts.
 
   erpStore.saveState();
   const bytesAfter = analyzeLocalErpStateSize().totalBytes;
@@ -523,7 +491,8 @@ export async function executeDatabaseMaintenanceCleanup(
         p_purge_all_shift_logs: Boolean(options.purgeAllShiftLogs),
         p_purge_orders: Boolean(options.purgeOldOrders),
         p_purge_inventory_tx: Boolean(options.purgeOldInventoryTx),
-        p_purge_journals: Boolean(options.purgeOldJournals),
+        // Financial journal history is append-only; never ask the cleanup RPC to delete it.
+        p_purge_journals: false,
         p_purge_studio_history: Boolean(options.purgeOldStudioHistory),
         p_purge_order_feedback: Boolean(options.purgeOldOrderFeedback),
       },
@@ -604,12 +573,8 @@ export async function executeDatabaseMaintenanceCleanup(
     }
 
     if (options.purgeOldJournals) {
-      options.onProgress?.("جاري حذف قيود اليومية القديمة...");
-      const res = await deleteRowsInBatches("journal_entries", (q) =>
-        q.lt("created_at", cutoffIso),
-      );
-      cloudDeletedByTable.journal_entries = res.deleted;
-      if (res.error) warnings.push(`journal_entries: ${res.error}`);
+      warnings.push("حذف قيود اليومية معطل حفاظاً على السجل المالي؛ لم تُحذف أي قيود.");
+      cloudDeletedByTable.journal_entries = 0;
     }
 
     if (options.purgeOldOrderFeedback) {
@@ -724,12 +689,7 @@ export function generateReclaimSpaceSql(options: {
   );
 
   if (options.purgeOldJournals !== false) {
-    lines.push(
-      `  IF to_regclass('public.journal_lines') IS NOT NULL AND to_regclass('public.journal_entries') IS NOT NULL THEN`,
-      `    DELETE FROM public.journal_lines WHERE journal_entry_id IN (SELECT id FROM public.journal_entries WHERE created_at < '${cutoffIso}');`,
-      `    DELETE FROM public.journal_entries WHERE created_at < '${cutoffIso}';`,
-      `  END IF;`,
-    );
+    lines.push(`-- Financial journal deletion is disabled; preserve journal_entries and journal_lines.`);
   }
 
   if (options.purgeOldStudioHistory !== false) {
