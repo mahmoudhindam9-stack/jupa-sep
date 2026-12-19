@@ -202,6 +202,61 @@ describe("global ERP snapshot conflict safety", () => {
     expect(restored.treasuries.some((item: any) => item.id === "treasury-1" && item.deleted)).toBe(true);
   });
 
+  it("keeps a deleted treasury ledger account inactive through direct account edits", () => {
+    const previousState = erpStore.state;
+    const fresh = erpStore.getDefaultState() as any;
+    fresh.treasuries = [
+      {
+        id: "archived-treasury",
+        account_code: "13010156",
+        deleted: true,
+        balance: 635000,
+      },
+    ];
+    fresh.accounts = [
+      {
+        code: "13010156",
+        name_ar: "خزينة سوداني مؤرشفة",
+        type: "asset",
+        level: 4,
+        parent_code: "13010",
+        balance: 635000,
+        initial_balance: 0,
+        status: "inactive",
+        system_binding: "cash_treasury",
+      },
+    ];
+    erpStore.state = fresh;
+
+    try {
+      erpStore.updateAccountStatus("13010156", "active");
+      expect(erpStore.state.accounts[0].status).toBe("inactive");
+
+      erpStore.updateAccount("13010156", {
+        name_ar: "خزينة مؤرشفة بعد تعديل الاسم",
+        status: "active",
+      });
+      expect(erpStore.state.accounts[0].status).toBe("inactive");
+
+      expect(() =>
+        erpStore.updateAccount("13010156", { code: "13010999" }),
+      ).toThrow("لا يمكن تغيير كود حساب خزينة مؤرشفة");
+
+      // A code that is also referenced by an active treasury is not globally archived.
+      erpStore.state.treasuries.push({
+        id: "active-treasury-same-code",
+        account_code: "13010156",
+        deleted: false,
+        balance: 0,
+      } as any);
+      erpStore.updateAccountStatus("13010156", "active");
+      expect(erpStore.state.accounts[0].status).toBe("active");
+    } finally {
+      erpStore.state = previousState;
+      localStorage.removeItem("erp_store_state");
+    }
+  });
+
   it("retains soft-deleted treasury rows when older local tombstones meet the cloud snapshot", async () => {
     const deletedAt = Date.parse("2026-12-16T10:00:00.000Z");
     const localTombstones = Object.fromEntries(
