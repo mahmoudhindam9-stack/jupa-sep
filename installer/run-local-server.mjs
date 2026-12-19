@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import http from "node:http";
+import net from "node:net";
 import https from "node:https";
 import fs from "node:fs";
 import os from "node:os";
@@ -1506,6 +1507,38 @@ async function scanFromPhysicalScanner(options = {}) {
   }
 }
 
+
+function isPrivateCashDrawerIPv4(host) {
+  if (net.isIP(host) !== 4) return false;
+  const [first, second] = host.split(".").map(Number);
+  return (
+    first === 10 ||
+    (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168)
+  );
+}
+
+function sendNetworkCashDrawerPulse(host, port, drawerPin) {
+  return new Promise((resolve) => {
+    const socket = net.createConnection({ host, port });
+    let settled = false;
+    const finish = (ok, error = "") => {
+      if (settled) return;
+      settled = true;
+      if (!ok) socket.destroy();
+      resolve({ ok, error });
+    };
+
+    socket.setTimeout(3000);
+    socket.once("connect", () => {
+      const command = Buffer.from([0x1b, 0x70, drawerPin, 0x19, 0xfa]);
+      socket.end(command, () => finish(true));
+    });
+    socket.once("timeout", () => finish(false, "انتهت مهلة الاتصال بالطابعة الشبكية."));
+    socket.once("error", (error) => finish(false, error?.message || "تعذر الاتصال بالطابعة الشبكية."));
+  });
+}
+
 function handleHttpRequest(req, res) {
   const remoteIp = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
   if (remoteIp && remoteIp !== "127.0.0.1" && remoteIp !== "::1") {
@@ -1514,6 +1547,59 @@ function handleHttpRequest(req, res) {
 
   const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || `${HOST}:${PORT}`}`);
   const urlPath = parsedUrl.pathname;
+
+
+  if (urlPath === "/api/cash-drawer/open") {
+    if (remoteIp !== "127.0.0.1" && remoteIp !== "::1") {
+      res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: false, error: "هذه العملية مسموحة لتطبيق الكاشير المحلي فقط." }));
+      return;
+    }
+    if (req.method !== "POST") {
+      res.writeHead(405, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: false, error: "Method not allowed" }));
+      return;
+    }
+
+    readJsonBody(req, 4096)
+      .then((body) => {
+        const host = String(body?.host || "").trim();
+        const port = Number(body?.port || 9100);
+        const drawerPin = Number(body?.drawerPin ?? 0);
+        if (
+          !isPrivateCashDrawerIPv4(host) ||
+          !Number.isInteger(port) ||
+          port < 1 ||
+          port > 65535 ||
+          (drawerPin !== 0 && drawerPin !== 1)
+        ) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+          res.end(JSON.stringify({ ok: false, error: "إعدادات الدرج غير صحيحة. استخدم عنوان IPv4 خاص بالشبكة المحلية ومنفذًا صالحًا." }));
+          return;
+        }
+
+        return sendNetworkCashDrawerPulse(host, port, drawerPin).then((result) => {
+          res.writeHead(result.ok ? 200 : 502, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "no-store",
+          });
+          res.end(
+            JSON.stringify(
+              result.ok
+                ? { ok: true, message: "Drawer pulse sent." }
+                : { ok: false, error: result.error || "تعذر إرسال أمر فتح الدرج." },
+            ),
+          );
+        });
+      })
+      .catch((error) => {
+        if (!res.headersSent) {
+          res.writeHead(400, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        }
+        res.end(JSON.stringify({ ok: false, error: error?.message || "Invalid request body" }));
+      });
+    return;
+  }
 
   if (urlPath === "/api/health") {
     res.writeHead(200, {
