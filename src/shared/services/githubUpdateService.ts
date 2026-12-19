@@ -592,9 +592,34 @@ class GitHubUpdateService {
           };
         }
 
-        const latestVersion = normalizeVersion(this.getStatus().latestVersion || CURRENT_VERSION);
-        if (isNewerVersion(latestVersion, deployed.version)) {
+        const deploymentState = getVercelDeploymentUpdateState(
+          CURRENT_VERSION,
+          this.getStatus().latestVersion || CURRENT_VERSION,
+          deployed.version,
+        );
+        if (deploymentState.deploymentPending) {
           this.saveCachedInfo({
+            ...this.currentInfo,
+            ...deploymentState,
+            deploymentVersion: deployed.version,
+            deploymentBuildId: deployed.buildId,
+            deploymentStatusUnknown: false,
+          });
+          return {
+            success: false,
+            message: `GitHub يحتوي على الإصدار v${deploymentState.latestVersion}، لكن Vercel ما زال ينشر v${deployed.version}. لم يُنشر تحديث main بعد؛ لن أعيد تحميل النسخة القديمة أو أبلغك بنجاح غير حقيقي.`,
+          };
+        }
+
+        if (!deploymentState.hasUpdate) {
+          return {
+            success: false,
+            message:
+              `موقع Vercel ما زال على الإصدار v${deployed.version}، وهو نفس الإصدار المفتوح حالياً. لم يتم العثور على نشر أحدث لإعادة تحميله.`,
+          };
+        }
+
+        this.saveCachedInfo({
             ...this.currentInfo,
             deploymentVersion: deployed.version,
             deploymentBuildId: deployed.buildId,
