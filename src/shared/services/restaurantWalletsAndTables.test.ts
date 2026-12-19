@@ -327,6 +327,7 @@ describe("30 Restaurant Tables Completion & Bulk 6-Per-Page QR Print Layout", ()
     expect(cardMatches).toHaveLength(30);
     expect(html).toContain("Welcome to Dream Park Juba");
     expect(html).toContain("Scan to Order");
+    expect(html).toContain("https://jupa-sep.vercel.app/menu?table=1");
     expect(html).toContain('data-table-number="1"');
     expect(html).toContain('data-table-number="30"');
     expect(html).toContain("grid-template-columns: repeat(2, 1fr)");
