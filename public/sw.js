@@ -120,7 +120,7 @@ self.addEventListener("fetch", (event) => {
   const isHashedBuildAsset =
     isSameOrigin &&
     (url.pathname.startsWith("/assets/") ||
-      /\\.(?:js|css|woff2?|ttf|otf|wasm)$/.test(url.pathname));
+      /\.(?:js|css|woff2?|ttf|otf|wasm)$/.test(url.pathname));
 
   // Hashed application bundles are immutable: serve the complete precached version offline.
   if (isHashedBuildAsset) {
