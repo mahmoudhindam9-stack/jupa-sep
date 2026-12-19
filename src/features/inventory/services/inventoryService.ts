@@ -1079,7 +1079,7 @@ export const inventoryService = {
       if (orderId) {
         localWarehouseStore.unmarkOrderDeducted(orderId);
         localWarehouseStore.markOrderRestored(orderId);
-        if (isUuidOrder) {
+        if (isUuidOrder && !isOffline) {
           try {
             await (supabase as any)
               .from("orders")
