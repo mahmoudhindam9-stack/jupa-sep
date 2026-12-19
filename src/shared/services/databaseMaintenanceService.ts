@@ -369,212 +369,46 @@ export async function inspectDatabaseUsage(cutoffDateInput?: string): Promise<Da
  * Deletes rows from a Supabase table in small batches (200 IDs at a time)
  * so large cleanups never hit PostgREST's 10-second HTTP timeout.
  */
-async function deleteRowsInBatches(
-  table: string,
-  applyFilter: (q: any) => any,
-  options?: { batchSize?: number; maxBatches?: number; onBatch?: (deletedSoFar: number) => void },
-): Promise<{ deleted: number; error?: string }> {
-  const batchSize = options?.batchSize || 200;
-  const maxBatches = options?.maxBatches || 40;
-  let totalDeleted = 0;
-
-  for (let i = 0; i < maxBatches; i++) {
-    let selectQuery = (supabase as any).from(table).select("id").limit(batchSize);
-    selectQuery = applyFilter(selectQuery);
-    const { data: rows, error: selErr } = await selectQuery;
-    if (selErr) {
-      return { deleted: totalDeleted, error: selErr.message || String(selErr) };
-    }
-    if (!Array.isArray(rows) || rows.length === 0) {
-      break;
-    }
-
-    const ids = rows.map((r: any) => r?.id).filter((id: any) => id !== undefined && id !== null);
-    if (ids.length === 0) break;
-
-    const { error: delErr } = await (supabase as any).from(table).delete().in("id", ids);
-    if (delErr) {
-      return { deleted: totalDeleted, error: delErr.message || String(delErr) };
-    }
-
-    totalDeleted += ids.length;
-    options?.onBatch?.(totalDeleted);
-
-    if (ids.length < batchSize) {
-      break;
-    }
-  }
-
-  return { deleted: totalDeleted };
-}
-
 /**
  * Compacts bulky unbounded local arrays (audit logs, gate scan logs, local POS order cache,
  * deleted journal trash) while preserving active business records and master catalogs.
  */
-export function compactLocalErpState(cutoffDate: string): {
+/**
+ * Data-retention policy: local compaction is disabled because old local orders,
+ * audit events, and voided journal snapshots may still be needed for recovery.
+ * Kept as a compatibility export; it performs no writes or deletions.
+ */
+export function compactLocalErpState(_cutoffDate: string): {
   removed: number;
   bytesBefore: number;
   bytesAfter: number;
 } {
-  const bytesBefore = analyzeLocalErpStateSize().totalBytes;
-  const summary = erpStore.purgeOperationsBeforeDate(cutoffDate, { save: false });
-  let removed = summary.totalRemoved;
-
-  // Keep audit history intact; it is required to investigate financial changes.
-  // Preserve gate scan history for security and operational audits.
-  // Keep every voided journal snapshot; it is part of the financial audit trail.
-
-  // Preserve HR and shift audit history during local database maintenance.
-
-  // Preserve the local POS order cache; it can contain completed sales and receipts.
-
-  erpStore.saveState();
-  const bytesAfter = analyzeLocalErpStateSize().totalBytes;
-  return { removed, bytesBefore, bytesAfter };
+  const bytes = analyzeLocalErpStateSize().totalBytes;
+  return { removed: 0, bytesBefore: bytes, bytesAfter: bytes };
 }
 
+/**
+ * Historical cleanup is disabled. This compatibility method intentionally ignores
+ * all purge flags and never writes to localStorage, IndexedDB, Supabase tables, or RPCs.
+ */
 export async function executeDatabaseMaintenanceCleanup(
   options: DatabaseCleanupOptions,
 ): Promise<DatabaseCleanupResult> {
   const cutoffDate = normalizeCleanupCutoffDate(options.cutoffDate);
-  const cutoffIso = `${cutoffDate}T00:00:00.000Z`;
-  const warnings: string[] = [];
-  const cloudDeletedByTable: Record<string, number> = {};
-  let cloudDeletedTotal = 0;
-  let usedRpc = false;
-  let databaseMbAfter: number | null = null;
-
-  const bytesBefore = analyzeLocalErpStateSize().totalBytes;
-  let localRemoved = 0;
-  let localBytesAfter = bytesBefore;
-
-  if (options.purgeLocalHistory) {
-    options.onProgress?.("جاري ضغط وتنظيف السجلات القديمة محلياً...");
-    const localRes = compactLocalErpState(cutoffDate);
-    localRemoved = localRes.removed;
-    localBytesAfter = localRes.bytesAfter;
-  }
-
-  const {
-    data: { session },
-  } = await supabase.auth.getSession();
-
-  if (!session?.user?.id) {
-    warnings.push("لا توجد جلسة Supabase مسجلة الدخول — تم التنظيف محلياً فقط.");
-    return {
-      success: true,
-      usedRpc: false,
-      cutoffDate,
-      localRemoved,
-      localBytesBefore: bytesBefore,
-      localBytesAfter,
-      cloudDeletedTotal: 0,
-      cloudDeletedByTable,
-      databaseMbAfter: null,
-      warnings,
-    };
-  }
-
-  // 1. Try server-side admin RPC first (fastest, bypasses RLS & batch limits)
-  options.onProgress?.("جاري تنفيذ تنظيف قاعدة البيانات السحابية...");
-  try {
-    const { data: rpcRes, error: rpcErr } = await (supabase as any).rpc(
-      "admin_purge_old_database_data",
-      {
-        p_cutoff: cutoffIso,
-        // Preserve HR history, orders, inventory transactions, and financial journals.
-        p_purge_all_shift_logs: false,
-        p_purge_orders: false,
-        p_purge_inventory_tx: false,
-        p_purge_journals: false,
-        p_purge_studio_history: Boolean(options.purgeOldStudioHistory),
-        p_purge_order_feedback: Boolean(options.purgeOldOrderFeedback),
-      },
-    );
-
-    if (!rpcErr && rpcRes && typeof rpcRes === "object") {
-      usedRpc = true;
-      cloudDeletedByTable.shift_audit_logs = Number(rpcRes.deleted_shift_logs || 0);
-      cloudDeletedByTable.orders = Number(rpcRes.deleted_orders || 0);
-      cloudDeletedByTable.inventory_transactions = Number(
-        rpcRes.deleted_inventory_transactions || 0,
-      );
-      cloudDeletedByTable.warehouse_transfers = Number(rpcRes.deleted_warehouse_transfers || 0);
-      cloudDeletedByTable.journal_entries = Number(rpcRes.deleted_journal_entries || 0);
-      cloudDeletedByTable.studio_history = Number(rpcRes.deleted_studio_history || 0);
-      cloudDeletedByTable.order_feedback = Number(rpcRes.deleted_order_feedback || 0);
-      cloudDeletedByTable.erp_store_state_default = Number(
-        rpcRes.deleted_default_state_row || 0,
-      );
-      cloudDeletedTotal = Number(rpcRes.total_deleted || 0);
-      databaseMbAfter =
-        rpcRes.database_mb_after !== undefined && rpcRes.database_mb_after !== null
-          ? Number(rpcRes.database_mb_after)
-          : null;
-    }
-  } catch {
-    usedRpc = false;
-  }
-
-  // 2. Fallback to safe chunked batch deletes if RPC is not installed yet
-  if (!usedRpc) {
-    if (options.purgeAllShiftLogs || options.purgeShiftLogBloat) {
-      warnings.push("حذف سجلات الموارد البشرية والورديات معطل للحفاظ على سجل التدقيق.");
-      cloudDeletedByTable.shift_audit_logs = 0;
-    }
-
-    if (options.purgeOldOrders) {
-      warnings.push("حذف الطلبات القديمة معطل للحفاظ على سجل المبيعات.");
-      cloudDeletedByTable.orders = 0;
-    }
-
-    if (options.purgeOldInventoryTx) {
-      warnings.push("حذف حركات المخزون القديمة معطل للحفاظ على سجل حركة الأصناف.");
-      cloudDeletedByTable.inventory_transactions = 0;
-    }
-
-    if (options.purgeOldJournals) {
-      warnings.push("حذف قيود اليومية معطل حفاظاً على السجل المالي؛ لم تُحذف أي قيود.");
-      cloudDeletedByTable.journal_entries = 0;
-    }
-
-    if (options.purgeOldOrderFeedback) {
-      const res = await deleteRowsInBatches("order_feedback", (q) =>
-        q.lt("created_at", cutoffIso),
-      );
-      cloudDeletedByTable.order_feedback = res.deleted;
-      if (res.error && !res.error.toLowerCase().includes("does not exist")) {
-        warnings.push(`order_feedback: ${res.error}`);
-      }
-    }
-
-    if (options.purgeOldStudioHistory) {
-      const res = await deleteRowsInBatches("studio_history", (q) =>
-        q.lt("published_at", cutoffIso),
-      );
-      cloudDeletedByTable.studio_history = res.deleted;
-      if (res.error && !res.error.toLowerCase().includes("does not exist")) {
-        warnings.push(`studio_history: ${res.error}`);
-      }
-    }
-
-    // Retain every erp_store_state row, including the legacy default snapshot, for recovery.
-
-    cloudDeletedTotal = Object.values(cloudDeletedByTable).reduce((sum, n) => sum + Number(n || 0), 0);
-  }
-
+  const bytes = analyzeLocalErpStateSize().totalBytes;
   return {
-    success: warnings.length === 0 || cloudDeletedTotal > 0 || localRemoved > 0,
-    usedRpc,
+    success: true,
+    usedRpc: false,
     cutoffDate,
-    localRemoved,
-    localBytesBefore: bytesBefore,
-    localBytesAfter,
-    cloudDeletedTotal,
-    cloudDeletedByTable,
-    databaseMbAfter,
-    warnings,
+    localRemoved: 0,
+    localBytesBefore: bytes,
+    localBytesAfter: bytes,
+    cloudDeletedTotal: 0,
+    cloudDeletedByTable: {},
+    databaseMbAfter: null,
+    warnings: [
+      "تم تعطيل الحذف والتنظيف التلقائي بالكامل لحماية سجل النظام. لم يتم حذف أي سجل.",
+    ],
   };
 }
 
@@ -582,7 +416,11 @@ export async function executeDatabaseMaintenanceCleanup(
  * Generates a self-contained SQL script for Supabase SQL Editor that deletes old/bloated
  * rows and runs VACUUM (FULL, ANALYZE) to immediately shrink physical disk size.
  */
-export function generateReclaimSpaceSql(options: {
+/**
+ * Generates a read-only storage report SQL snippet. It never deletes rows,
+ * truncates tables, changes schemas, or compacts away historical records.
+ */
+export function generateReclaimSpaceSql(_options: {
   cutoffDate?: string;
   purgeAllShiftLogs?: boolean;
   purgeOldOrders?: boolean;
@@ -591,72 +429,15 @@ export function generateReclaimSpaceSql(options: {
   purgeOldStudioHistory?: boolean;
   purgeOldOrderFeedback?: boolean;
 }): string {
-  const cutoffDate = normalizeCleanupCutoffDate(options.cutoffDate);
-  const cutoffIso = `${cutoffDate}T00:00:00Z`;
-  const lines: string[] = [
-    `-- ============================================================================`,
-    `-- Dream Park / Restocash — Supabase Disk Space Reclamation & Cleanup Script`,
-    `-- Cutoff date: ${cutoffDate} (preserves master data & records >= ${cutoffDate})`,
-    `-- Paste into Supabase SQL Editor and click RUN`,
-    `-- ============================================================================`,
-    ``,
-    `-- 1. Clean bloated & old shift_audit_logs`,
-  ];
-
-  lines.push(`-- HR/shift audit deletion is disabled; preserve shift_audit_logs.`);
-
-  if (options.purgeOldOrders !== false) {
-    lines.push(`-- Order deletion is disabled; preserve public.orders sales history.`);
-  }
-
-  if (options.purgeOldInventoryTx !== false) {
-    lines.push(`-- Inventory transaction deletion is disabled; preserve public.inventory_transactions.`);
-  }
-
-  lines.push(
-    ``,
-    `-- 4. Clean optional non-financial studio/review history only`,
-    `DO $$`,
-    `BEGIN`,
-  );
-
-  if (options.purgeOldJournals !== false) {
-    lines.push(`-- Financial journal deletion is disabled; preserve journal_entries and journal_lines.`);
-  }
-
-  if (options.purgeOldStudioHistory !== false) {
-    lines.push(
-      `  IF to_regclass('public.studio_history') IS NOT NULL THEN`,
-      `    DELETE FROM public.studio_history WHERE id NOT IN (SELECT id FROM public.studio_history ORDER BY published_at DESC NULLS LAST, id DESC LIMIT 10);`,
-      `  END IF;`,
-    );
-  }
-
-  if (options.purgeOldOrderFeedback !== false) {
-    lines.push(
-      `  IF to_regclass('public.order_feedback') IS NOT NULL THEN`,
-      `    DELETE FROM public.order_feedback WHERE created_at < '${cutoffIso}';`,
-      `  END IF;`,
-    );
-  }
-
-  lines.push(
-    `  -- Preserve warehouse transfers and all erp_store_state snapshots; no deletes are issued.`,
-    `END $$;`,
-    ``,
-    `-- 5. IMMEDIATELY reclaim physical disk space on PostgreSQL (fixes >0.5 GB limit)`,
-    `VACUUM (FULL, ANALYZE) public.shift_audit_logs;`,
-    `VACUUM (FULL, ANALYZE) public.erp_store_state;`,
-    `VACUUM (FULL, ANALYZE) public.orders;`,
-    `VACUUM (FULL, ANALYZE) public.inventory_transactions;`,
-    ``,
-    `-- 6. Show new database & top table sizes`,
-    `SELECT`,
-    `  pg_size_pretty(pg_database_size(current_database())) AS total_database_size,`,
-    `  (SELECT pg_size_pretty(pg_total_relation_size('public.shift_audit_logs'))) AS shift_audit_logs_size,`,
-    `  (SELECT pg_size_pretty(pg_total_relation_size('public.erp_store_state'))) AS erp_store_state_size,`,
-    `  (SELECT pg_size_pretty(pg_total_relation_size('public.orders'))) AS orders_size;`,
-  );
-
-  return lines.join("\n");
+  return [
+    "-- READ ONLY: no DELETE, TRUNCATE, DROP, or VACUUM operations are included.",
+    "SELECT",
+    "  pg_size_pretty(pg_database_size(current_database())) AS total_database_size,",
+    "  (SELECT pg_size_pretty(pg_total_relation_size('public.erp_store_state'))) AS erp_store_state_size,",
+    "  (SELECT pg_size_pretty(pg_total_relation_size('public.journal_entries'))) AS journal_entries_size,",
+    "  (SELECT pg_size_pretty(pg_total_relation_size('public.journal_lines'))) AS journal_lines_size,",
+    "  (SELECT pg_size_pretty(pg_total_relation_size('public.orders'))) AS orders_size,",
+    "  (SELECT pg_size_pretty(pg_total_relation_size('public.inventory_transactions'))) AS inventory_transactions_size,",
+    "  (SELECT pg_size_pretty(pg_total_relation_size('public.shift_audit_logs'))) AS shift_audit_logs_size;",
+  ].join("\\n");
 }
