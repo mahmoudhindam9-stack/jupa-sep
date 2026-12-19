@@ -5,6 +5,7 @@ import { translator } from "./translationService";
 describe("Employee Custody (صرف وتسوية عهد الموظفين)", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    erpStore.state.production_golive_reset_2026_12_06 = false; // explicit first-run fixture only
     erpStore.wipeAllFinancialTransactionsToZero(true);
   });
 
