@@ -84,6 +84,7 @@ import {
   Tag,
   Globe,
   Volume2,
+  ShieldCheck,
 } from "lucide-react";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
