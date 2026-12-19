@@ -22,6 +22,26 @@ const LOCAL_RECIPES_KEY = "local_menu_ingredients";
 const LOCAL_TRACKING_KEY = "local_inventory_tracking";
 const OFFLINE_MENU_SYNC_QUEUE_KEY = "restocash_offline_menu_sync_v1";
 
+function getLocal<T>(key: string, fallback: T): T {
+  if (typeof localStorage === "undefined") return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function setLocal<T>(key: string, value: T): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (error) {
+    console.error(`[MenuSync] Could not save local key ${key}:`, error);
+  }
+}
+
 type PendingMenuSyncOperation = {
   entity: "category" | "menu_item";
   operation: "upsert" | "delete" | "availability";
