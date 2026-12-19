@@ -20,6 +20,7 @@ import { Button } from "@/components/ui/button";
 import {
   Banknote,
   CreditCard,
+  DoorOpen,
   FileSpreadsheet,
   Loader2,
   Minus,
@@ -53,7 +54,10 @@ import { RestaurantShiftLauncherModal } from "@/components/restaurant/Restaurant
 import { RestaurantShiftClosingReportModal } from "@/components/restaurant/RestaurantShiftClosingReportModal";
 import { RestaurantCashierTreasuryModal } from "@/components/restaurant/RestaurantCashierTreasuryModal";
 import { printerService } from "@/shared/services/printerService";
-import { openCashDrawerForCompletedSale } from "@/shared/services/cashDrawerService";
+import {
+  openCashDrawerForCompletedSale,
+  openNetworkCashDrawerManually,
+} from "@/shared/services/cashDrawerService";
 import { buildDreamParkJubaLogoSvg } from "@/shared/utils/dreamParkLogo";
 import * as XLSX from "xlsx";
 import { useSettings, translations } from "@/hooks/use-settings";
@@ -224,9 +228,38 @@ function Index() {
     formatPrice,
   } = useSettings();
   const { toast } = useToast();
+  const [isOpeningCashDrawer, setIsOpeningCashDrawer] = useState(false);
   const t = translations[lang];
 
   const queryClient = useQueryClient();
+  const handleManualCashDrawerOpen = async () => {
+    if (isOpeningCashDrawer) return;
+    setIsOpeningCashDrawer(true);
+    try {
+      const result = await openNetworkCashDrawerManually();
+      if (result.success) {
+        toast({
+          title: lang === "ar" ? "تم إرسال أمر فتح الدرج" : "Cash drawer signal sent",
+          description: result.message,
+        });
+      } else {
+        toast({
+          title: lang === "ar" ? "تعذر فتح الدرج" : "Could not open cash drawer",
+          description: result.message,
+          variant: "destructive",
+        });
+      }
+    } catch (error: any) {
+      toast({
+        title: lang === "ar" ? "تعذر فتح الدرج" : "Could not open cash drawer",
+        description: error?.message || (lang === "ar" ? "حدث خطأ أثناء إرسال الإشارة." : "The signal could not be sent."),
+        variant: "destructive",
+      });
+    } finally {
+      setIsOpeningCashDrawer(false);
+    }
+  };
+
   const [mounted, setMounted] = useState(false);
   const [erpState, setErpState] = useState(() => erpStore.getState());
   const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
@@ -1920,6 +1953,17 @@ function Index() {
                 </span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={handleManualCashDrawerOpen}
+              disabled={isOpeningCashDrawer}
+              data-testid="restaurant-open-cash-drawer"
+              className="inline-flex items-center gap-1.5 bg-amber-950/90 hover:bg-amber-900 border border-amber-700/80 rounded-xl px-3 h-9 transition text-xs font-bold text-amber-200 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <DoorOpen size={14} className="text-amber-400 shrink-0" />
+              <span>{isOpeningCashDrawer ? (lang === "ar" ? "جارٍ الإرسال..." : "Sending...") : (lang === "ar" ? "فتح الدرج" : "Open Drawer")}</span>
+            </button>
 
             <button
               type="button"
