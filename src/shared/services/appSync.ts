@@ -797,7 +797,15 @@ export function applyIncomingErpPayload(
 
     const archivedTreasuryAccountCodes = new Set(
       (mergedTreasuries || [])
-        .filter((treasury: any) => treasury?.deleted && treasury?.account_code)
+        .filter(
+          (treasury: any) =>
+            treasury?.deleted &&
+            treasury?.account_code &&
+            !(mergedTreasuries || []).some(
+              (candidate: any) =>
+                candidate?.account_code === treasury.account_code && !candidate?.deleted,
+            ),
+        )
         .map((treasury: any) => String(treasury.account_code)),
     );
     const normalizedAccounts = (mergedAccounts || []).map((account: any) =>
