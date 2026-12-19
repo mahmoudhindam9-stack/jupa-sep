@@ -20,7 +20,7 @@ if ! is_running; then
     fi
   done
 else
-  curl -fsS --max-time 4 "${APP_URL}/api/check-update" >/dev/null 2>&1 &
+  # Server already running: do not pull or replace source files automatically.
 fi
 
 # 1. Preferred: Launch built-in standalone Electron desktop window (NO external browser required — works on Linux & FydeOS)
