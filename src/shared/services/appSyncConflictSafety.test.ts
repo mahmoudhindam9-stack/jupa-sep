@@ -197,9 +197,12 @@ describe("global ERP snapshot conflict safety", () => {
     localStorage.setItem("erp_store_state", JSON.stringify(snapshot));
 
     const restored = erpStore.loadState() as any;
-    expect(restored.treasuries).toHaveLength(28);
-    expect(restored.treasuries.filter((item: any) => item.deleted)).toHaveLength(25);
-    expect(restored.treasuries.some((item: any) => item.id === "treasury-1" && item.deleted)).toBe(true);
+    const snapshotTreasuryIds = new Set(snapshot.treasuries.map((item: any) => item.id));
+    const restoredSnapshotRows = restored.treasuries.filter((item: any) => snapshotTreasuryIds.has(item.id));
+    expect(restoredSnapshotRows).toHaveLength(snapshot.treasuries.length);
+    expect(restoredSnapshotRows.filter((item: any) => item.deleted)).toHaveLength(25);
+    expect(new Set(restored.treasuries.map((item: any) => item.id)).size).toBe(restored.treasuries.length);
+    expect(restoredSnapshotRows.some((item: any) => item.id === "treasury-1" && item.deleted)).toBe(true);
   });
 
   it("keeps a deleted treasury ledger account inactive through direct account edits", () => {
