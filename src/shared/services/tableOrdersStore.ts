@@ -108,15 +108,11 @@ class TableOrdersStore {
         this.loadState();
         this.notify();
       });
-      window.addEventListener("online", () => {
-        void this.flushOfflineOrderQueue();
-      });
+      // The app-level sync coordinator emits this only after it has read the latest
+      // confirmed cloud snapshot. Do not flush the order outbox on a raw online event.
       window.addEventListener("restocash-flush-offline-orders", () => {
         void this.flushOfflineOrderQueue();
       });
-      setTimeout(() => {
-        void this.flushOfflineOrderQueue();
-      }, 1500);
     }
   }
 
@@ -163,6 +159,16 @@ class TableOrdersStore {
 
   public async flushOfflineOrderQueue(): Promise<number> {
     if (this.isFlushingOfflineQueue) return 0;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return 0;
+
+    // Never replay queued POS writes without a restored, authenticated cloud session.
+    try {
+      const { data } = await supabase.auth.getSession();
+      if (!data?.session?.user?.id) return 0;
+    } catch {
+      return 0;
+    }
+
     const queue = this.getOfflineQueue();
     if (queue.length === 0) return 0;
 
