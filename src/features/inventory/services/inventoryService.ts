@@ -288,9 +288,9 @@ export const inventoryService = {
           (item) => item && !isLegacyDefaultInventoryItem(item),
         );
         if (sanitized.length > 0) {
-          localWarehouseStore.saveInventory(sanitized);
+          localWarehouseStore.applyRemoteSnapshot({ warehouseInventoryItems: sanitized });
           syncExtendedInventoryMetadataFromStocktake();
-          return sanitized;
+          return localWarehouseStore.getInventory();
         }
       }
     } catch {
@@ -309,8 +309,8 @@ export const inventoryService = {
         .order("name");
       if (error) throw error;
       if (data && data.length > 0) {
-        localWarehouseStore.saveWarehouses(data as Warehouse[]);
-        return data as Warehouse[];
+        localWarehouseStore.applyRemoteSnapshot({ warehouses: data as Warehouse[] });
+        return localWarehouseStore.getWarehouses();
       }
     } catch {
       // Fallback
@@ -953,11 +953,24 @@ export const inventoryService = {
     items: any[],
     orderNumber: number,
   ): Promise<{ success: boolean; error?: string; skippedNotDeducted?: boolean }> {
-    const OPERATIONAL_WH = await this.getOperationalWarehouseId();
+    const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+    const OPERATIONAL_WH = isOffline
+      ? (() => {
+          const warehouses = localWarehouseStore.getWarehouses();
+          const kitchen = warehouses.find(
+            (warehouse) =>
+              warehouse.is_active !== false &&
+              (warehouse.name.includes("الفرن") ||
+                warehouse.name.includes("مطبخ") ||
+                warehouse.name.toLowerCase().includes("kitchen")),
+          );
+          return kitchen?.id || warehouses[0]?.id || "wh-sub-kitchen";
+        })()
+      : await this.getOperationalWarehouseId();
     try {
       const isUuidOrder = Boolean(orderId && /^[0-9a-fA-F-]{36}$/.test(orderId));
       let dbDeducted: boolean | null = null;
-      if (isUuidOrder) {
+      if (isUuidOrder && !isOffline) {
         try {
           const { data: orderRow } = await (supabase as any)
             .from("orders")
@@ -983,7 +996,7 @@ export const inventoryService = {
 
       const menuItems = await menuService.getMenuItems();
       const menuMap = Object.fromEntries(menuItems.map((m) => [m.id, m]));
-      const allInv = await this.getInventory();
+      const allInv = isOffline ? localWarehouseStore.getInventory() : await this.getInventory();
       const allInvMap = Object.fromEntries(allInv.map((i) => [i.id, i]));
       const invByName = new Map(allInv.map((i) => [i.name_ar.trim(), i]));
 
