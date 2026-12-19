@@ -168,41 +168,18 @@ export class ERPStore {
         /* IndexedDB will persist the cleaned state. */
       }
     }
-    if (!this.state.park_sales_hard_zero_reset_v4_2026_09_03) {
-      this.state.parkShifts = [];
-      this.state.parkActiveShift = null;
-      this.state.parkTicketTransactions = [];
-      if (this.state.parkOperationalTreasuries) {
-        this.state.parkOperationalTreasuries.forEach((t: any) => {
-          t.balance = 0;
-        });
-      }
-      if (this.state.journalEntries) {
-        this.state.journalEntries = this.state.journalEntries.filter((je: any) => {
-          const desc = String(je.description || "");
-          const ref = String(je.reference || "");
-          return (
-            !desc.includes("تذاكر الحديقة") &&
-            !desc.includes("إغلاق وردية تذاكر") &&
-            !desc.includes("ترحيل خزينة تذاكر") &&
-            !ref.startsWith("PK-") &&
-            !ref.startsWith("REF-PK-") &&
-            !ref.startsWith("SH-")
-          );
-        });
-      }
-      this.state.park_sales_hard_zero_reset_v4_2026_09_03 = true;
-      this.saveState();
-      this.saveToIDB(this.state);
-    }
-    if (!this.state.financial_transactions_zero_reset_2026_10_26) {
-      this.wipeAllFinancialTransactionsToZero(false);
-      this.state.financial_transactions_zero_reset_2026_10_26 = true;
-      this.saveState();
-      this.saveToIDB(this.state);
-    }
+    // Legacy reset flags are compatibility metadata only. Missing flags on an older
+    // EXE/local snapshot must never trigger deletion or zeroing of existing business data.
+    this.state.park_sales_hard_zero_reset_v4_2026_09_03 = true;
+    this.state.financial_transactions_zero_reset_2026_10_26 = true;
     if (!this.state.production_golive_reset_2026_12_06) {
-      this.applyProductionGoLiveReset({ save: true });
+      this.state.production_golive_reset_2026_12_06 = true;
+      this.state.productionResetEpoch = Math.max(
+        Number(this.state.productionResetEpoch || 0),
+        PRODUCTION_GOLIVE_RESET_EPOCH,
+      );
+      this.saveState();
+      this.saveToIDB(this.state);
     }
     const isInternalSyncShift = (s: any): boolean => {
       if (!s || typeof s !== "object") return false;
@@ -259,7 +236,7 @@ export class ERPStore {
       this.state.restaurantActiveShift = null;
       this.saveState();
     }
-    this.deduplicateSalesTreasuryTransactions(false);
+    // Keep all historical sales/treasury records intact during startup.
     this.recalculateAccountBalances();
     this.syncAllCashierOperationalWalletsWithActiveSafes({ autoMatch: true, save: false });
     this.initIndexedDB();
@@ -370,28 +347,28 @@ export class ERPStore {
           getReq.onsuccess = () => {
             if (getReq.result) {
               const idbState = getReq.result;
-              const currentResetEpoch = Number(
-                this.state.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH,
+              // Missing legacy markers are not evidence that stored data should be reset.
+              // Upgrade marker metadata in-place and keep the actual IndexedDB snapshot.
+              let compatibilityMetadataChanged = false;
+              for (const key of [
+                "financial_transactions_zero_reset_2026_10_26",
+                "park_sales_hard_zero_reset_v4_2026_09_03",
+                "production_golive_reset_2026_12_06",
+              ]) {
+                if (idbState[key] !== true) {
+                  idbState[key] = true;
+                  compatibilityMetadataChanged = true;
+                }
+              }
+              const safeIdbEpoch = Math.max(
+                Number(idbState.productionResetEpoch || 0),
+                PRODUCTION_GOLIVE_RESET_EPOCH,
               );
-              const idbResetEpoch = Number(idbState.productionResetEpoch || 0);
-              if (
-                !idbState.production_golive_reset_2026_12_06 ||
-                idbResetEpoch < currentResetEpoch
-              ) {
-                this.saveToIDB(this.state);
-                return;
+              if (Number(idbState.productionResetEpoch || 0) !== safeIdbEpoch) {
+                idbState.productionResetEpoch = safeIdbEpoch;
+                compatibilityMetadataChanged = true;
               }
-              // Retired destructive one-time resets. Older EXE/IndexedDB copies may not
-              // have these compatibility flags; set the flags without clearing financial
-              // history, payroll, sales, treasuries, or balances.
-              if (!idbState.financial_transactions_zero_reset_2026_10_26) {
-                idbState.financial_transactions_zero_reset_2026_10_26 = true;
-                this.saveToIDB(idbState);
-              }
-              if (!idbState.park_sales_hard_zero_reset_v4_2026_09_03) {
-                idbState.park_sales_hard_zero_reset_v4_2026_09_03 = true;
-                this.saveToIDB(idbState);
-              }
+              if (compatibilityMetadataChanged) this.saveToIDB(idbState);
 
               const cleanedIdbEmployees = ensureEmployeesWithUniqueCodes(idbState.employees);
               idbState.employees = cleanedIdbEmployees;
@@ -419,18 +396,17 @@ export class ERPStore {
                 this.saveToIDB(idbState);
               }
 
-              if (Array.isArray(idbState.auditLogs)) {
-                idbState.auditLogs = idbState.auditLogs
-                  .filter((l: any) => l && l.action !== "تحديث صلاحيات مستخدم")
-                  .slice(0, 150);
-              }
+              // Preserve the complete audit trail from the desktop vault.
 
               const idbEntriesCount = idbState.journalEntries?.length || 0;
               const currentEntriesCount = this.state.journalEntries?.length || 0;
               const idbUpdated = idbState._updatedAt || 0;
               const currentUpdated = this.state._updatedAt || 0;
 
-              if (idbEntriesCount > currentEntriesCount || idbUpdated > currentUpdated) {
+              const hasLocalErpSnapshot =
+                typeof window !== "undefined" &&
+                Boolean(window.localStorage?.getItem("erp_store_state"));
+              if (!hasLocalErpSnapshot || idbEntriesCount > currentEntriesCount || idbUpdated > currentUpdated) {
                 const isSyncShift = (s: any) => {
                   if (!s || typeof s !== "object") return false;
                   const id = String(s.id || "").trim();
@@ -454,11 +430,7 @@ export class ERPStore {
                   ...this.getDefaultState(),
                   ...idbState,
                   employees: cleanedIdbEmployees,
-                  auditLogs: Array.isArray(idbState.auditLogs)
-                    ? idbState.auditLogs
-                        .filter((l: any) => l && l.action !== "تحديث صلاحيات مستخدم")
-                        .slice(0, 150)
-                    : [],
+                  auditLogs: Array.isArray(idbState.auditLogs) ? idbState.auditLogs : [],
                   users: ensureCurrentManagedUsers(idbState.users, cleanedIdbEmployees),
                   currentUser: ensureCurrentManagedUsers(idbState.users, cleanedIdbEmployees).some(
                     (user: any) =>
@@ -472,9 +444,7 @@ export class ERPStore {
                     ? idbState.currentUser
                     : "",
                   legacy_users_purged_2026_10_10: true,
-                  parkShifts: idbState.park_sales_hard_zero_reset_v4_2026_09_03
-                    ? cleanedIdbShifts
-                    : [],
+                  parkShifts: cleanedIdbShifts,
                   parkActiveShift:
                     idbState.park_sales_hard_zero_reset_v4_2026_09_03 &&
                     !isSyncShift(idbState.parkActiveShift)
@@ -484,13 +454,10 @@ export class ERPStore {
                   restaurantActiveShift: isSyncShift(idbState.restaurantActiveShift)
                     ? null
                     : idbState.restaurantActiveShift || null,
-                  parkTicketTransactions: idbState.park_sales_hard_zero_reset_v4_2026_09_03
-                    ? idbState.parkTicketTransactions || []
-                    : [],
+                  parkTicketTransactions: idbState.parkTicketTransactions || [],
                   park_sales_hard_zero_reset_v4_2026_09_03: true,
                 };
                 this.syncMallShops(false);
-                this.deduplicateSalesTreasuryTransactions(false);
                 this.recalculateAccountBalances();
                 this.saveState();
                 this.saveToIDB(this.state);
@@ -532,16 +499,10 @@ export class ERPStore {
     if (raw)
       try {
         const parsed = JSON.parse(raw);
-        if (!parsed.wipe_all_users_clean_2026_10_12_v4) {
-          parsed.users = [];
-          parsed.currentUser = "";
-          parsed.wipe_all_users_clean_2026_10_12_v4 = true;
-        }
-        if (Array.isArray(parsed.auditLogs)) {
-          parsed.auditLogs = parsed.auditLogs
-            .filter((l: any) => l && l.action !== "تحديث صلاحيات مستخدم")
-            .slice(0, 150);
-        }
+        // The old one-time user bootstrap marker is metadata only. Preserve valid
+        // users and their links when an older EXE opens an existing ERP snapshot.
+        parsed.wipe_all_users_clean_2026_10_12_v4 = true;
+        // Preserve audit history during state loading; maintenance is not a deletion path.
         let treasuries =
           parsed.treasuries?.map((t) => {
             const currency = t.currency;
@@ -556,33 +517,6 @@ export class ERPStore {
               deleted: !!t.deleted,
             };
           }) || DEFAULT_TREASURIES;
-        const t225 = treasuries.find((t) => t.name_ar && t.name_ar.includes("225"));
-        if (t225) {
-          treasuries = treasuries.filter((t) => t.id !== t225.id);
-          if (parsed.treasuryTransactions)
-            parsed.treasuryTransactions = parsed.treasuryTransactions.filter(
-              (tx) => tx.treasury_id !== t225.id,
-            );
-        }
-        treasuries = treasuries.filter(
-          (t) => t.id !== "tr-300" && t.name_ar !== "300" && !t.name_ar?.includes("300"),
-        );
-        treasuries = treasuries.filter(
-          (t) =>
-            t.id !== "tr-admin-usd" &&
-            t.name_ar !== "خزينة الإدارة دولار" &&
-            t.name_ar !== "خزينة دولار الإدارة" &&
-            !t.name_ar?.includes("الإدارة دولار") &&
-            !t.name_ar?.includes("دولار الإدارة"),
-        );
-        if (parsed.treasuryTransactions)
-          parsed.treasuryTransactions = parsed.treasuryTransactions.filter(
-            (tx) => tx.treasury_id !== "tr-admin-usd",
-          );
-        if (parsed.treasuryTransactions)
-          parsed.treasuryTransactions.forEach((tx) => {
-            if (tx.treasury_id === "tr-300") tx.treasury_id = "tr-1";
-          });
         const defaultSalesContainers = [
           {
             id: "cnt-cash-egp",
@@ -652,15 +586,14 @@ export class ERPStore {
 
         treasuries = treasuries.filter((t) => t && t.id && !deletedTreasuryIds.has(String(t.id)));
 
-        const validSalesContainerIds = new Set(defaultSalesContainers.map((c) => c.id));
-        let mainCashier = treasuries.find(
+        const mainCashier = treasuries.find(
           (t) =>
             t.id === "tr-1" ||
             t.linked_to_restaurant ||
             (t.name_ar && t.name_ar.includes("الكاشير")),
         );
         if (!mainCashier && !deletedTreasuryIds.has("tr-1")) {
-          mainCashier = {
+          treasuries.push({
             id: "tr-1",
             branch_id: "branch-1",
             name_ar: "خزينة الكاشير",
@@ -676,31 +609,19 @@ export class ERPStore {
             status: "active",
             deleted: false,
             containers: defaultSalesContainers,
-          };
-          treasuries.push(mainCashier);
-        } else if (mainCashier) {
-          mainCashier.id = "tr-1";
-          mainCashier.name_ar = "خزينة الكاشير";
-          mainCashier.linked_to_restaurant = true;
-          mainCashier.deleted = false;
-          mainCashier.currency = "MULTI";
-          const cleanedContainers = (mainCashier.containers || []).filter((c) =>
-            validSalesContainerIds.has(c.id),
-          );
-          defaultSalesContainers.forEach((dc) => {
-            if (!cleanedContainers.some((c) => c.id === dc.id)) cleanedContainers.push({ ...dc });
           });
-          mainCashier.containers = cleanedContainers;
+        } else if (mainCashier) {
+          // Retain the stored treasury ID, balances, and every existing currency container.
+          const existingContainers = Array.isArray(mainCashier.containers)
+            ? [...mainCashier.containers]
+            : [];
+          defaultSalesContainers.forEach((container) => {
+            if (!existingContainers.some((item) => item.id === container.id)) {
+              existingContainers.push({ ...container });
+            }
+          });
+          mainCashier.containers = existingContainers;
         }
-        treasuries.forEach((t) => {
-          if (t.id !== "tr-1") t.linked_to_restaurant = false;
-        });
-        const seenTreasuryIds = /* @__PURE__ */ new Set();
-        treasuries = treasuries.filter((t) => {
-          if (!t.id || seenTreasuryIds.has(t.id) || deletedTreasuryIds.has(String(t.id))) return false;
-          seenTreasuryIds.add(t.id);
-          return true;
-        });
         const loadedAccounts =
           parsed.accounts !== void 0 && Array.isArray(parsed.accounts)
             ? parsed.accounts
@@ -746,9 +667,13 @@ export class ERPStore {
             }
           }
         });
-        const isGoLiveClean = parsed.production_golive_reset_2026_12_06 === true;
-        const isFreshFinancialStart =
-          parsed.financial_transactions_zero_reset_2026_10_26 === true && isGoLiveClean;
+        // A present ERP snapshot is an existing production dataset. Missing legacy
+        // reset markers must never trigger balance zeroing or transaction-array clearing.
+        const isGoLiveClean = true;
+        const isFreshFinancialStart = true;
+        parsed.production_golive_reset_2026_12_06 = true;
+        parsed.financial_transactions_zero_reset_2026_10_26 = true;
+        parsed.park_sales_hard_zero_reset_v4_2026_09_03 = true;
         if (!isFreshFinancialStart) {
           loadedTreasuries.forEach((t) => {
             t.balance = 0;
@@ -913,19 +838,14 @@ export class ERPStore {
               ? parsed.parkCustomers
               : DEFAULT_PARK_CUSTOMERS,
           parkOperationalTreasuries: this.ensureParkOperationalTreasuriesList(
-            isFreshFinancialStart && parsed.park_sales_hard_zero_reset_v4_2026_09_03
-              ? parsed.parkOperationalTreasuries
-              : (parsed.parkOperationalTreasuries || []).map((t: any) => ({ ...t, balance: 0 })),
+            parsed.parkOperationalTreasuries,
             parsed.treasuries,
           ),
           restaurantOperationalTreasuries: this.ensureRestaurantOperationalTreasuriesList(
             parsed.restaurantOperationalTreasuries,
           ),
-          parkTicketTransactions: isFreshFinancialStart && parsed.park_sales_hard_zero_reset_v4_2026_09_03
-            ? parsed.parkTicketTransactions || []
-            : [],
-          parkShifts: isFreshFinancialStart && parsed.park_sales_hard_zero_reset_v4_2026_09_03
-            ? (parsed.parkShifts || []).filter((s: any) => {
+          parkTicketTransactions: parsed.parkTicketTransactions || [],
+          parkShifts: (parsed.parkShifts || []).filter((s: any) => {
                 const id = String(s?.id || "").trim();
                 const num = String(s?.shift_number || s?.auto_shift_number || "").trim().toUpperCase();
                 const cashier = String(s?.cashier_name || "").trim().toLowerCase();
@@ -939,15 +859,12 @@ export class ERPStore {
                     num !== "GLOBAL_USERS_DIRECTORY_SYNC_V1" &&
                     cashier !== "usersdirectorysync",
                 );
-              })
-            : [],
-          parkActiveShift: isFreshFinancialStart && parsed.park_sales_hard_zero_reset_v4_2026_09_03
-            ? parsed.parkActiveShift &&
+              }),
+          parkActiveShift: parsed.parkActiveShift &&
               String(parsed.parkActiveShift.id || "").trim() !== "GLOBAL_USERS_DIRECTORY_SYNC_V1" &&
               String(parsed.parkActiveShift.shift_number || "").trim().toUpperCase() !== "USERS_DIRECTORY_SYNC"
               ? parsed.parkActiveShift
-              : null
-            : null,
+              : null,
           park_sales_hard_zero_reset_v4_2026_09_03: true,
           park_shifts_v2_hard_reset_2026_09_03: true,
           park_shifts_cleared_2026_09_03_clean: true,
@@ -988,7 +905,11 @@ export class ERPStore {
   }
 
   wipeAllFinancialTransactionsToZero(save: boolean = true) {
-    // 1. General ledger & accounting
+    if (this.state.production_golive_reset_2026_12_06 === true) {
+      console.error("[ERPStore] Refused a repeated financial reset after production Go-Live.");
+      return false;
+    }
+    // 1. First-run only: General ledger & accounting
     this.state.journalEntries = [];
     (this.state as any).deletedJournalEntries = [];
     this.state.vouchers = [];
@@ -1078,27 +999,8 @@ export class ERPStore {
   }
 
   clearAllJournalEntries() {
-    this.state.journalEntries = [];
-    if (Array.isArray(this.state.treasuryTransactions)) {
-      this.state.treasuryTransactions = this.state.treasuryTransactions.filter(
-        (tx) =>
-          !tx.id?.startsWith("tx-import-") &&
-          !tx.related_entity_id?.startsWith("ORACLE-") &&
-          !tx.related_entity_id?.startsWith("je-"),
-      );
-    }
-    this.state.accounts.forEach((a) => {
-      a.balance = Number(a.initial_balance || 0);
-    });
-    this.recalculateAccountBalances();
-    this.saveState();
-    this.logAction(
-      "ADMIN",
-      "مسح قيود اليومية",
-      "تم مسح جميع قيود اليومية العامة من الذاكرة بالكامل",
-      "DELETE",
-    );
-    this.notify();
+    console.error("[ERPStore] Bulk journal clearing is disabled. Use a reversal or void transaction instead.");
+    return false;
   }
 
   applyProductionGoLiveReset(options?: {
@@ -1106,9 +1008,19 @@ export class ERPStore {
     linkedUser?: Partial<SystemUser> | null;
     resetEpoch?: number;
   }) {
+    if (this.state.production_golive_reset_2026_12_06 === true) {
+      return {
+        employee: (this.state.employees || []).find(
+          (employee: any) => employee?.id === MAHMOUD_HENDAM_EMPLOYEE_ID,
+        ) || null,
+        productionResetEpoch: Number(this.state.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH),
+        skipped: true,
+      };
+    }
     const save = options?.save !== false;
 
-    // 1. Wipe all financial transactions, open shifts, orders, vouchers, journals, and balances
+    // 1. One-time first-run reset only. An already-live database is never reset again.
+    // Wipe all financial transactions, open shifts, orders, vouchers, journals, and balances
     this.wipeAllFinancialTransactionsToZero(false);
 
     // 2. Wipe HR operational history & audit logs
@@ -1280,17 +1192,8 @@ export class ERPStore {
   }
 
   deleteAllSystemData() {
-    this.applyProductionGoLiveReset({ save: false });
-    this.state.auditLogs = [];
-    this.saveState();
-    this.saveToIDB(this.state);
-    this.notify();
-
-    if (typeof window !== "undefined") {
-      setTimeout(() => {
-        window.location.reload();
-      }, 500);
-    }
+    console.error("[ERPStore] Full system deletion is disabled to preserve production data.");
+    return false;
   }
   getDefaultState() {
     const defaultMahmoud = buildLinkedMahmoudEmployee([ROOT_DEFAULT_ADMIN]);
@@ -1395,28 +1298,10 @@ export class ERPStore {
       try {
         localStorage.setItem("erp_store_state", JSON.stringify(this.state));
       } catch (err) {
-        // Attempt to save a pruned copy (removing heavy audit logs) so localStorage receives latest entries
-        try {
-          const prunedState = {
-            ...this.state,
-            auditLogs: (this.state.auditLogs || []).slice(0, 30),
-            deletedJournalEntries: (this.state.deletedJournalEntries || []).slice(0, 10),
-            mallTerminatedContractsArchive: [],
-          };
-          localStorage.setItem("erp_store_state", JSON.stringify(prunedState));
-        } catch (err2) {
-          try {
-            const ultraPrunedState = {
-              ...this.state,
-              auditLogs: [],
-              deletedJournalEntries: [],
-              mallTerminatedContractsArchive: [],
-            };
-            localStorage.setItem("erp_store_state", JSON.stringify(ultraPrunedState));
-          } catch (err3) {
-            // Full state safely persisted in IndexedDB and in-memory
-          }
-        }
+        // Do not prune or delete history to fit the browser's localStorage quota.
+        // The complete state was already queued to IndexedDB above; retain in-memory data
+        // and the desktop external vault as the authoritative local recovery copies.
+        console.warn("[ERPStore] localStorage quota prevented a full snapshot write; retained complete IndexedDB state.", err);
       }
       try {
         window.dispatchEvent(
