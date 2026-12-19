@@ -1851,8 +1851,9 @@ async function performCloudSync(options?: { manual?: boolean }) {
 
     // 1. Flush pending user changes only after the cloud snapshot is known.
     const pendingSummary = await syncPendingUserChanges().catch(() => ({
+      pendingCount: 0,
       syncedCount: 0,
-      remainingCount: 0,
+      errorCount: 0,
     }));
 
     // 2. Reconcile Users Directory & HR Employees from their cloud-backed source.
@@ -1860,7 +1861,7 @@ async function performCloudSync(options?: { manual?: boolean }) {
       options?.manual ||
       !lastLinkedProfileUserId ||
       pendingSummary.syncedCount > 0 ||
-      pendingSummary.remainingCount > 0
+      pendingSummary.pendingCount > 0
     ) {
       await syncUsersDirectoryWithDatabase().catch(() => null);
     }
