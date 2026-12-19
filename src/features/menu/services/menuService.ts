@@ -62,7 +62,7 @@ function savePendingMenuSyncQueue(queue: PendingMenuSyncOperation[]): void {
   }
 }
 
-function enqueueMenuSync(operation: PendingMenuSyncOperation): void {
+function enqueueMenuSync(operation: PendingMenuSyncOperation): string {
   const queue = readPendingMenuSyncQueue();
   const index = queue.findIndex((item) => item.entity === operation.entity && item.id === operation.id);
   const entry = { ...operation, queued_at: new Date().toISOString() };
@@ -87,11 +87,21 @@ function enqueueMenuSync(operation: PendingMenuSyncOperation): void {
     queue.push(entry);
   }
   savePendingMenuSyncQueue(queue);
+  return entry.queued_at;
 }
 
-function removeMenuSyncOperation(entity: PendingMenuSyncOperation["entity"], id: string): void {
+function removeMenuSyncOperation(
+  entity: PendingMenuSyncOperation["entity"],
+  id: string,
+  expectedQueuedAt?: string,
+): void {
   savePendingMenuSyncQueue(
-    readPendingMenuSyncQueue().filter((item) => item.entity !== entity || item.id !== id),
+    readPendingMenuSyncQueue().filter(
+      (item) =>
+        item.entity !== entity ||
+        item.id !== id ||
+        (expectedQueuedAt && item.queued_at !== expectedQueuedAt),
+    ),
   );
 }
 
@@ -151,13 +161,9 @@ async function flushQueuedMenuMutations(): Promise<number> {
   }
 
   let synced = 0;
-  const remaining: PendingMenuSyncOperation[] = [];
   for (const operation of pending) {
     try {
-      if (isBrowserOffline()) {
-        remaining.push(operation, ...pending.slice(pending.indexOf(operation) + 1));
-        break;
-      }
+      if (isBrowserOffline()) break;
 
       if (operation.entity === "category") {
         if (operation.operation === "delete") {
@@ -223,59 +229,16 @@ async function flushQueuedMenuMutations(): Promise<number> {
         await syncMenuRecipeToSupabase(operation.id, operation.payload);
       }
 
-      removeMenuSyncOperation(operation.entity, operation.id);
+      // Remove only the exact queue version that was sent. A newer edit made while
+      // the request was in flight stays queued for the next retry.
+      removeMenuSyncOperation(operation.entity, operation.id, operation.queued_at);
       synced += 1;
     } catch (error) {
       console.warn("[MenuSync] Keeping local menu change queued:", error);
-      remaining.push(operation);
     }
   }
 
-  // Preserve entries that have not yet been attempted after a connectivity drop.
-  const attemptedIds = new Set(pending.map((operation) => `${operation.entity}:${operation.id}`));
-  const latestQueue = readPendingMenuSyncQueue();
-  const newlyQueued = latestQueue.filter(
-    (operation) => !attemptedIds.has(`${operation.entity}:${operation.id}`),
-  );
-  savePendingMenuSyncQueue([...remaining, ...newlyQueued]);
   return synced;
-}
-
-
-function getLocal<T>(key: string, fallback: T): T {
-  if (typeof localStorage === "undefined") return fallback;
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch (e) {
-    console.error(`Error reading ${key} from localStorage:`, e);
-    return fallback;
-  }
-}
-
-function setLocal<T>(key: string, val: T): void {
-  if (typeof localStorage === "undefined") return;
-  try {
-    localStorage.setItem(key, JSON.stringify(val));
-  } catch (e) {
-    console.error(`Error writing ${key} to localStorage:`, e);
-  }
-}
-
-function isRLSorPermissionError(err: any): boolean {
-  if (!err) return false;
-  const code = String(err.code || "");
-  const msg = String(err.message || "").toLowerCase();
-  const status = Number(err.status || 0);
-  return (
-    code === "42501" ||
-    status === 401 ||
-    status === 403 ||
-    msg.includes("row-level security") ||
-    msg.includes("violates row-level security policy") ||
-    msg.includes("permission denied") ||
-    msg.includes("unauthorized")
-  );
 }
 
 export const menuService = {
@@ -586,7 +549,7 @@ export const menuService = {
         const confirmed = (data || localCategory) as Category;
         localCategories[categoryId] = confirmed;
         setLocal(LOCAL_CATEGORIES_KEY, localCategories);
-        removeMenuSyncOperation("category", categoryId);
+        removeMenuSyncOperation("category", categoryId, queuedAt);
         if (typeof window !== "undefined") window.dispatchEvent(new Event("menu_updated"));
         return confirmed;
       } catch (error) {
@@ -594,7 +557,7 @@ export const menuService = {
       }
     }
 
-    enqueueMenuSync({
+    const queuedAt = enqueueMenuSync({
       entity: "category",
       operation: "upsert",
       id: categoryId,
@@ -618,7 +581,7 @@ export const menuService = {
       try {
         const { error } = await supabase.from("menu_categories").delete().eq("id", id);
         if (error) throw error;
-        removeMenuSyncOperation("category", id);
+        removeMenuSyncOperation("category", id, queuedAt);
       } catch (error) {
         console.warn("[MenuSync] Category deletion saved locally and queued:", error);
         enqueueMenuSync({
@@ -695,7 +658,7 @@ export const menuService = {
     localTracking[itemId] = trackingMode;
     setLocal(LOCAL_TRACKING_KEY, localTracking);
 
-    enqueueMenuSync({
+    const queuedAt = enqueueMenuSync({
       entity: "menu_item",
       operation: "upsert",
       id: itemId,
@@ -729,7 +692,7 @@ export const menuService = {
         }
         if (error) throw error;
         await syncMenuRecipeToSupabase(itemId, formattedPayload);
-        removeMenuSyncOperation("menu_item", itemId);
+        removeMenuSyncOperation("menu_item", itemId, queuedAt);
       } catch (error) {
         console.warn("[MenuSync] Menu item saved locally and queued:", error);
       }
@@ -755,7 +718,7 @@ export const menuService = {
     if (!localDeleted.includes(id)) localDeleted.push(id);
     setLocal(LOCAL_DELETED_ITEMS_KEY, localDeleted);
 
-    enqueueMenuSync({
+    const queuedAt = enqueueMenuSync({
       entity: "menu_item",
       operation: "delete",
       id,
@@ -784,7 +747,7 @@ export const menuService = {
         if (recipeDeleteError) throw recipeDeleteError;
         const { error } = await supabase.from("menu_items").delete().eq("id", id);
         if (error) throw error;
-        removeMenuSyncOperation("menu_item", id);
+        removeMenuSyncOperation("menu_item", id, queuedAt);
       } catch (error) {
         console.warn("[MenuSync] Menu item deletion saved locally and queued:", error);
       }
@@ -801,7 +764,7 @@ export const menuService = {
       setLocal(LOCAL_ITEMS_KEY, localItems);
     }
 
-    enqueueMenuSync({
+    const queuedAt = enqueueMenuSync({
       entity: "menu_item",
       operation: "availability",
       id,
@@ -816,7 +779,7 @@ export const menuService = {
           .update({ is_available: isAvailable })
           .eq("id", id);
         if (error) throw error;
-        removeMenuSyncOperation("menu_item", id);
+        removeMenuSyncOperation("menu_item", id, queuedAt);
       } catch (error) {
         console.warn("[MenuSync] Availability change saved locally and queued:", error);
       }
