@@ -366,12 +366,7 @@ export async function inspectDatabaseUsage(cutoffDateInput?: string): Promise<Da
 }
 
 /**
- * Deletes rows from a Supabase table in small batches (200 IDs at a time)
- * so large cleanups never hit PostgREST's 10-second HTTP timeout.
- */
-/**
- * Compacts bulky unbounded local arrays (audit logs, gate scan logs, local POS order cache,
- * deleted journal trash) while preserving active business records and master catalogs.
+ * Legacy local/database cleanup exports remain for API compatibility, but are now read-only.
  */
 /**
  * Data-retention policy: local compaction is disabled because old local orders,
@@ -412,10 +407,6 @@ export async function executeDatabaseMaintenanceCleanup(
   };
 }
 
-/**
- * Generates a self-contained SQL script for Supabase SQL Editor that deletes old/bloated
- * rows and runs VACUUM (FULL, ANALYZE) to immediately shrink physical disk size.
- */
 /**
  * Generates a read-only storage report SQL snippet. It never deletes rows,
  * truncates tables, changes schemas, or compacts away historical records.
