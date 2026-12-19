@@ -126,6 +126,34 @@ const buildMeta = {
   builtAt: new Date().toISOString(),
 };
 fs.writeFileSync(path.join(distDir, "build-meta.json"), JSON.stringify(buildMeta, null, 2), "utf8");
+ 
+// 6c. Build a complete offline asset manifest so every lazy-loaded route can open after
+// the first online install, even if the user has never visited that route before.
+const offlineAssetExtensions = new Set([".js", ".css", ".woff", ".woff2", ".ttf", ".otf", ".wasm"]);
+const offlineAssets = [];
+const collectOfflineAssets = (directory, relativeDirectory = "") => {
+  if (!fs.existsSync(directory)) return;
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const absolutePath = path.join(directory, entry.name);
+    const relativePath = path.posix.join(relativeDirectory, entry.name);
+    if (entry.isDirectory()) {
+      collectOfflineAssets(absolutePath, relativePath);
+      continue;
+    }
+    if (entry.isFile() && offlineAssetExtensions.has(path.extname(entry.name).toLowerCase())) {
+      offlineAssets.push(`/${path.posix.join("assets", relativePath)}`);
+    }
+  }
+};
+collectOfflineAssets(path.join(distDir, "assets"));
+offlineAssets.sort();
+fs.writeFileSync(
+  path.join(distDir, "offline-precache.json"),
+  JSON.stringify({ version: pkgVersion, assets: offlineAssets }, null, 2),
+  "utf8",
+);
+console.log(`[build-complete] Offline precache manifest includes ${offlineAssets.length} JS/CSS/font assets.`);
+
 
 // 7. Remove redundant dist/client, dist/prerendered, build/, and .output/ while preserving dist/server/ for API routes & Node runtime
 for (const dirToClean of [distClientDir, distPrerenderDir, outputDir, buildDir]) {
