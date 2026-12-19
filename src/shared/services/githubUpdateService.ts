@@ -8,7 +8,6 @@ import {
   CURRENT_VERSION,
   DEFAULT_GITHUB_REPO,
   DEFAULT_GITHUB_REPO_URL,
-  compareVersions,
   isNewerVersion,
   normalizeVersion,
   parseGitHubRepo,
@@ -65,8 +64,9 @@ class GitHubUpdateService {
           }
           return {
             autoCheck: true,
-            autoInstall: false,
             ...parsed,
+            // Legacy saved preferences must not re-enable unattended installation.
+            autoInstall: false,
             repo,
           };
         }
