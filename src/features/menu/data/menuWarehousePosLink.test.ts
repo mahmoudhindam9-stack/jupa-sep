@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 vi.mock("@/integrations/supabase/client", () => ({
   supabase: {
@@ -31,9 +31,22 @@ import {
 } from "@/features/inventory/data/realStocktakeInventory";
 import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
 import { inventoryService } from "@/features/inventory/services/inventoryService";
+import { menuService } from "@/features/menu/services/menuService";
 
 describe("Menu Recipes ↔ Warehouse Stock ↔ POS Sale & Refund Linking", () => {
+  const originalNavigatorOnline = navigator.onLine;
+  afterEach(() => {
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: originalNavigatorOnline,
+    });
+  });
+
   beforeEach(() => {
+    Object.defineProperty(navigator, "onLine", {
+      configurable: true,
+      value: true,
+    });
     localStorage.clear();
 
     // Ensure local real stocktake inventory + local menu catalog are initialized
@@ -215,5 +228,105 @@ describe("Menu Recipes ↔ Warehouse Stock ↔ POS Sale & Refund Linking", () =>
     expect(dupRestoreRes.skippedNotDeducted).toBe(true);
     expect(getKitchenQty(INV_AZAM)).toBeCloseTo(20, 4);
     expect(getKitchenQty(INV_SODA)).toBeCloseTo(30, 4);
+
+  it("keeps custom menu edits and recipes locally queued while offline", async () => {
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    const saved = await menuService.upsertMenuItem({
+      name_ar: "Offline test sandwich",
+      price: 12,
+      category_id: REAL_MENU_ITEMS[0].category_id,
+      is_available: true,
+      requires_oven: false,
+      ingredients: [
+        {
+          inventory_id: "00000000-0000-4000-8000-202608240021",
+          weight: 0.25,
+          unit: "kg",
+        },
+      ],
+      inventory_tracking: "recipe_required",
+    });
+
+    const localItems = JSON.parse(localStorage.getItem("local_custom_menu_items") || "{}");
+    expect(localItems[saved.id]?.name_ar).toBe("Offline test sandwich");
+    const queued = JSON.parse(localStorage.getItem("restocash_offline_menu_sync_v1") || "[]");
+    expect(queued).toHaveLength(1);
+    expect(queued[0].id).toBe(saved.id);
+    expect(queued[0].operation).toBe("upsert");
+    expect(queued[0].payload.ingredients).toHaveLength(1);
+
+    // A subsequent availability change coalesces into the pending upsert
+    // instead of replacing the full item/recipe that still needs to be created.
+    await menuService.toggleMenuItemAvailability(saved.id, false);
+    const coalesced = JSON.parse(localStorage.getItem("restocash_offline_menu_sync_v1") || "[]");
+    expect(coalesced).toHaveLength(1);
+    expect(coalesced[0].operation).toBe("upsert");
+    expect(coalesced[0].payload.is_available).toBe(false);
+    expect(coalesced[0].payload.ingredients).toHaveLength(1);
+    expect(await menuService.flushPendingMenuSync()).toBe(0);
+  });
+
+  it("deducts and restores custom-menu recipes entirely from local data while offline", async () => {
+    Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    const inventoryId = "00000000-0000-4000-8000-202608240021";
+    const customItemId = "00000000-0000-4000-9100-202612190001";
+    const orderId = "00000000-0000-4000-8888-202612190001";
+    localWarehouseStore.addTransaction({
+      inventory_id: inventoryId,
+      warehouse_id: "wh-sub-kitchen",
+      type: "adjustment",
+      quantity: 10,
+      note: "offline test opening quantity",
+    });
+    localStorage.setItem(
+      "local_custom_menu_items",
+      JSON.stringify({
+        [customItemId]: {
+          id: customItemId,
+          name_ar: "Offline recipe item",
+          price: 5,
+          is_available: true,
+          inventory_tracking: "recipe_required",
+          ingredients: [{ inventory_id: inventoryId, weight: 0.5, unit: "kg" }],
+        },
+      }),
+    );
+    localStorage.setItem(
+      "local_menu_ingredients",
+      JSON.stringify({
+        [customItemId]: [{ inventory_id: inventoryId, weight: 0.5, unit: "kg" }],
+      }),
+    );
+
+    const startQty = Number(
+      localWarehouseStore
+        .getWarehouseInventory("wh-sub-kitchen")
+        .find((row) => row.inventory_id === inventoryId)?.quantity || 0,
+    );
+    expect(startQty).toBe(10);
+
+    const orderItems = [
+      { id: customItemId, menu_item_id: customItemId, quantity: 2, selectedAdditions: [] },
+    ];
+    const deducted = await inventoryService.deductOrderIngredients(orderId, orderItems, 901, false);
+    expect(deducted.success).toBe(true);
+    expect(
+      Number(
+        localWarehouseStore
+          .getWarehouseInventory("wh-sub-kitchen")
+          .find((row) => row.inventory_id === inventoryId)?.quantity || 0,
+      ),
+    ).toBe(9);
+
+    const restored = await inventoryService.restoreOrderIngredients(orderId, orderItems, 901);
+    expect(restored.success).toBe(true);
+    expect(
+      Number(
+        localWarehouseStore
+          .getWarehouseInventory("wh-sub-kitchen")
+          .find((row) => row.inventory_id === inventoryId)?.quantity || 0,
+      ),
+    ).toBe(10);
+  });
   });
 });
