@@ -7,6 +7,30 @@
   "trailingSlash": false,
   "rewrites": [
     {
+      "source": "/auth/v1/:path*",
+      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/auth/v1/:path*"
+    },
+    {
+      "source": "/rest/v1/:path*",
+      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/rest/v1/:path*"
+    },
+    {
+      "source": "/storage/v1/:path*",
+      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/storage/v1/:path*"
+    },
+    {
+      "source": "/functions/v1/:path*",
+      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/functions/v1/:path*"
+    },
+    {
+      "source": "/realtime/v1/:path*",
+      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/realtime/v1/:path*"
+    },
+    {
+      "source": "/graphql/v1/:path*",
+      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/graphql/v1/:path*"
+    },
+    {
       "source": "/(.*)",
       "destination": "/index.html"
     }
