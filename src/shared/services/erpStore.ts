@@ -872,6 +872,12 @@ export class ERPStore {
   }
 
   wipeAllFinancialTransactionsToZero(save: boolean = true) {
+    // Destructive full wipes are test-fixture-only. Production, preview and development
+    // app builds must never clear live financial history through this legacy entry point.
+    if (import.meta.env.MODE !== "test") {
+      console.error("[ERPStore] Full financial reset is disabled outside isolated tests.");
+      return false;
+    }
     if (this.state.production_golive_reset_2026_12_06 === true) {
       console.error("[ERPStore] Refused a repeated financial reset after production Go-Live.");
       return false;
@@ -975,6 +981,17 @@ export class ERPStore {
     linkedUser?: Partial<SystemUser> | null;
     resetEpoch?: number;
   }) {
+    // The one-time 2026 production Go-Live reset is retired permanently.
+    // New deployments start from a clean default state; existing production data is preserved.
+    if (import.meta.env.MODE !== "test") {
+      return {
+        employee: (this.state.employees || []).find(
+          (employee: any) => employee?.id === MAHMOUD_HENDAM_EMPLOYEE_ID,
+        ) || null,
+        productionResetEpoch: Number(this.state.productionResetEpoch || PRODUCTION_GOLIVE_RESET_EPOCH),
+        skipped: true,
+      };
+    }
     if (this.state.production_golive_reset_2026_12_06 === true) {
       return {
         employee: (this.state.employees || []).find(
@@ -1087,24 +1104,12 @@ export class ERPStore {
    */
   purgeOperationsBeforeDate(
     cutoffDateStr: string = "2026-12-04",
-    options?: { save?: boolean },
+    _options?: { save?: boolean },
   ) {
     const normalizedCutoff = /^\d{4}-\d{2}-\d{2}$/.test(String(cutoffDateStr || "").trim())
       ? String(cutoffDateStr).trim()
       : "2026-12-04";
-
-    // Keep the legacy completion marker for compatibility, but do not purge or
-    // recalculate any financial/business state as a side effect of initialization.
-    if (normalizedCutoff >= "2026-12-04") {
-      this.state.pre_dec4_cleanup_2026_12_04 = true;
-    }
-
-    if (options?.save !== false) {
-      this.saveState();
-      this.saveToIDB(this.state);
-      this.notify();
-    }
-
+    // Legacy date-based cleanup is retired; do not rewrite or delete any local data.
     return {
       cutoffDate: normalizedCutoff,
       removedCounts: {} as Record<string, number>,
