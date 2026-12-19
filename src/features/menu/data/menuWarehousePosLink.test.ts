@@ -269,6 +269,11 @@ describe("Menu Recipes ↔ Warehouse Stock ↔ POS Sale & Refund Linking", () =>
 
   it("deducts and restores custom-menu recipes entirely from local data while offline", async () => {
     Object.defineProperty(navigator, "onLine", { configurable: true, value: false });
+    // Simulate a device that completed its first online stock catalog download before going offline.
+    localStorage.removeItem(REAL_STOCKTAKE_LOCAL_MIGRATED_KEY);
+    localStorage.removeItem(REAL_STOCKTAKE_QTY_LOCAL_MIGRATED_KEY);
+    const cachedInventory = localWarehouseStore.getInventory();
+    expect(cachedInventory.some((item) => item.id === "00000000-0000-4000-8000-202608240021")).toBe(true);
     const inventoryId = "00000000-0000-4000-8000-202608240021";
     const customItemId = "00000000-0000-4000-9100-202612190001";
     const orderId = "00000000-0000-4000-8888-202612190001";
