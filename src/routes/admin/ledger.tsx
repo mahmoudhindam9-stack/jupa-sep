@@ -876,17 +876,6 @@ function LedgerPage() {
   // Journal Entry View/Print Dialog State
   const [selectedJournal, setSelectedJournal] = useState<JournalEntry | null>(null);
   const [isViewJournalOpen, setIsViewJournalOpen] = useState(false);
-  const [isClearConfirmOpen, setIsClearConfirmOpen] = useState(false);
-
-  const handleClearAllJournals = () => {
-    erpStore.clearAllJournalEntries();
-    setErpState({ ...erpStore.getState() });
-    setIsClearConfirmOpen(false);
-    toast({
-      title: "🗑️ تم مسح جميع القيود من الذاكرة",
-      description: "تم تفريغ دفتر اليومية العامة وإعادة ضبط أرصدة الحسابات بنجاح.",
-    });
-  };
 
   // Attachment Dialog State
   const [isAttachmentOpen, setIsAttachmentOpen] = useState(false);
@@ -4026,15 +4015,6 @@ function LedgerPage() {
                     لصق نصي للقيود
                   </Button>
 
-                  <Button
-                    variant="delete"
-                    size="sm"
-                    onClick={() => setIsClearConfirmOpen(true)}
-                    className="gap-1.5 rounded-xl font-semibold text-xs"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                    مسح القيود
-                  </Button>
                 </div>
               </CardHeader>
 
@@ -5307,9 +5287,6 @@ function LedgerPage() {
         setIsSaveReportOpen={setIsSaveReportOpen}
         saveReportData={saveReportData}
         checkIsEntryBalanced={checkIsEntryBalanced}
-        isClearConfirmOpen={isClearConfirmOpen}
-        setIsClearConfirmOpen={setIsClearConfirmOpen}
-        handleClearAllJournals={handleClearAllJournals}
         isDeleteSingleOpen={isDeleteSingleOpen}
         setIsDeleteSingleOpen={setIsDeleteSingleOpen}
         entryToDelete={entryToDelete}
