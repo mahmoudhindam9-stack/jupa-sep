@@ -1122,138 +1122,18 @@ async function checkAndApplyGitHubUpdates(options = {}) {
       };
     }
 
-    const commitData = await fetchJson(
-      `https://api.github.com/repos/${GITHUB_REPO}/commits/${GITHUB_BRANCH}`,
-    );
-    const remoteSha = String(commitData?.sha || "").trim();
-    if (!remoteSha) {
-      lastUpdateStatus = "idle";
-      return { updated: false, reason: "no_remote_sha" };
-    }
-
-    // Initialize local git SHA if this installation is a git clone
-    if (!currentCommitSha && fs.existsSync(path.join(ROOT_DIR, ".git"))) {
-      try {
-        const localGitSha = await execAsync("git rev-parse HEAD");
-        if (localGitSha) {
-          writeSavedCommitSha(localGitSha);
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    // Compare GitHub releases/latest (instant) AND remote package.json version so local installs feel every new release immediately
-    let remotePkgVersion = "";
-    let remoteReleaseTag = "";
-    try {
-      latestReleaseData = await fetchJson(
-        `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
-      );
-      const rawTag = String(latestReleaseData?.tag_name || latestReleaseData?.name || "").trim();
-      if (rawTag) {
-        remoteReleaseTag = rawTag.replace(/^[vV]/, "").split("-")[0];
-      }
-    } catch {
-      // non-fatal
-    }
-
-    try {
-      const remotePkg = await fetchJson(
-        `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/package.json?_t=${Date.now()}`,
-      );
-      remotePkgVersion = String(remotePkg?.version || "").trim();
-    } catch {
-      // non-fatal
-    }
-
-    const isSemverNewer = (candidate, current) => {
-      if (!candidate || !current) return false;
-      const p1 = candidate.replace(/^[vV]/, "").split(".").map((n) => parseInt(n, 10) || 0);
-      const p2 = current.replace(/^[vV]/, "").split(".").map((n) => parseInt(n, 10) || 0);
-      for (let i = 0; i < 3; i++) {
-        if ((p1[i] || 0) > (p2[i] || 0)) return true;
-        if ((p1[i] || 0) < (p2[i] || 0)) return false;
-      }
-      return false;
-    };
-
-    const effectiveRemoteVersion = isSemverNewer(remoteReleaseTag, remotePkgVersion || "0.0.0")
-      ? remoteReleaseTag
-      : remotePkgVersion || remoteReleaseTag;
-
-    const localVersion = readLocalVersion();
-    const versionMismatch =
-      Boolean(effectiveRemoteVersion) &&
-      Boolean(localVersion) &&
-      isSemverNewer(effectiveRemoteVersion, localVersion);
-
-    if (!force && currentCommitSha && currentCommitSha === remoteSha && !versionMismatch) {
-      lastUpdateStatus = "up_to_date";
-      return { updated: false, reason: "up_to_date", commitSha: remoteSha, localVersion };
-    }
-
-    appendUpdaterLog(
-      `Applying GitHub update (${currentCommitSha ? currentCommitSha.slice(0, 7) : "initial"} -> ${remoteSha.slice(0, 7)}, local v${localVersion} -> remote v${effectiveRemoteVersion || localVersion})`,
-    );
-    console.log(
-      `[Restocash Auto-Updater] New GitHub update detected (${remoteSha.slice(0, 7)}). Applying automatically while preserving all user data...`,
-    );
-
-    const prevPkgRaw = fs.existsSync(path.join(ROOT_DIR, "package.json"))
-      ? fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")
-      : "";
-
-    lastUpdateStatus = "downloading";
-
-    if (fs.existsSync(path.join(ROOT_DIR, ".git"))) {
-      // Backup .env / .env.local if present before hard reset
-      const envBackup = {};
-      for (const envName of [".env", ".env.local"]) {
-        const p = path.join(ROOT_DIR, envName);
-        if (fs.existsSync(p)) {
-          envBackup[envName] = fs.readFileSync(p, "utf8");
-        }
-      }
-      await execAsync(
-        `git fetch origin ${GITHUB_BRANCH} && git reset --hard origin/${GITHUB_BRANCH}`,
-      );
-      for (const [envName, content] of Object.entries(envBackup)) {
-        fs.writeFileSync(path.join(ROOT_DIR, envName), content, "utf8");
-      }
-    } else {
-      await extractGitHubArchiveSafely();
-    }
-
-    const nextPkgRaw = fs.existsSync(path.join(ROOT_DIR, "package.json"))
-      ? fs.readFileSync(path.join(ROOT_DIR, "package.json"), "utf8")
-      : "";
-
-    if (nextPkgRaw !== prevPkgRaw) {
-      lastUpdateStatus = "installing_deps";
-      appendUpdaterLog("package.json changed — running npm install --no-audit --no-fund...");
-      await execAsync("npm install --no-audit --no-fund");
-    }
-
-    lastUpdateStatus = "building";
-    appendUpdaterLog("Running npm run build...");
-    await execAsync("npm run build");
-
-    writeSavedCommitSha(remoteSha);
-    currentBuildId = getInitialBuildId();
-    lastUpdatedAt = new Date().toISOString();
-    lastUpdateStatus = "updated";
-    appendUpdaterLog(
-      `Successfully updated to ${remoteSha.slice(0, 7)} (v${readLocalVersion()}, build ${currentBuildId})`,
-    );
-    console.log(
-      `[Restocash Auto-Updater] Successfully updated to ${remoteSha.slice(0, 7)} (Build ${currentBuildId})`,
-    );
+    // Editable/source installs may be active Gemini or AI Studio workspaces.
+    // Never fetch, reset, extract over, install into, or rebuild an editable source tree.
+    // Packaged Windows installs keep the explicit verified-installer update path above.
+    lastUpdateStatus = "source_update_disabled";
     return {
-      updated: true,
-      commitSha: remoteSha,
-      buildId: currentBuildId,
+      updated: false,
+      packaged: false,
+      reason: "source_update_disabled",
+      message:
+        "تم تعطيل استبدال ملفات المصدر من GitHub لحماية تعديلات Gemini وAI Studio. ارفع التعديلات إلى GitHub من بيئة التطوير؛ تحديث EXE يظل متاحاً يدوياً من المثبت الموثّق.",
       localVersion: readLocalVersion(),
+      releaseUrl: "https://github.com/" + GITHUB_REPO,
     };
   } catch (err) {
     const msg = err?.message || "offline";
@@ -1837,11 +1717,6 @@ server.listen(PORT, HOST, () => {
     void startLanServer(savedLan.port);
   }
 
-  // Automatically check for new GitHub updates right after startup and every 60 seconds when online
-  setTimeout(() => {
-    void checkAndApplyGitHubUpdates();
-  }, 3000);
-  setInterval(() => {
-    void checkAndApplyGitHubUpdates();
-  }, 60 * 1000);
+  // GitHub source updates are never pulled in the background.
+  // Editable Gemini/AI Studio workspaces must remain untouched until the user pushes them.
 });
