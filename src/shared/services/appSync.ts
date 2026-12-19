@@ -754,7 +754,9 @@ export function applyIncomingErpPayload(
     const mergedTreasuries = isAuthoritativeResetOverride
       ? Array.isArray(incoming.treasuries)
         ? incoming.treasuries.filter(
-            (t: any) => t?.id && !mergedDeletedEntities.treasuries?.[String(t.id)],
+            (t: any) =>
+              t?.id &&
+              (!mergedDeletedEntities.treasuries?.[String(t.id)] || Boolean(t.deleted)),
           )
         : current.treasuries || []
       : mergeById(
@@ -762,7 +764,13 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.treasuries) ? incoming.treasuries : [],
           new Set(),
           undefined,
-          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.treasuries },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.treasuries,
+            // Keep archived soft-deleted treasury rows in the snapshot while keeping them inactive.
+            // This prevents older local tombstones from hiding cloud history and shrinking full-state uploads.
+            preserveSoftDeleted: true,
+          },
         );
 
     const mergedAccounts = isAuthoritativeResetOverride
@@ -1377,7 +1385,9 @@ export async function pushGlobalErpStateToSupabase(
           error.code === "PGRST116" ||
           error.code === "40001" ||
           errorMessage.includes("ERP_SYNC_STALE_SNAPSHOT_REJECTED") ||
-          errorMessage.includes("ERP_SYNC_EMPTY_SNAPSHOT_REJECTED");
+          errorMessage.includes("ERP_SYNC_EMPTY_SNAPSHOT_REJECTED") ||
+          // The database retention guard also signals a stale/truncated full snapshot with 23514.
+          errorMessage.includes("Blocked possible stale/full-state overwrite");
         console.warn("[AppSync] Conditional cloud ERP update failed:", error.message || error.code || "Unknown Supabase error");
         return {
           ok: false,
