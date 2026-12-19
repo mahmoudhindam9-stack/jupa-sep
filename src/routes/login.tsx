@@ -30,6 +30,7 @@ import {
 } from "@/features/auth/services/userDirectorySync";
 import { useSettings } from "@/hooks/use-settings";
 import { isAiStudioPreview, isHostedDeployment } from "@/shared/services/previewAccess";
+import { requiresHostedAuthenticationBeforeLogin } from "@/features/auth/services/hostedLoginPolicy";
 import {
   getDefaultPermissionsForRole,
   hasAnyEnabledPermission,
@@ -525,6 +526,92 @@ function LoginPage() {
       return false;
     };
 
+    const hostedOnline = requiresHostedAuthenticationBeforeLogin(
+      isHostedDeployment(),
+      typeof navigator === "undefined" || navigator.onLine !== false,
+    );
+
+    // A local username stored by an older hosted build is not proof of a live
+    // Supabase identity. Restore the shortcut only when a matching Auth session
+    // is present; otherwise keep the credentials on screen for a real cloud login.
+    if (storedLocalUser && hostedOnline) {
+      let cancelled = false;
+      const sessionTimeout = new Promise<{ data: { session: null } }>((resolve) => {
+        window.setTimeout(() => resolve({ data: { session: null } }), 2500);
+      });
+
+      void Promise.race([supabase.auth.getSession(), sessionTimeout])
+        .then(({ data }) => {
+          if (cancelled || !data?.session?.user?.id) return;
+
+          const active = storedLocalUser.trim().toLowerCase();
+          if (isDeletedDirectoryUsername(active)) return;
+
+          const directoryUsers = localLoginUsers();
+          const matchedUser = findMatchingLocalUser(active, directoryUsers);
+          const sessionUser = data.session.user;
+          const sessionEmail = String(sessionUser.email || "").trim().toLowerCase();
+          const metadataUsername = String(sessionUser.user_metadata?.username || "")
+            .trim()
+            .toLowerCase();
+          const matchedUsername = String(matchedUser?.username || "").trim().toLowerCase();
+          const isRootAdmin =
+            active === "admin" ||
+            active.split("@")[0] === "admin" ||
+            active === "mahmoud.admin" ||
+            active === "mahmoudhindam9@gmail.com" ||
+            active.startsWith("admin@");
+          const sessionRole = String(
+            sessionUser.user_metadata?.role || matchedUser?.role || storedRole || "",
+          ).trim().toLowerCase();
+
+          const sameDirectoryIdentity = Boolean(
+            matchedUser &&
+              (String(matchedUser.id) === String(sessionUser.id) ||
+                (matchedUser.email &&
+                  String(matchedUser.email).trim().toLowerCase() === sessionEmail) ||
+                (metadataUsername && metadataUsername === matchedUsername)),
+          );
+          const sameStoredEmail = Boolean(sessionEmail && sessionEmail === active);
+          const sameRootAdminIdentity = Boolean(
+            isRootAdmin &&
+              (sessionRole === "admin" ||
+                sessionRole === "super_admin" ||
+                metadataUsername === "admin" ||
+                metadataUsername === "mahmoud.admin"),
+          );
+
+          if (!sameDirectoryIdentity && !sameStoredEmail && !sameRootAdminIdentity) return;
+
+          const effectiveUsername =
+            matchedUsername || metadataUsername || active.split("@")[0];
+          const effectiveRole =
+            String(matchedUser?.role || sessionRole || "cashier").trim().toLowerCase();
+          const effectivePermissions =
+            matchedUser?.permissions || getDefaultPermissionsForRole(effectiveRole);
+
+          setCachedSupabaseAuthValidation({
+            session: data.session,
+            activeUser: {
+              id: sessionUser.id,
+              email: sessionEmail || active,
+              username: effectiveUsername,
+              full_name: matchedUser?.full_name || sessionUser.user_metadata?.full_name || effectiveUsername,
+              role: effectiveRole,
+              permissions: effectivePermissions,
+              permissionsManaged: true,
+            },
+          });
+
+          checkStoredLocalSession();
+        })
+        .catch(() => undefined);
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (checkStoredLocalSession()) {
       return;
     }
@@ -794,7 +881,15 @@ function LoginPage() {
         ),
       );
 
-      if (foundUser && passwordMatches) {
+      const hostedOnline = requiresHostedAuthenticationBeforeLogin(
+        isHostedDeployment(),
+        typeof navigator === "undefined" || navigator.onLine !== false,
+      );
+
+      // In hosted web builds, a locally cached password must not create an
+      // application session before Supabase Auth confirms the cloud identity.
+      // This deliberately falls through to the awaited signInHostedUser path below.
+      if (foundUser && passwordMatches && !hostedOnline) {
         const activeUsername = String(foundUser.username).trim().toLowerCase();
         const activeRole = String(foundUser.role || "cashier").trim().toLowerCase();
         const activeEmail =
