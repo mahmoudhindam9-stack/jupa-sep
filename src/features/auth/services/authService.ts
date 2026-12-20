@@ -293,8 +293,13 @@ export const authService = {
 
     // In desktop/production mode, never fall back to a direct Supabase Auth/profile
     // creation path. The Vercel gateway is the only client-to-database route.
-    if (rpcError && resolveCentralSyncGatewayUrl()) {
-      throw new Error(userValidationErrorMessage(rpcError), { cause: rpcError });
+    if (
+      resolveCentralSyncGatewayUrl() &&
+      (!rpcProfile || typeof rpcProfile !== "object" || !rpcProfile.id)
+    ) {
+      const gatewayError =
+        rpcError || new Error("لم تؤكد بوابة Vercel إنشاء حساب المستخدم.");
+      throw new Error(userValidationErrorMessage(gatewayError), { cause: gatewayError });
     }
 
     if (rpcError && !isMissingFunction) {
