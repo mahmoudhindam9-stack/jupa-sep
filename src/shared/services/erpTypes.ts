@@ -614,6 +614,9 @@ export interface EmployeeLoan {
   status: "active" | "paid";
   treasury_id?: string;
   linked_voucher_id?: string;
+  created_at?: string;
+  updated_at?: string;
+  updated_by?: string;
   notes?: string;
 }
 
