@@ -1163,6 +1163,78 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     expect(sqlSource).toContain("v_admin_only_entities");
     expect(sqlSource).not.toContain("current_user_has_any_permission");
   });
+
+  it("detects and applies voucher, employee custody, and loan deltas as financial changes", () => {
+    markSnapshotBaselineSynced({
+      vouchers: [],
+      employeeCustodies: [],
+      loans: [],
+    });
+
+    const nextSnapshot = {
+      vouchers: [{ id: "voucher-financial-1", amount: 125, updated_at: "2026-12-20T10:00:00.000Z" }],
+      employeeCustodies: [{ id: "custody-financial-1", amount: 250, employee_id: "emp-1", updated_at: "2026-12-20T10:01:00.000Z" }],
+      loans: [{ id: "loan-financial-1", amount: 500, employee_id: "emp-1", paid_amount: 0, status: "active", updated_at: "2026-12-20T10:02:00.000Z" }],
+    };
+    const changes = computeIncrementalChanges(nextSnapshot, "dev-financial-sync");
+    expect(new Set(changes.map((change) => change.entityType))).toEqual(
+      new Set(["vouchers", "employeeCustodies", "loans"]),
+    );
+
+    erpStore.state.vouchers = [];
+    erpStore.state.employeeCustodies = [];
+    erpStore.state.loans = [];
+    const applied = applyIncomingDeltaChanges(changes);
+    expect(applied.applied).toBe(true);
+    expect(applied.touchedFinancial).toBe(true);
+    expect(erpStore.state.vouchers.map((item: any) => item.id)).toEqual(["voucher-financial-1"]);
+    expect(erpStore.state.employeeCustodies.map((item: any) => item.id)).toEqual(["custody-financial-1"]);
+    expect(erpStore.state.loans.map((item: any) => item.id)).toEqual(["loan-financial-1"]);
+  });
+
+  it("does not overwrite a newer local voucher while its matching outbox change is pending", () => {
+    const localVoucher = {
+      id: "voucher-pending-local-1",
+      amount: 900,
+      description: "تعديل محلي أحدث",
+      updated_at: "2026-12-20T18:00:00.000Z",
+    };
+    erpStore.state.vouchers = [localVoucher];
+    enqueueOutboxChanges([
+      {
+        changeId: "chg-pending-voucher-local",
+        deviceId: "dev-local",
+        entityType: "vouchers",
+        entityId: localVoucher.id,
+        operation: "upsert",
+        payload: localVoucher,
+        timestamp: localVoucher.updated_at,
+      },
+    ]);
+
+    const applied = applyIncomingDeltaChanges([
+      {
+        changeId: "chg-voucher-older-remote",
+        deviceId: "dev-remote",
+        entityType: "vouchers",
+        entityId: localVoucher.id,
+        operation: "upsert",
+        payload: {
+          id: localVoucher.id,
+          amount: 700,
+          description: "نسخة سحابية أقدم",
+          updated_at: "2026-12-20T17:00:00.000Z",
+        },
+        timestamp: "2026-12-20T17:00:00.000Z",
+      },
+    ]);
+
+    expect(applied.applied).toBe(true);
+    expect(erpStore.state.vouchers[0].amount).toBe(900);
+    expect(erpStore.state.vouchers[0].description).toBe("تعديل محلي أحدث");
+    expect(getOutboxChanges().some((change) => change.entityId === localVoucher.id)).toBe(true);
+  });
+
 });
 
 describe("get_erp_sync_meta composite row assignment regression", () => {
