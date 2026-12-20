@@ -1164,3 +1164,24 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     expect(sqlSource).not.toContain("current_user_has_any_permission");
   });
 });
+
+describe("get_erp_sync_meta composite row assignment regression", () => {
+  it("assigns SELECT columns in erp_store_state rowtype order (id, state, updated_at, updated_by)", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const migration = fs.readFileSync(
+      path.resolve("supabase/migrations/20261220183454_fix_erp_sync_meta_row_assignment.sql"),
+      "utf8",
+    );
+    const selectStart = migration.indexOf("  SELECT\n    id,");
+    const selectEnd = migration.indexOf("  INTO v_row", selectStart);
+    expect(selectStart).toBeGreaterThanOrEqual(0);
+    expect(selectEnd).toBeGreaterThan(selectStart);
+    const projection = migration.slice(selectStart, selectEnd);
+    expect(projection.indexOf("jsonb_build_object(")).toBeGreaterThan(projection.indexOf("id,"));
+    expect(projection.indexOf("updated_at")).toBeGreaterThan(projection.indexOf("jsonb_build_object("));
+    expect(projection.indexOf("updated_by")).toBeGreaterThan(projection.indexOf("updated_at"));
+    expect(projection).not.toMatch(/SELECT\s+id,\s*updated_at,\s*updated_by/s);
+    expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.get_erp_sync_meta() TO authenticated");
+  });
+});
