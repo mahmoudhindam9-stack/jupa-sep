@@ -1195,10 +1195,10 @@ describe("apply_erp_sync_deltas UUID persistence regression", () => {
       "utf8",
     );
     expect(migration).toContain("v_user_id uuid := auth.uid()");
-    expect(migration.match(/updated_by = v_user_id\\b/g)).toHaveLength(2);
-    expect(migration).not.toMatch(/updated_by\\s*=\\s*v_user_id::text/);
+    expect(migration.match(/updated_by = v_user_id\b/g)).toHaveLength(2);
+    expect(migration).not.toMatch(/updated_by\s*=\s*v_user_id::text/);
     expect(migration).toContain("VALUES ('global_erp_state', v_state, v_now, v_user_id)");
-    expect(migration).toMatch(/v_now,\\s*v_user_id\\s*\\n\\s*\\);/);
+    expect(migration).toMatch(/v_now,\s*v_user_id\s*\n\s*\);/);
     expect(migration).toContain("'lastUserId', v_user_id::text");
     expect(migration).toContain("RAISE EXCEPTION 'AUTH_REQUIRED'");
     expect(migration).toContain("SECURITY DEFINER");
