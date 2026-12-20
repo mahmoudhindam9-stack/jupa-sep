@@ -48,6 +48,8 @@ jobs:
           node --check installer/build-windows-exe.mjs
       - name: Employee custody and inventory receipt regression tests
         run: npm test -- --run src/shared/services/employeeCustody.test.ts
+      - name: Employee loan grouping and scheduled repayment regression tests
+        run: npm test -- --run src/shared/utils/employeeLoanGroups.test.ts src/shared/services/employeeLoanRepayment.test.ts
       - name: Offline menu, recipe, and warehouse regression tests
         run: npm test -- --run src/features/menu/data/menuWarehousePosLink.test.ts
       - name: Authenticated POS offline outbox replay regression tests
