@@ -1223,7 +1223,7 @@ describe("treasury cleanup epoch monotonic delta safety", () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const migration = fs.readFileSync(
-      path.resolve("supabase/migrations/20261220191241_preserve_treasury_cleanup_epoch_in_deltas.sql"),
+      path.resolve("supabase/migrations/20261220191318_preserve_treasury_cleanup_epoch_in_deltas.sql"),
       "utf8",
     );
     expect(migration).toContain("v_cloud_cleanup_epoch");
