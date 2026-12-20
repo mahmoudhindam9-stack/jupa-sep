@@ -474,23 +474,29 @@ function HRPage() {
 
   const viewLoanVoucher = (l: EmployeeLoan) => {
     const emp = employees.find((e) => e.id === l.employee_id);
-    const tr = (erpState.treasuries || []).find((t) => t.id === l.treasury_id);
-    const ref = `LOAN-${l.id.slice(-6).toUpperCase()}`;
+    const linkedVoucher = (erpState.vouchers || []).find(
+      (voucher) => voucher.id === l.linked_voucher_id || voucher.employee_loan_id === l.id,
+    );
+    const treasuryId = linkedVoucher?.treasury_id || l.treasury_id;
+    const tr = (erpState.treasuries || []).find((t) => t.id === treasuryId);
+    const loanRef = `LOAN-${l.id.slice(-6).toUpperCase()}`;
+    const voucherRef = String(linkedVoucher?.reference_number || linkedVoucher?.id || loanRef);
     const je = (erpState.journalEntries || []).find(
       (j) =>
-        j.reference === ref ||
-        j.description?.includes(ref) ||
-        j.description?.includes(emp?.name || ""),
+        j.reference === voucherRef ||
+        j.reference === loanRef ||
+        j.description?.includes(voucherRef) ||
+        j.description?.includes(loanRef),
     );
     setVoucherData({
       type: "loan",
       title: "سند صرف سلفة مالية للموظف",
-      documentNo: ref,
-      date: l.date,
+      documentNo: voucherRef,
+      date: String(linkedVoucher?.created_at || l.date || "").slice(0, 10),
       employeeName: emp?.name,
       employeeCode: emp?.employee_code ? `#${emp.employee_code}` : emp?.id,
-      amount: l.amount,
-      currency: l.currency,
+      amount: Number(linkedVoucher?.amount ?? l.amount),
+      currency: linkedVoucher?.currency || l.currency,
       treasuryName: tr?.name_ar || "الخزينة الرئيسية",
       repaymentMonths: l.repayment_months,
       notes: l.notes,
