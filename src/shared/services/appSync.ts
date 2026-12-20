@@ -2793,7 +2793,21 @@ async function performCloudSync(options?: { manual?: boolean }) {
                 pushFailed = { conflict: true, reason: "conflict-bootstrap-failed" };
                 break;
               }
-              const appliedConflictSnapshot = applyIncomingErpPayload(conflictBootstrap.state);
+              const forceRemoteEntityIds = (pushRes.conflicts || []).reduce(
+                (groups, conflict) => {
+                  const entityType = String(conflict.entityType || "");
+                  const entityId = String(conflict.entityId || "");
+                  if (!entityType || !entityId) return groups;
+                  if (!groups[entityType]) groups[entityType] = [];
+                  groups[entityType].push(entityId);
+                  return groups;
+                },
+                {} as Record<string, string[]>,
+              );
+              const appliedConflictSnapshot = applyIncomingErpPayload(
+                conflictBootstrap.state,
+                { forceRemoteEntityIds },
+              );
               if (!appliedConflictSnapshot) {
                 pushFailed = { conflict: true, reason: "conflict-snapshot-not-applied" };
                 break;
@@ -2858,7 +2872,21 @@ async function performCloudSync(options?: { manual?: boolean }) {
                 accessToken: session.access_token,
               });
               if (conflictBootstrap.ok && conflictBootstrap.state) {
-                const appliedConflictSnapshot = applyIncomingErpPayload(conflictBootstrap.state);
+                const forceRemoteEntityIds = (pushRes.conflicts || []).reduce(
+                (groups, conflict) => {
+                  const entityType = String(conflict.entityType || "");
+                  const entityId = String(conflict.entityId || "");
+                  if (!entityType || !entityId) return groups;
+                  if (!groups[entityType]) groups[entityType] = [];
+                  groups[entityType].push(entityId);
+                  return groups;
+                },
+                {} as Record<string, string[]>,
+              );
+              const appliedConflictSnapshot = applyIncomingErpPayload(
+                conflictBootstrap.state,
+                { forceRemoteEntityIds },
+              );
                 if (appliedConflictSnapshot) {
                   const confirmedIds = [
                     ...(pushRes.acceptedChangeIds || []),
