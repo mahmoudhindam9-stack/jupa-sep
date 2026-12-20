@@ -28,7 +28,7 @@ async function requestGateway<T>(params: {
 
   const query = new URLSearchParams(params.query || {});
   const url =
-    params.method === "GET" && query.size > 0
+    params.method === "GET" && query.toString().length > 0
       ? `${gatewayUrl}?${query.toString()}`
       : gatewayUrl;
   const response = await fetch(url, {
