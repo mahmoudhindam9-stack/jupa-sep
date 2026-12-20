@@ -118,9 +118,11 @@ describe("offline Users directory login", () => {
     expect(result.keptAdmin?.phone).toBe("01000000161");
     expect(result.keptAdmin?.password).toBe("Admin@12345");
     expect(result.users).toHaveLength(3);
+    expect(result.users.filter((u) => u.username === "admin")).toHaveLength(1);
+    expect(result.users.some((u) => u.username === "mahmoud.admin" || u.username === "mahmoud.hendam")).toBe(false);
     expect(result.users.some((u) => u.username === "branch_manager")).toBe(true);
     expect(result.users.some((u) => u.username === "offline.user")).toBe(true);
-    expect(verifyOfflineUserPassword(result.keptAdmin, "MahmoudStrong@2026")).toBe(true);
+    expect(verifyOfflineUserPassword(result.keptAdmin, "Admin@12345")).toBe(true);
   });
 
   it("renames a single legacy first-admin record to admin without changing its ID, email, or password", () => {
