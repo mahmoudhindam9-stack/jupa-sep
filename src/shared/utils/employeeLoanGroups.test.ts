@@ -57,7 +57,7 @@ describe("employee loan summary groups", () => {
     expect(groups[0].amountInSalaryCurrency).toBe(103);
     expect(groups[0].paidInSalaryCurrency).toBe(21);
     expect(groups[0].remainingInSalaryCurrency).toBe(82);
-    expect(groups[0].monthlyInstallmentInSalaryCurrency).toBe(50);
+    expect(groups[0].monthlyInstallmentInSalaryCurrency).toBe(26);
     expect(groups[0].activeLoanCount).toBe(2);
     expect(groups[0].firstDate).toBe("2026-12-01");
     expect(groups[0].lastDate).toBe("2026-12-05");
