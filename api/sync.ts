@@ -64,6 +64,7 @@ const ARRAY_COLLECTION_ID_FIELDS: Record<string, string> = {
   parkOperationalTreasuries: "id",
   parkGames: "id",
   vouchers: "id",
+  customVoucherCategories: "id",
   employeeCustodies: "id",
   reservations: "id",
   gateScanLogs: "id",
@@ -483,6 +484,41 @@ async function fetchDeltaLogRow(
   };
 }
 
+async function callSupabaseRpc(
+  url: string,
+  anonKey: string,
+  bearer: string,
+  fnName: string,
+  args: Record<string, any>,
+): Promise<{ ok: boolean; rpcUnavailable?: boolean; status: number; data?: any; error?: string }> {
+  try {
+    const resp = await fetch(`${url}/rest/v1/rpc/${fnName}`, {
+      method: "POST",
+      headers: buildSupabaseHeaders(anonKey, bearer),
+      body: JSON.stringify(args),
+    });
+    const text = await resp.text().catch(() => "");
+    if (!resp.ok) {
+      const rpcUnavailable =
+        resp.status === 404 || text.includes("PGRST202") || text.includes("Could not find the function");
+      return {
+        ok: false,
+        rpcUnavailable,
+        status: resp.status,
+        error: text.slice(0, 240) || `RPC_${fnName}_${resp.status}`,
+      };
+    }
+    const data = text ? JSON.parse(text) : null;
+    return { ok: true, status: resp.status, data };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 502,
+      error: String(err?.message || `RPC_${fnName}_NETWORK_ERROR`),
+    };
+  }
+}
+
 async function saveDeltaLogRow(
   url: string,
   anonKey: string,
@@ -491,25 +527,43 @@ async function saveDeltaLogRow(
   nextLog: DeltaLogState,
   serverTime: string,
   updatedBy: string,
-): Promise<void> {
+): Promise<{ ok: boolean; status: number; error?: string }> {
   const payload = {
     state: nextLog,
     updated_at: serverTime,
     updated_by: updatedBy,
   };
-  if (exists) {
-    const qs = new URLSearchParams({ id: `eq.${DELTA_LOG_ROW_ID}` });
-    await fetch(`${url}/rest/v1/erp_store_state?${qs.toString()}`, {
-      method: "PATCH",
-      headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=minimal" }),
-      body: JSON.stringify(payload),
-    });
-  } else {
-    await fetch(`${url}/rest/v1/erp_store_state`, {
-      method: "POST",
-      headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=minimal" }),
-      body: JSON.stringify({ id: DELTA_LOG_ROW_ID, ...payload }),
-    });
+  try {
+    let resp: Response;
+    if (exists) {
+      const qs = new URLSearchParams({ id: `eq.${DELTA_LOG_ROW_ID}` });
+      resp = await fetch(`${url}/rest/v1/erp_store_state?${qs.toString()}`, {
+        method: "PATCH",
+        headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=minimal" }),
+        body: JSON.stringify(payload),
+      });
+    } else {
+      resp = await fetch(`${url}/rest/v1/erp_store_state`, {
+        method: "POST",
+        headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=minimal" }),
+        body: JSON.stringify({ id: DELTA_LOG_ROW_ID, ...payload }),
+      });
+    }
+    if (!resp.ok) {
+      const errText = await resp.text().catch(() => "");
+      return {
+        ok: false,
+        status: resp.status,
+        error: errText.slice(0, 240) || `DELTA_LOG_WRITE_${resp.status}`,
+      };
+    }
+    return { ok: true, status: resp.status };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 502,
+      error: String(err?.message || "DELTA_LOG_WRITE_NETWORK_ERROR"),
+    };
   }
 }
 
@@ -725,7 +779,31 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const sinceEpochRaw = reqUrl.searchParams.get("sinceEpoch");
       const sinceEpoch = sinceEpochRaw !== null ? Number(sinceEpochRaw) : null;
 
-      const meta = await fetchGlobalStateMetadata(supabaseUrl, anonKey, bearer);
+      // Prefer database-side metadata RPC (transfers ~180 bytes only)
+      const metaRpc = await callSupabaseRpc(supabaseUrl, anonKey, bearer, "get_erp_sync_meta", {});
+      let meta: Awaited<ReturnType<typeof fetchGlobalStateMetadata>>;
+      if (metaRpc.ok && metaRpc.data && typeof metaRpc.data === "object") {
+        meta = {
+          exists: Boolean(metaRpc.data.exists),
+          updatedAt: metaRpc.data.updatedAt ? String(metaRpc.data.updatedAt) : null,
+          updatedBy: null,
+          revision: Number.isFinite(Number(metaRpc.data.revision))
+            ? Math.max(0, Number(metaRpc.data.revision))
+            : 0,
+          resetEpoch: Number.isFinite(Number(metaRpc.data.resetEpoch))
+            ? Math.max(0, Number(metaRpc.data.resetEpoch))
+            : 0,
+          oldestDeltaRevision: Number.isFinite(Number(metaRpc.data.oldestDeltaRevision))
+            ? Math.max(0, Number(metaRpc.data.oldestDeltaRevision))
+            : 0,
+        };
+      } else if (metaRpc.rpcUnavailable) {
+        meta = await fetchGlobalStateMetadata(supabaseUrl, anonKey, bearer);
+      } else {
+        console.error("[SyncGateway] Metadata RPC failed:", metaRpc.error);
+        sendJson(res, 502, { ok: false, error: metaRpc.error || "CLOUD_META_RPC_FAILED", serverTime });
+        return;
+      }
       if (meta.error) {
         console.error("[SyncGateway] Metadata check failed:", meta.error);
         sendJson(res, 502, { ok: false, error: meta.error, serverTime });
@@ -780,6 +858,31 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const limit = Math.min(200, Math.max(1, Number(reqUrl.searchParams.get("limit") || 100)));
       const sinceEpochRaw = reqUrl.searchParams.get("sinceEpoch");
       const sinceEpoch = sinceEpochRaw !== null ? Number(sinceEpochRaw) : null;
+
+      // Prefer database-side paginated delta RPC so only the requested page leaves PostgreSQL
+      const deltaRpc = await callSupabaseRpc(supabaseUrl, anonKey, bearer, "read_erp_sync_deltas", {
+        p_cursor: cursor,
+        p_limit: limit,
+        p_since_epoch: sinceEpoch !== null && Number.isFinite(sinceEpoch) ? sinceEpoch : null,
+      });
+      if (deltaRpc.ok && deltaRpc.data && typeof deltaRpc.data === "object") {
+        sendJson(res, 200, {
+          ...deltaRpc.data,
+          ok: true,
+          serverTime,
+          atomicRpc: true,
+        });
+        return;
+      }
+      if (!deltaRpc.rpcUnavailable) {
+        console.error("[SyncGateway] Delta read RPC failed:", deltaRpc.error);
+        sendJson(res, 502, {
+          ok: false,
+          error: deltaRpc.error || "CLOUD_DELTA_RPC_FAILED",
+          serverTime,
+        });
+        return;
+      }
 
       const meta = await fetchGlobalStateMetadata(supabaseUrl, anonKey, bearer);
       if (meta.error) {
@@ -1023,8 +1126,69 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const clientResetEpoch = Number(body.clientResetEpoch ?? 0);
+    const parsedNumericBaseRev = (() => {
+      if (typeof body.baseRevision === "number" && Number.isFinite(body.baseRevision)) {
+        return Math.max(0, Math.floor(body.baseRevision));
+      }
+      if (typeof body.baseRevision === "string" && /^\d+$/.test(body.baseRevision.trim())) {
+        return Math.max(0, Number(body.baseRevision.trim()));
+      }
+      return null;
+    })();
 
-    // Fetch current state + delta log in parallel
+    // Prefer single-transaction PostgreSQL RPC (never transfers full global_erp_state over HTTP)
+    const applyRpc = await callSupabaseRpc(supabaseUrl, anonKey, bearer, "apply_erp_sync_deltas", {
+      p_device_id: deviceId,
+      p_client_reset_epoch: clientResetEpoch,
+      p_base_revision: parsedNumericBaseRev,
+      p_changes: incomingChanges.map((raw) => ({
+        ...raw,
+        payload:
+          raw?.entityType && raw?.payload !== undefined
+            ? sanitizeEntityPayload(String(raw.entityType), raw.payload)
+            : raw?.payload,
+      })),
+    });
+    if (applyRpc.ok && applyRpc.data && typeof applyRpc.data === "object") {
+      const rpcData = applyRpc.data as Record<string, any>;
+      const acceptedCount = Array.isArray(rpcData.acceptedChangeIds)
+        ? rpcData.acceptedChangeIds.length
+        : 0;
+      const duplicateCount = Array.isArray(rpcData.duplicateChangeIds)
+        ? rpcData.duplicateChangeIds.length
+        : 0;
+      const conflictCount = Array.isArray(rpcData.conflicts) ? rpcData.conflicts.length : 0;
+      const rejectedCount = Array.isArray(rpcData.rejectedChanges)
+        ? rpcData.rejectedChanges.length
+        : 0;
+      const isConflict =
+        Boolean(rpcData.conflict) || (conflictCount > 0 && acceptedCount === 0 && duplicateCount === 0);
+      const isAllRejected =
+        acceptedCount === 0 && duplicateCount === 0 && conflictCount === 0 && rejectedCount > 0;
+      const status = isConflict ? 409 : isAllRejected ? 403 : rpcData.ok ? 200 : 400;
+      sendJson(res, status, {
+        ...rpcData,
+        ok: status === 200,
+        conflict: isConflict,
+        conflicts: Array.isArray(rpcData.conflicts) ? rpcData.conflicts : [],
+        rejectedChanges: Array.isArray(rpcData.rejectedChanges) ? rpcData.rejectedChanges : [],
+        serverTime,
+        atomicRpc: true,
+      });
+      return;
+    }
+    if (!applyRpc.rpcUnavailable) {
+      console.error("[SyncGateway] Atomic delta apply RPC failed:", applyRpc.error);
+      sendJson(res, applyRpc.status === 409 ? 409 : 502, {
+        ok: false,
+        conflict: applyRpc.status === 409,
+        error: applyRpc.error || "CLOUD_DELTA_APPLY_RPC_FAILED",
+        serverTime,
+      });
+      return;
+    }
+
+    // Pre-migration fallback path (strictly verifies CAS + delta log HTTP responses)
     const [fetched, deltaRow] = await Promise.all([
       fetchGlobalStateRow(supabaseUrl, anonKey, bearer),
       fetchDeltaLogRow(supabaseUrl, anonKey, bearer),
@@ -1166,11 +1330,61 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const serverTs = Math.max(Date.now(), Number(baseState._updatedAt || 0) + 1);
     const nextRevisionBase = currentMeta.revision;
     const newLogEntries: DeltaLogEntry[] = [];
+    const conflicts: Array<{
+      changeId: string;
+      entityType: string;
+      entityId: string;
+      reason: string;
+      serverUpdatedAt?: number;
+    }> = [];
+    const committedChanges: typeof acceptedChanges = [];
 
     for (let i = 0; i < acceptedChanges.length; i += 1) {
       const chg = acceptedChanges[i];
-      const entryRev = nextRevisionBase + i + 1;
+      // Enforce record-level conflict check when client supplied an older base revision
+      const idField = ARRAY_COLLECTION_ID_FIELDS[chg.entityType];
+      if (idField && chg.operation === "upsert" && chg.payload && typeof chg.payload === "object") {
+        const list = Array.isArray(baseState[chg.entityType]) ? baseState[chg.entityType] : [];
+        const existingRec = list.find((item: any) => {
+          const recId = String(item?.[idField] ?? item?.id ?? item?.code ?? item?.username ?? "");
+          return recId === chg.entityId;
+        });
+        const delTs = Number(baseState?.deletedEntities?.[chg.entityType]?.[chg.entityId] || 0);
+        const incomingTs = Number(chg.payload?.updated_at_ms || chg.payload?._updatedAt || 0);
+        if (delTs > 0 && incomingTs > 0 && incomingTs <= delTs) {
+          conflicts.push({
+            changeId: chg.changeId,
+            entityType: chg.entityType,
+            entityId: chg.entityId,
+            reason: "tombstone-newer",
+            serverUpdatedAt: delTs,
+          });
+          continue;
+        }
+        const existingTs = Number(existingRec?.updated_at_ms || existingRec?._updatedAt || 0);
+        const baseRevOlder =
+          parsedNumericBaseRev !== null && parsedNumericBaseRev < currentMeta.revision;
+        const baseTsOlder =
+          typeof body.baseRevision === "string" &&
+          body.baseRevision.trim() !== "" &&
+          !/^\d+$/.test(body.baseRevision.trim()) &&
+          Boolean(currentRow?.updated_at) &&
+          body.baseRevision.trim() !== String(currentRow?.updated_at || "");
+        if ((baseRevOlder || baseTsOlder) && existingTs > 0 && incomingTs > 0 && incomingTs < existingTs) {
+          conflicts.push({
+            changeId: chg.changeId,
+            entityType: chg.entityType,
+            entityId: chg.entityId,
+            reason: "record-newer-on-server",
+            serverUpdatedAt: existingTs,
+          });
+          continue;
+        }
+      }
+
+      const entryRev = nextRevisionBase + committedChanges.length + 1;
       applySingleChangeToState(baseState, chg, serverTs);
+      committedChanges.push(chg);
       newLogEntries.push({
         revision: entryRev,
         changeId: chg.changeId,
@@ -1182,6 +1396,26 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         timestamp: serverTime,
       });
     }
+
+    if (committedChanges.length === 0 && conflicts.length > 0) {
+      sendJson(res, 409, {
+        ok: false,
+        conflict: true,
+        reason: "record-level-conflict",
+        acceptedChangeIds: [],
+        duplicateChangeIds,
+        conflicts,
+        rejectedChanges,
+        revision: currentMeta.revision,
+        resetEpoch: cloudResetEpoch,
+        serverTime,
+        updatedAt: currentRow?.updated_at || serverTime,
+      });
+      return;
+    }
+
+    acceptedChanges.length = 0;
+    acceptedChanges.push(...committedChanges);
 
     const finalRevision = nextRevisionBase + acceptedChanges.length;
     const mergedEntries = [...deltaRow.log.entries, ...newLogEntries].slice(-MAX_DELTA_LOG_ENTRIES);
@@ -1255,8 +1489,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         return;
       }
 
-      // Persist bounded delta log AFTER CAS succeeds
-      await saveDeltaLogRow(
+      // Persist bounded delta log AFTER CAS succeeds and STRICTLY verify HTTP response
+      const logResult = await saveDeltaLogRow(
         supabaseUrl,
         anonKey,
         bearer,
@@ -1271,6 +1505,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         serverTime,
         updatedBy,
       );
+      if (!logResult.ok) {
+        console.error("[SyncGateway] Delta log PATCH failed:", logResult.error);
+        sendJson(res, 502, {
+          ok: false,
+          error: logResult.error || "DELTA_LOG_WRITE_FAILED",
+          reason: "delta-log-append-failed",
+          serverTime,
+        });
+        return;
+      }
 
       sendJson(res, 200, {
         ok: true,
@@ -1281,6 +1525,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         deviceId,
         acceptedChangeIds: acceptedChanges.map((c) => c.changeId),
         duplicateChangeIds,
+        conflicts,
         rejectedChanges,
       });
       return;
@@ -1310,7 +1555,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
     const insertedRows = (await insertResp.json()) as any[];
 
-    await saveDeltaLogRow(
+    const insertLogResult = await saveDeltaLogRow(
       supabaseUrl,
       anonKey,
       bearer,
@@ -1325,6 +1570,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       serverTime,
       updatedBy,
     );
+    if (!insertLogResult.ok) {
+      console.error("[SyncGateway] Delta log POST failed:", insertLogResult.error);
+      sendJson(res, 502, {
+        ok: false,
+        error: insertLogResult.error || "DELTA_LOG_WRITE_FAILED",
+        reason: "delta-log-append-failed",
+        serverTime,
+      });
+      return;
+    }
 
     sendJson(res, 200, {
       ok: true,
@@ -1335,6 +1590,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       deviceId,
       acceptedChangeIds: acceptedChanges.map((c) => c.changeId),
       duplicateChangeIds,
+      conflicts,
       rejectedChanges,
     });
     return;

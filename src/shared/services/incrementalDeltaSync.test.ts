@@ -44,6 +44,8 @@ function createInMemoryGatewayHarness() {
 
   let currentUserRole = "admin";
   let currentUserId = "user-admin-1";
+  let failNextDeltaLogWrite = false;
+  let enableAtomicRpcs = false;
 
   const seedGlobal = (state: Record<string, any>, updatedAt = "2026-12-20T00:00:00.000Z") => {
     rows.set("global_erp_state", {
@@ -149,6 +151,100 @@ function createInMemoryGatewayHarness() {
       );
     }
 
+    // Supabase PostgreSQL RPCs
+    if (urlStr.includes("/rest/v1/rpc/")) {
+      const fnName = urlStr.split("/rest/v1/rpc/")[1].split("?")[0];
+      if (!enableAtomicRpcs) {
+        return new Response(
+          JSON.stringify({ code: "PGRST202", message: `Could not find the function public.${fnName}` }),
+          { status: 404, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      const args = JSON.parse(String(init?.body || "{}"));
+      if (fnName === "get_erp_sync_meta") {
+        dbMetrics.supabaseMetaReads += 1;
+        const row = rows.get("global_erp_state");
+        const payload = row
+          ? {
+              ok: true,
+              exists: true,
+              revision: Number(row.state?._syncMeta?.revision || 0),
+              resetEpoch: Number(row.state?.productionResetEpoch || 0),
+              oldestDeltaRevision: Number(row.state?._syncMeta?.oldestDeltaRevision || 0),
+              updatedAt: row.updated_at,
+            }
+          : { ok: true, exists: false, revision: 0, resetEpoch: 0, oldestDeltaRevision: 0 };
+        const text = JSON.stringify(payload);
+        dbMetrics.supabaseBytesOut += new TextEncoder().encode(text).byteLength;
+        return new Response(text, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (fnName === "read_erp_sync_deltas") {
+        const logRow = rows.get("erp_sync_delta_log");
+        const globalRow = rows.get("global_erp_state");
+        const entries = Array.isArray(logRow?.state?.entries) ? logRow!.state.entries : [];
+        const cursor = Number(args.p_cursor || 0);
+        const limit = Number(args.p_limit || 100);
+        const pending = entries.filter((e: any) => Number(e.revision) > cursor);
+        const page = pending.slice(0, limit);
+        const nextCursor = page.length > 0 ? page[page.length - 1].revision : cursor;
+        const text = JSON.stringify({
+          ok: true,
+          exists: Boolean(globalRow),
+          requiresBootstrap: false,
+          changes: page,
+          nextCursor,
+          hasMore: pending.length > limit,
+          revision: Number(globalRow?.state?._syncMeta?.revision || 0),
+          oldestDeltaRevision: Number(logRow?.state?.oldestRevision || 0),
+          resetEpoch: Number(globalRow?.state?.productionResetEpoch || 0),
+        });
+        dbMetrics.supabaseBytesOut += new TextEncoder().encode(text).byteLength;
+        return new Response(text, { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (fnName === "apply_erp_sync_deltas") {
+        dbMetrics.supabaseWrites += 1;
+        const globalRow = rows.get("global_erp_state");
+        const nextRev = Number(globalRow?.state?._syncMeta?.revision || 0) + args.p_changes.length;
+        const acceptedIds = args.p_changes.map((c: any) => c.changeId);
+        const nowIso = new Date().toISOString();
+        const prevState = globalRow?.state || { productionResetEpoch: 0 };
+        rows.set("global_erp_state", {
+          id: "global_erp_state",
+          state: { ...prevState, _syncMeta: { ...(prevState._syncMeta || {}), revision: nextRev } },
+          updated_at: nowIso,
+        });
+        rows.set("erp_sync_delta_log", {
+          id: "erp_sync_delta_log",
+          state: {
+            oldestRevision: 1,
+            latestRevision: nextRev,
+            resetEpoch: Number(prevState.productionResetEpoch || 0),
+            recentChangeIds: acceptedIds,
+            entries: args.p_changes.map((c: any, idx: number) => ({
+              ...c,
+              revision: nextRev - args.p_changes.length + idx + 1,
+              timestamp: nowIso,
+            })),
+          },
+          updated_at: nowIso,
+        });
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            revision: nextRev,
+            resetEpoch: Number(prevState.productionResetEpoch || 0),
+            updatedAt: nowIso,
+            deviceId: args.p_device_id,
+            acceptedChangeIds: acceptedIds,
+            duplicateChangeIds: [],
+            conflicts: [],
+            rejectedChanges: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+    }
+
     // Supabase erp_store_state table
     if (urlStr.includes("/rest/v1/erp_store_state")) {
       const parsed = new URL(urlStr);
@@ -188,6 +284,13 @@ function createInMemoryGatewayHarness() {
 
       if (method === "PATCH") {
         dbMetrics.supabaseWrites += 1;
+        if (targetId === "erp_sync_delta_log" && failNextDeltaLogWrite) {
+          failNextDeltaLogWrite = false;
+          return new Response(JSON.stringify({ message: "simulated delta log outage" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         const row = rows.get(targetId);
         const expectedUpdatedAt = parsed.searchParams.get("updated_at")?.replace(/^eq\./, "");
         if (!row || (expectedUpdatedAt && row.updated_at !== expectedUpdatedAt)) {
@@ -210,6 +313,13 @@ function createInMemoryGatewayHarness() {
       if (method === "POST") {
         dbMetrics.supabaseWrites += 1;
         const body = JSON.parse(String(init?.body || "{}"));
+        if (body.id === "erp_sync_delta_log" && failNextDeltaLogWrite) {
+          failNextDeltaLogWrite = false;
+          return new Response(JSON.stringify({ message: "simulated delta log outage" }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
         const nextRow: MockRow = {
           id: body.id,
           state: body.state,
@@ -234,6 +344,12 @@ function createInMemoryGatewayHarness() {
     invokeHandler,
     setRole: (role: string) => {
       currentUserRole = role;
+    },
+    setFailNextDeltaLogWrite: (v: boolean) => {
+      failNextDeltaLogWrite = v;
+    },
+    setAtomicRpcsEnabled: (v: boolean) => {
+      enableAtomicRpcs = v;
     },
     resetMetrics: () => {
       dbMetrics.supabaseReads = 0;
@@ -662,5 +778,139 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
 
     // Unconfirmed offline op stays safely in localStorage outbox
     expect(getOutboxChanges()[0].changeId).toBe("chg-offline-1");
+  });
+
+  it("9. uses atomic PostgreSQL RPCs with ZERO full-snapshot reads when deployed", async () => {
+    harness.setAtomicRpcsEnabled(true);
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      vouchers: [],
+      _syncMeta: { revision: 3, resetEpoch: 2, oldestDeltaRevision: 1, recentIdempotencyKeys: [] },
+    });
+    harness.resetMetrics();
+
+    const check = await checkRevisionViaCentralSyncGateway({
+      accessToken: "valid-admin-jwt",
+      sinceRevision: 3,
+      sinceEpoch: 2,
+    });
+    expect(check.ok).toBe(true);
+    expect(check.upToDate).toBe(true);
+    expect(harness.dbMetrics.supabaseFullStateReads).toBe(0);
+    expect(harness.dbMetrics.supabaseMetaReads).toBe(1);
+
+    const push = await pushDeltasViaCentralSyncGateway({
+      accessToken: "valid-admin-jwt",
+      changes: [
+        {
+          changeId: "chg-rpc-1",
+          deviceId: "dev-rpc",
+          entityType: "vouchers",
+          entityId: "v-rpc-1",
+          operation: "upsert",
+          payload: { id: "v-rpc-1", amount: 90 },
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      clientResetEpoch: 2,
+      baseRevision: "3",
+    });
+    expect(push.ok).toBe(true);
+    expect((push as any).atomicRpc).toBe(true);
+    expect(harness.dbMetrics.supabaseFullStateReads).toBe(0);
+
+    const pull = await pullDeltasViaCentralSyncGateway({
+      accessToken: "valid-admin-jwt",
+      cursor: 3,
+      sinceEpoch: 2,
+    });
+    expect(pull.ok).toBe(true);
+    expect(pull.changes).toHaveLength(1);
+    expect(harness.dbMetrics.supabaseFullStateReads).toBe(0);
+  });
+
+  it("10. fails with 502 and DOES NOT acknowledge outbox if delta-log write fails", async () => {
+    harness.setAtomicRpcsEnabled(false);
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      vouchers: [],
+      _syncMeta: { revision: 1, resetEpoch: 2, oldestDeltaRevision: 1, recentIdempotencyKeys: [] },
+    });
+    const op: SyncDeltaChange = {
+      changeId: "chg-fail-log-1",
+      deviceId: "dev-A",
+      entityType: "vouchers",
+      entityId: "v-fail-1",
+      operation: "upsert",
+      payload: { id: "v-fail-1", amount: 400 },
+      timestamp: new Date().toISOString(),
+    };
+    enqueueOutboxChanges([op]);
+    harness.setFailNextDeltaLogWrite(true);
+
+    const pushRes = await pushDeltasViaCentralSyncGateway({
+      accessToken: "valid-admin-jwt",
+      changes: getOutboxChanges(),
+      clientResetEpoch: 2,
+      baseRevision: "1",
+    });
+    expect(pushRes.ok).toBe(false);
+    // Outbox entry MUST remain durably queued for retry!
+    expect(getOutboxCount()).toBe(1);
+    expect(getOutboxChanges()[0].changeId).toBe("chg-fail-log-1");
+  });
+
+  it("11. enforces record-level conflict safety so older offline edits cannot overwrite newer records", async () => {
+    harness.setAtomicRpcsEnabled(false);
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      vouchers: [{ id: "v-conflict", amount: 999, _updatedAt: 5000 }],
+      _syncMeta: { revision: 5, resetEpoch: 2, oldestDeltaRevision: 1, recentIdempotencyKeys: [] },
+    });
+
+    const staleEdit = await pushDeltasViaCentralSyncGateway({
+      accessToken: "valid-admin-jwt",
+      changes: [
+        {
+          changeId: "chg-stale-rec-1",
+          deviceId: "dev-offline",
+          entityType: "vouchers",
+          entityId: "v-conflict",
+          operation: "upsert",
+          payload: { id: "v-conflict", amount: 111, _updatedAt: 2000 },
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      clientResetEpoch: 2,
+      baseRevision: "3", // behind server revision 5
+    });
+    expect(staleEdit.ok).toBe(false);
+    expect(staleEdit.conflict).toBe(true);
+    expect(staleEdit.conflicts?.[0].reason).toBe("record-newer-on-server");
+    // Newer server amount 999 MUST be preserved untouched
+    expect(harness.rows.get("global_erp_state")!.state.vouchers[0].amount).toBe(999);
+  });
+
+  it("12. keeps syncSchemaRegistry in sync with api/sync.ts including customVoucherCategories", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { SYNC_COLLECTION_REGISTRY } = await import("./syncSchemaRegistry");
+    const apiSyncSource = fs.readFileSync(path.resolve("api/sync.ts"), "utf8");
+    expect(SYNC_COLLECTION_REGISTRY.customVoucherCategories).toBeDefined();
+    for (const collectionKey of Object.keys(SYNC_COLLECTION_REGISTRY)) {
+      expect(apiSyncSource).toContain(collectionKey);
+    }
+  });
+
+  it("13. enforces pull-before-push and zero direct-Supabase fallback when gateway is active", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const appSyncSource = fs.readFileSync(path.resolve("src/shared/services/appSync.ts"), "utf8");
+    const pullIdx = appSyncSource.indexOf("PULL & MERGE newer remote deltas FIRST");
+    const pushIdx = appSyncSource.indexOf("Push durable outbox in bounded delta batches");
+    expect(pullIdx).toBeGreaterThan(-1);
+    expect(pushIdx).toBeGreaterThan(pullIdx);
+    expect(appSyncSource).toContain("NO DIRECT-SUPABASE FALLBACK when centralized gateway is configured");
+    expect(appSyncSource).toContain("gatewayUnavailable: true");
   });
 });

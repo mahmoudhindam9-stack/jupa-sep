@@ -877,6 +877,33 @@ export class ERPStore {
               : null
             : null,
           restaurantRefundRecords: isFreshFinancialStart ? parsed.restaurantRefundRecords || [] : [],
+          customVoucherCategories: Array.isArray(parsed.customVoucherCategories)
+            ? (() => {
+                const seen = new Set<string>();
+                const result: any[] = [];
+                for (const raw of parsed.customVoucherCategories) {
+                  if (!raw || typeof raw !== "object") continue;
+                  const type = raw.type === "receipt" ? "receipt" : "payment";
+                  const dept = String(raw.department || "all").trim().toLowerCase() || "all";
+                  const name = String(raw.name || "").trim();
+                  if (!name) continue;
+                  const dedupeKey = `${type}::${dept}::${name.toLowerCase()}`;
+                  if (seen.has(dedupeKey)) continue;
+                  seen.add(dedupeKey);
+                  result.push({
+                    id: String(raw.id || `vcat-${type}-${dept}-${name.toLowerCase()}`),
+                    type,
+                    department: dept,
+                    name,
+                    account_code: String(
+                      raw.account_code || (type === "payment" ? "31010160" : "41020100"),
+                    ),
+                    created_at: String(raw.created_at || new Date().toISOString()),
+                  });
+                }
+                return result;
+              })()
+            : [],
           orders: isFreshFinancialStart ? parsed.orders || [] : [],
           sales_invoices: isFreshFinancialStart ? parsed.sales_invoices || [] : [],
           financial_transactions_zero_reset_2026_10_26: true,
@@ -1207,6 +1234,7 @@ export class ERPStore {
       purchaseOrders: [],
       treasuryTransactions: [],
       vouchers: [],
+      customVoucherCategories: [],
       employeeCustodies: [],
       reservations: [],
       accounts: DEFAULT_ACCOUNTS.map((a) => ({ ...a })),
@@ -6641,19 +6669,28 @@ export class ERPStore {
     if (!Array.isArray(this.state.customVoucherCategories)) {
       this.state.customVoucherCategories = [];
     }
-    const cleanName = String(payload.name || "").trim();
+    const cleanName = String(payload.name || "").trim().replace(/\s+/g, " ");
     if (!cleanName) {
       throw new Error("يرجى إدخال اسم بند التصنيف المالي.");
     }
-    const dept = payload.department || "all";
+    const dept = String(payload.department || "all").trim().toLowerCase() || "all";
+    const normName = cleanName.toLowerCase();
     const existing = this.state.customVoucherCategories.find(
       (c: any) =>
         c.type === payload.type &&
-        c.name.trim() === cleanName &&
-        (c.department === dept || c.department === "all"),
+        String(c.department || "all").trim().toLowerCase() === dept &&
+        String(c.name || "").trim().replace(/\s+/g, " ").toLowerCase() === normName,
     );
     if (existing) {
+      existing.name = cleanName;
       existing.account_code = payload.account_code || existing.account_code;
+      if (!existing.id) {
+        existing.id = `vcat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      }
+      if (!existing.created_at) {
+        existing.created_at = new Date().toISOString();
+      }
+      this.state._updatedAt = Math.max(Date.now(), Number(this.state._updatedAt || 0) + 1);
       this.saveState();
       this.notify();
       return existing;
@@ -6661,13 +6698,14 @@ export class ERPStore {
     const created = {
       id: "vcat-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
       type: payload.type,
-      department: dept,
+      department: dept as "mall" | "park" | "restaurant" | "admin" | "all",
       name: cleanName,
       account_code:
         payload.account_code || (payload.type === "payment" ? "31010160" : "41020100"),
       created_at: new Date().toISOString(),
     };
     this.state.customVoucherCategories.push(created);
+    this.state._updatedAt = Math.max(Date.now(), Number(this.state._updatedAt || 0) + 1);
     this.saveState();
     this.logAction(
       "ADMIN",

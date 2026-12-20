@@ -1109,9 +1109,9 @@ export function buildOfficialMallLeaseContractHtml(
           the 1<sup>st</sup> party.
         </li>
         <li>
-          The second party to pay the utilities bill, and any charges in relations to his/her
-          commercial activities, including but not limited to Taxes collected by Juba City Council or
-          Government whether at State Level or Government Level associated with commercial activities.
+          To pay the utilities bill, and any charges in relations to his/her commercial activities,
+          including but not limited to Taxes collected by Juba City Council or Government whether
+          at State Level or Government Level associated with commercial activities.
         </li>
         <li>
           The Second Party shall not erect signboard unless the size and design of the signboard is

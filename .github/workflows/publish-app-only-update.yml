@@ -1,0 +1,96 @@
+name: Publish app-only update manifest to Vercel
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "public/**"
+      - "index.html"
+      - "scripts/build-complete.js"
+      - "scripts/publish-app-only-update.mjs"
+      - "package.json"
+      - "api/update/**"
+      - "api/updates.ts"
+      - ".github/workflows/publish-app-only-update.yml"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-only-update-main
+  cancel-in-progress: true
+
+jobs:
+  publish-app-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Run TypeScript check
+        run: npm run typecheck
+
+      - name: Run sync, updater, and accounting integrity tests
+        run: >-
+          npx vitest run --config config/vitest.config.ts
+          src/shared/services/appOnlyUpdater.test.ts
+          src/shared/services/incrementalDeltaSync.test.ts
+          src/shared/services/voucherCategoryAndContract.test.ts
+          src/shared/services/centralSyncAndAccountingAudit.test.ts
+          src/shared/services/desktopSyncAndUpdate.test.ts
+          src/shared/services/productionGoLiveReset.test.ts
+
+      - name: Verify data retention safeguards
+        run: npm run verify:data-retention
+
+      - name: Build frontend-only bundle
+        run: npm run build
+
+      - name: Generate SHA-256 app-only manifest
+        run: node scripts/publish-app-only-update.mjs
+
+      - name: Upload app-only manifest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-only-update-manifest
+          path: |
+            dist/app-update-manifest.json
+            dist/build-meta.json
+            dist/offline-precache.json
+          retention-days: 30
+
+      - name: Publish signed frontend-only update to Vercel central gateway
+        if: env.VERCEL_UPDATE_ENDPOINT != '' && env.APP_UPDATE_SIGNING_SECRET != ''
+        env:
+          VERCEL_UPDATE_ENDPOINT: ${{ vars.VERCEL_UPDATE_ENDPOINT }}
+          APP_UPDATE_SIGNING_SECRET: ${{ secrets.APP_UPDATE_SIGNING_SECRET }}
+          UPDATE_CHANNEL: stable
+        run: node scripts/publish-app-only-update.mjs --publish
+
+      - name: Warn if central update variable or secret is not yet configured
+        if: env.VERCEL_UPDATE_ENDPOINT == '' || env.APP_UPDATE_SIGNING_SECRET == ''
+        env:
+          VERCEL_UPDATE_ENDPOINT: ${{ vars.VERCEL_UPDATE_ENDPOINT }}
+          APP_UPDATE_SIGNING_SECRET: ${{ secrets.APP_UPDATE_SIGNING_SECRET }}
+        run: |
+          echo "::warning::Set GitHub Actions variable VERCEL_UPDATE_ENDPOINT=https://jupa-sep.vercel.app/api/update/publish and secret APP_UPDATE_SIGNING_SECRET to publish automatically."

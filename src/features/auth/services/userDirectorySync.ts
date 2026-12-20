@@ -2,6 +2,7 @@ import { authService } from "@/features/auth/services/authService";
 import { supabase } from "@/integrations/supabase/client";
 import { consolidateFirstAdminUsers } from "@/shared/services/erpDefaults";
 import { erpStore, type SystemUser } from "@/shared/services/erpStore";
+import { resolveCentralSyncGatewayUrl } from "@/shared/services/centralSyncClient";
 
 const QUEUE_KEY = "restocash_pending_user_sync_v1";
 const SECRET_PREFIX = "restocash_pending_user_secret_v1:";
@@ -107,6 +108,12 @@ export async function pushUsersDirectorySnapshotToSupabase(
   customPermissions?: Record<string, any>,
   options?: { force?: boolean },
 ): Promise<boolean> {
+  // When the centralized Vercel sync gateway is active, ERP user/permission/employee
+  // directory records are synced incrementally through `/api/sync` deltas instead of
+  // direct client writes to `erp_store_state`.
+  if (resolveCentralSyncGatewayUrl()) {
+    return true;
+  }
   try {
     const localStateForCheck = erpStore.getState();
     const localFingerprint = JSON.stringify({
@@ -917,7 +924,10 @@ async function tryHydrateSupabaseSessionFromLocalUsers(): Promise<boolean> {
 
 async function sendOperation(
   operation: QueuedChange,
+  options?: { skipDirectorySnapshotPush?: boolean },
 ): Promise<{ sentUpdatedAt: number; profile?: ProfilePayload; localUserId?: string }> {
+  const shouldPushDirSnapshot =
+    !options?.skipDirectorySnapshotPush && !resolveCentralSyncGatewayUrl();
   let hasSession = await authService.hasActiveSupabaseSession().catch(() => false);
   if (!hasSession) {
     hasSession = await tryHydrateSupabaseSessionFromLocalUsers();
@@ -929,7 +939,9 @@ async function sendOperation(
     if (hasSession && !String(operation.userId).startsWith("u-")) {
       await authService.deleteUser(operation.userId).catch(() => undefined);
     }
-    await pushUsersDirectorySnapshotToSupabase().catch(() => false);
+    if (shouldPushDirSnapshot) {
+      await pushUsersDirectorySnapshotToSupabase().catch(() => false);
+    }
     return { sentUpdatedAt: operation.updatedAt };
   }
 
@@ -1007,7 +1019,9 @@ async function sendOperation(
       }
     }
 
-    const snapshotPushed = await pushUsersDirectorySnapshotToSupabase().catch(() => false);
+    const snapshotPushed = shouldPushDirSnapshot
+      ? await pushUsersDirectorySnapshotToSupabase().catch(() => false)
+      : hasSession;
     if (passwordSynced || snapshotPushed) {
       clearCreatePassword(operation.id);
     } else {
@@ -1078,7 +1092,9 @@ async function sendOperation(
     }
   }
 
-  const snapshotPushed = await pushUsersDirectorySnapshotToSupabase().catch(() => false);
+  const snapshotPushed = shouldPushDirSnapshot
+    ? await pushUsersDirectorySnapshotToSupabase().catch(() => false)
+    : hasSession;
   if (cloudAccountConfirmed || snapshotPushed) {
     clearCreatePassword(operation.id);
   } else {
@@ -1091,7 +1107,9 @@ async function sendOperation(
   };
 }
 
-async function performSync(): Promise<UserSyncSummary> {
+async function performSync(options?: {
+  skipDirectorySnapshotPush?: boolean;
+}): Promise<UserSyncSummary> {
   let syncedCount = 0;
   let errorCount = 0;
 
@@ -1105,7 +1123,7 @@ async function performSync(): Promise<UserSyncSummary> {
     if (!current) continue;
 
     try {
-      const result = await sendOperation(current);
+      const result = await sendOperation(current, options);
       const afterSend = readQueue().find((item) => item.id === current?.id);
       if (!afterSend || afterSend.updatedAt !== result.sentUpdatedAt) {
         // A newer local edit arrived while this request was running; keep it queued.
@@ -1146,9 +1164,11 @@ async function performSync(): Promise<UserSyncSummary> {
   return summary;
 }
 
-export function syncPendingUserChanges(): Promise<UserSyncSummary> {
+export function syncPendingUserChanges(options?: {
+  skipDirectorySnapshotPush?: boolean;
+}): Promise<UserSyncSummary> {
   if (activeSync) return activeSync;
-  activeSync = performSync().finally(() => {
+  activeSync = performSync(options).finally(() => {
     activeSync = null;
   });
   return activeSync;
@@ -1167,14 +1187,15 @@ export async function syncUsersDirectoryWithDatabase(): Promise<{
     // 1. Flush any pending local changes first
     await syncPendingUserChanges();
 
-    // 2. Fetch both the global directory snapshot and any authenticated profiles
+    // 2. When centralized gateway is active, ERP directory rows sync through `/api/sync`.
+    // Still read authenticated Supabase Auth profiles directly as the auth provider.
     const [snapshotRead, authUser] = await Promise.all([
-      pullUsersDirectorySnapshotFromSupabase(),
+      resolveCentralSyncGatewayUrl()
+        ? Promise.resolve({ ok: true, snapshot: null, updatedAt: null } as UsersDirectoryReadResult)
+        : pullUsersDirectorySnapshotFromSupabase(),
       authService.getCurrentUser().catch(() => null),
     ]);
 
-    // Do not interpret a failed read as an empty directory. An empty local device
-    // must never seed/replace the shared Users directory when Supabase was unreachable.
     if (!snapshotRead.ok) {
       return { connected: false, users: erpStore.getUsers(), authUser };
     }

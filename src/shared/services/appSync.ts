@@ -407,6 +407,9 @@ export function buildCompactErpPayload() {
     parkOperationalTreasuries: state.parkOperationalTreasuries || [],
     parkGames: state.parkGames || [],
     vouchers: state.vouchers || [],
+    customVoucherCategories: Array.isArray(state.customVoucherCategories)
+      ? state.customVoucherCategories
+      : [],
     employeeCustodies: state.employeeCustodies || [],
     reservations: state.reservations || [],
     gateScanLogs: (state.gateScanLogs || []).slice(0, 150),
@@ -673,6 +676,67 @@ export function applyIncomingErpPayload(
             preserveSoftDeleted: true,
           },
         );
+
+    const normalizeVoucherCategoryList = (items: any[]): any[] => {
+      const bySemanticKey = new Map<string, any>();
+      for (const raw of items || []) {
+        if (!raw || typeof raw !== "object") continue;
+        const type = raw.type === "receipt" ? "receipt" : "payment";
+        const department = String(raw.department || "general").trim().toLowerCase();
+        const name = String(raw.name || "").trim();
+        if (!name) continue;
+        const normName = name.toLowerCase().replace(/\s+/g, " ");
+        const semanticKey = `${type}::${department}::${normName}`;
+        const existing = bySemanticKey.get(semanticKey);
+        if (!existing) {
+          bySemanticKey.set(semanticKey, { ...raw, type, department, name });
+        } else {
+          const existingCreated = Date.parse(String(existing.created_at || "")) || 0;
+          const incomingCreated = Date.parse(String(raw.created_at || "")) || 0;
+          const existingUpdated = Number(existing._updatedAt || existing.updated_at_ms || 0);
+          const incomingUpdated = Number(raw._updatedAt || raw.updated_at_ms || 0);
+          const newer = incomingUpdated > existingUpdated ? raw : existing;
+          const older = newer === raw ? existing : raw;
+          const stableId =
+            existingCreated && (!incomingCreated || existingCreated <= incomingCreated)
+              ? existing.id || raw.id
+              : raw.id || existing.id;
+          const stableCreatedAt =
+            existingCreated && (!incomingCreated || existingCreated <= incomingCreated)
+              ? existing.created_at || raw.created_at
+              : raw.created_at || existing.created_at;
+          bySemanticKey.set(semanticKey, {
+            ...older,
+            ...newer,
+            id: stableId,
+            type,
+            department,
+            name: newer.name || older.name,
+            account_code: newer.account_code || older.account_code || undefined,
+            created_at: stableCreatedAt,
+            _updatedAt: Math.max(existingUpdated, incomingUpdated) || undefined,
+          });
+        }
+      }
+      return Array.from(bySemanticKey.values());
+    };
+
+    const mergedCustomVoucherCategories = normalizeVoucherCategoryList(
+      isAuthoritativeResetOverride
+        ? Array.isArray(incoming.customVoucherCategories)
+          ? incoming.customVoucherCategories
+          : []
+        : mergeById(
+            Array.isArray(current.customVoucherCategories) ? current.customVoucherCategories : [],
+            Array.isArray(incoming.customVoucherCategories) ? incoming.customVoucherCategories : [],
+            new Set(),
+            undefined,
+            {
+              preferLocalOnTie,
+              deletedTimestamps: mergedDeletedEntities.customVoucherCategories,
+            },
+          ),
+    );
 
     const mergedEmployeeCustodies = isAuthoritativeResetOverride
       ? Array.isArray(incoming.employeeCustodies)
@@ -1254,6 +1318,7 @@ export function applyIncomingErpPayload(
         );
       })(),
       vouchers: mergedVouchers,
+      customVoucherCategories: mergedCustomVoucherCategories,
       employeeCustodies: mergedEmployeeCustodies,
       reservations: mergedReservations,
       gateScanLogs: mergedGateScanLogs,
@@ -1964,6 +2029,36 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
       }
     }
 
+    // Deduplicate customVoucherCategories semantically across devices on (type, department, normalizedName)
+    if (Array.isArray(state.customVoucherCategories) && state.customVoucherCategories.length > 1) {
+      const seen = new Map<string, any>();
+      for (const raw of state.customVoucherCategories) {
+        if (!raw || typeof raw !== "object") continue;
+        const type = raw.type === "receipt" ? "receipt" : "payment";
+        const department = String(raw.department || "general").trim().toLowerCase();
+        const name = String(raw.name || "").trim();
+        if (!name) continue;
+        const key = `${type}::${department}::${name.toLowerCase().replace(/\s+/g, " ")}`;
+        const prev = seen.get(key);
+        if (!prev) {
+          seen.set(key, { ...raw, type, department, name });
+        } else {
+          const prevTs = Number(prev._updatedAt || prev.updated_at_ms || 0);
+          const nextTs = Number(raw._updatedAt || raw.updated_at_ms || 0);
+          const winner = nextTs > prevTs ? raw : prev;
+          const loser = winner === raw ? prev : raw;
+          seen.set(key, {
+            ...loser,
+            ...winner,
+            id: prev.id || raw.id,
+            account_code: winner.account_code || loser.account_code || undefined,
+            created_at: prev.created_at || raw.created_at,
+          });
+        }
+      }
+      state.customVoucherCategories = Array.from(seen.values());
+    }
+
     if (touchedFinancial && typeof erpStore.recalculateAccountBalances === "function") {
       erpStore.recalculateAccountBalances();
     }
@@ -2375,13 +2470,77 @@ async function performCloudSync(options?: { manual?: boolean }) {
           if (checkRes.updatedAt) lastRemoteGlobalUpdatedAt = String(checkRes.updatedAt);
         }
 
-        // Replay queued POS orders idempotently after baseline is confirmed
+        // 1. PULL & MERGE newer remote deltas FIRST so we never upload stale edits over newer central records
+        const cursorBeforePull = getServerSyncMetadata().cursor;
+        if (serverRevision > cursorBeforePull) {
+          const deltaRes = await pullDeltasViaCentralSyncGateway({
+            accessToken: session.access_token,
+            cursor: cursorBeforePull,
+            sinceEpoch: Number((erpStore.getState() as any)?.productionResetEpoch || localEpoch),
+          });
+          if (!deltaRes.ok) {
+            setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
+            emitSyncStatusChanged();
+            return {
+              ok: false,
+              syncFailed: true,
+              message: "تعذر سحب التحديثات المركزية قبل الرفع. احتفظنا بالتعديلات محليًا بأمان.",
+              mode: getAppSyncStatus().mode,
+              usersCount: erpStore.getUsers().length,
+              employeesCount: (erpStore.getState().employees || []).length,
+              syncedPendingUsers: 0,
+              timestamp: lastSyncAtIso || new Date().toISOString(),
+            };
+          }
+          if (deltaRes.requiresBootstrap) {
+            const reboot = await bootstrapViaCentralSyncGateway({
+              accessToken: session.access_token,
+            });
+            if (reboot.ok && reboot.state) {
+              applyIncomingErpPayload(reboot.state);
+              markSnapshotBaselineSynced(buildCompactErpPayload());
+              didPullDelta = true;
+            } else {
+              setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
+              emitSyncStatusChanged();
+              return {
+                ok: false,
+                syncFailed: true,
+                message: "تعذر تحديث النسخة المرجعية من البوابة المركزية قبل رفع التعديلات.",
+                mode: getAppSyncStatus().mode,
+                usersCount: erpStore.getUsers().length,
+                employeesCount: (erpStore.getState().employees || []).length,
+                syncedPendingUsers: 0,
+                timestamp: lastSyncAtIso || new Date().toISOString(),
+              };
+            }
+          } else {
+            const incoming = Array.isArray(deltaRes.changes) ? deltaRes.changes : [];
+            const remoteOnly = incoming.filter((c) => c.deviceId !== deviceId);
+            if (remoteOnly.length > 0) {
+              const applied = applyIncomingDeltaChanges(remoteOnly);
+              if (applied.applied) didPullDelta = true;
+              if (applied.touchedUsers) touchedUserDir = true;
+            }
+            const nextCursor = Math.max(
+              cursorBeforePull,
+              Number(deltaRes.nextCursor || serverRevision),
+            );
+            saveServerSyncMetadata({
+              cursor: nextCursor,
+              revision: Math.max(serverRevision, Number(deltaRes.revision || serverRevision)),
+              updatedAt: deltaRes.updatedAt || lastRemoteGlobalUpdatedAt || null,
+            });
+          }
+        }
+
+        // Replay queued POS orders idempotently after remote changes have been merged
         if (isNavigatorOnline()) {
           await tableOrdersStore.flushOfflineOrderQueue();
         }
 
-        // Flush pending user auth changes only when user queue actually has items
-        const pendingSummary = await syncPendingUserChanges().catch(() => ({
+        // Flush pending Supabase Auth user changes only when the auth queue has items
+        const pendingSummary = await syncPendingUserChanges({ skipDirectorySnapshotPush: true }).catch(() => ({
           pendingCount: 0,
           syncedCount: 0,
           errorCount: 0,
@@ -2390,7 +2549,7 @@ async function performCloudSync(options?: { manual?: boolean }) {
           touchedUserDir = true;
         }
 
-        // Capture any unsynced local mutations as record-level incremental deltas
+        // 2. Capture any unsynced local mutations as record-level incremental deltas
         if (hasLocalUnsyncedMutation) {
           const deltaDiff = computeIncrementalChanges(buildCompactErpPayload(), deviceId);
           if (deltaDiff.length > 0) {
@@ -2399,7 +2558,7 @@ async function performCloudSync(options?: { manual?: boolean }) {
           hasLocalUnsyncedMutation = false;
         }
 
-        // Push durable outbox in bounded delta batches (NEVER full snapshot)
+        // 3. Push durable outbox in bounded delta batches (NEVER full snapshot)
         const pushedEntityTypes = new Set<string>();
         let pushRevision = Math.max(serverRevision, getServerSyncMetadata().revision);
         let pushFailed: { conflict?: boolean; reason?: string } | null = null;
@@ -2407,11 +2566,12 @@ async function performCloudSync(options?: { manual?: boolean }) {
         while (getOutboxCount() > 0) {
           const batch = getOutboxChanges();
           const currentEpoch = Number((erpStore.getState() as any)?.productionResetEpoch || localEpoch);
+          const knownNumericRev = getServerSyncMetadata().revision;
           const pushRes = await pushDeltasViaCentralSyncGateway({
             accessToken: session.access_token,
             changes: batch,
             clientResetEpoch: currentEpoch,
-            baseRevision: lastRemoteGlobalUpdatedAt || null,
+            baseRevision: String(Math.max(0, knownNumericRev)),
           });
           if (pushRes.ok) {
             const acceptedCount = Array.isArray(pushRes.acceptedChangeIds)
@@ -2431,7 +2591,6 @@ async function performCloudSync(options?: { manual?: boolean }) {
             if (Number.isFinite(Number(pushRes.revision))) {
               pushRevision = Math.max(pushRevision, Number(pushRes.revision));
             }
-            // Prevent infinite loop if all remaining ops were rejected
             if (
               acceptedCount === 0 &&
               (!pushRes.duplicateChangeIds || pushRes.duplicateChangeIds.length === 0)
@@ -2449,61 +2608,36 @@ async function performCloudSync(options?: { manual?: boolean }) {
                 markSnapshotBaselineSynced(buildCompactErpPayload());
                 didPullDelta = true;
               }
+            } else if (pushRes.conflict) {
+              // Refresh remote deltas after conflict without overwriting newer server records
+              const refreshDelta = await pullDeltasViaCentralSyncGateway({
+                accessToken: session.access_token,
+                cursor: getServerSyncMetadata().cursor,
+                sinceEpoch: currentEpoch,
+              });
+              if (refreshDelta.ok && Array.isArray(refreshDelta.changes)) {
+                const remoteOnly = refreshDelta.changes.filter((c) => c.deviceId !== deviceId);
+                if (remoteOnly.length > 0) {
+                  applyIncomingDeltaChanges(remoteOnly);
+                  didPullDelta = true;
+                }
+                if (Number.isFinite(Number(refreshDelta.nextCursor))) {
+                  saveServerSyncMetadata({
+                    cursor: Number(refreshDelta.nextCursor),
+                    revision: Number(refreshDelta.revision || pushRevision),
+                  });
+                }
+              }
             }
             pushFailed = { conflict: pushRes.conflict, reason: pushRes.reason || pushRes.error };
             break;
           }
         }
 
-        // Pull ONLY deltas newer than our last confirmed cursor
-        const currentCursor = getServerSyncMetadata().cursor;
-        if (serverRevision > currentCursor) {
-          const deltaRes = await pullDeltasViaCentralSyncGateway({
-            accessToken: session.access_token,
-            cursor: currentCursor,
-            sinceEpoch: Number((erpStore.getState() as any)?.productionResetEpoch || localEpoch),
-          });
-          if (deltaRes.ok) {
-            if (deltaRes.requiresBootstrap) {
-              const reboot = await bootstrapViaCentralSyncGateway({
-                accessToken: session.access_token,
-              });
-              if (reboot.ok && reboot.state) {
-                applyIncomingErpPayload(reboot.state);
-                markSnapshotBaselineSynced(buildCompactErpPayload());
-                didPullDelta = true;
-              }
-            } else {
-              const incoming = Array.isArray(deltaRes.changes) ? deltaRes.changes : [];
-              // Filter out own echoed changes that were just pushed on this device
-              const remoteOnly = incoming.filter((c) => c.deviceId !== deviceId);
-              if (remoteOnly.length > 0) {
-                const applied = applyIncomingDeltaChanges(remoteOnly);
-                if (applied.applied) didPullDelta = true;
-                if (applied.touchedUsers) touchedUserDir = true;
-              }
-              const nextCursor = Math.max(
-                currentCursor,
-                Number(deltaRes.nextCursor || serverRevision),
-              );
-              saveServerSyncMetadata({
-                cursor: nextCursor,
-                revision: Math.max(pushRevision, Number(deltaRes.revision || serverRevision)),
-                updatedAt: deltaRes.updatedAt || lastRemoteGlobalUpdatedAt || null,
-              });
-            }
-          }
-        } else if (didPushDelta && pushRevision > currentCursor) {
-          // Advance own cursor only when no concurrent foreign revisions sit between us and pushRevision
+        // Advance cursor cleanly only after own committed push
+        const cursorAfterPush = getServerSyncMetadata().cursor;
+        if (didPushDelta && pushRevision > cursorAfterPush) {
           saveServerSyncMetadata({ cursor: pushRevision, revision: pushRevision });
-        }
-
-        // Push `users_directory_v1` mirror ONLY when user/permission/employee deltas actually changed
-        if (didPushDelta && touchedUserDir) {
-          await pushUsersDirectorySnapshotToSupabase(
-            erpStore.getUsers(),
-            erpStore.getState().userPermissions,
-          ).catch(() => false);
         }
 
         // Lightweight Realtime revision notification (< 220 bytes — NEVER a full snapshot)
@@ -2524,7 +2658,7 @@ async function performCloudSync(options?: { manual?: boolean }) {
             syncFailed: true,
             conflict: Boolean(pushFailed.conflict),
             message: pushFailed.conflict
-              ? "تغيرت قاعدة البيانات أثناء المزامنة. احتفظنا بالتعديلات محليًا."
+              ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
               : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
             mode: getAppSyncStatus().mode,
             usersCount: erpStore.getUsers().length,
@@ -2556,9 +2690,33 @@ async function performCloudSync(options?: { manual?: boolean }) {
           timestamp: lastSyncAtIso,
         };
       }
+
+      // NO DIRECT-SUPABASE FALLBACK when centralized gateway is configured!
+      // Preserve any local mutations safely in the durable outbox and retry when gateway returns.
+      if (hasLocalUnsyncedMutation) {
+        const deltaDiff = computeIncrementalChanges(buildCompactErpPayload(), deviceId);
+        if (deltaDiff.length > 0) {
+          enqueueOutboxChanges(deltaDiff);
+        }
+        hasLocalUnsyncedMutation = false;
+      }
+      setPendingOfflineChanges(getOutboxCount() > 0 || hasPendingOfflineChanges());
+      emitSyncStatusChanged();
+      return {
+        ok: false,
+        syncFailed: true,
+        gatewayUnavailable: true,
+        pendingCount: getOutboxCount(),
+        message: "بوابة المزامنة المركزية غير متاحة حاليًا. تم حفظ جميع التعديلات محليًا في قائمة الانتظار بأمان.",
+        mode: getAppSyncStatus().mode,
+        usersCount: erpStore.getUsers().length,
+        employeesCount: (erpStore.getState().employees || []).length,
+        syncedPendingUsers: 0,
+        timestamp: lastSyncAtIso || new Date().toISOString(),
+      };
     }
 
-    // FALLBACK (only when gateway URL is disabled/unavailable, e.g., isolated unit tests)
+    // LEGACY TEST-ONLY PATH (only reached when resolveCentralSyncGatewayUrl() is null in isolated unit tests)
     // CRITICAL SAFETY BARRIER:
     // Always read and merge the authoritative cloud snapshot BEFORE any automatic cleanup,
     // local-directory upload, maintenance task, or global ERP write. If the read fails,

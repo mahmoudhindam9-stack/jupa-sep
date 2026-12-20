@@ -355,6 +355,7 @@ export function VouchersLedgerSection({
   const [formType, setFormType] = useState<"receipt" | "payment">("payment");
   const [formDepartment, setFormDepartment] = useState<VoucherDepartmentKey>("restaurant");
   const [formCategory, setFormCategory] = useState("شراء خامات ومواد");
+  const [customVoucherCategories, setCustomVoucherCategories] = useState<any[]>([]);
   const [formAccountCode, setFormAccountCode] = useState("31010100");
   const [formAmount, setFormAmount] = useState("");
   const [formInvoiceTotal, setFormInvoiceTotal] = useState("");
@@ -522,6 +523,7 @@ export function VouchersLedgerSection({
   const loadData = () => {
     const state = erpStore.getState();
     setVouchers([...(state.vouchers || [])]);
+    setCustomVoucherCategories([...(erpStore.getCustomVoucherCategories() || [])]);
     const activeTreasuries = (state.treasuries || []).filter((t) => !t.deleted);
     setTreasuries(activeTreasuries);
     setSuppliers([...(erpStore.getSuppliers() || [])]);
@@ -674,7 +676,7 @@ export function VouchersLedgerSection({
       mergedMap.set(c.name, { name: c.name, account_code: c.account_code, isCustom: true }),
     );
     return Array.from(mergedMap.values());
-  }, [formType, formDepartment, vouchers, accounts]);
+  }, [formType, formDepartment, vouchers, accounts, customVoucherCategories]);
 
   // Is this a Restaurant Purchase of Goods workflow?
   const isRestaurantPurchaseMode = useMemo(() => {

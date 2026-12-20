@@ -44,6 +44,7 @@ jobs:
         run: |
           node --check public/sw.js
           node --check scripts/build-complete.js
+          node --check scripts/publish-app-only-update.mjs
           node --check installer/build-windows-exe.mjs
       - name: Employee custody and inventory receipt regression tests
         run: npm test -- --run src/shared/services/employeeCustody.test.ts
@@ -55,6 +56,16 @@ jobs:
         run: npm test -- --run src/shared/services/productionGoLiveReset.test.ts
       - name: Desktop sync and manual updater safety regression tests
         run: npm test -- --run src/shared/services/desktopSyncAndUpdate.test.ts
+      - name: Centralized incremental delta sync and atomic RPC regression tests
+        run: npm test -- --run src/shared/services/incrementalDeltaSync.test.ts
+      - name: Central sync and accounting audit regression tests
+        run: npm test -- --run src/shared/services/centralSyncAndAccountingAudit.test.ts
+      - name: App-only updater manifest and HMAC security regression tests
+        run: npm test -- --run src/shared/services/appOnlyUpdater.test.ts
+      - name: Saved voucher categories and lease contract clause #4 regression tests
+        run: npm test -- --run src/shared/services/voucherCategoryAndContract.test.ts
+      - name: Mall contract and account search regression tests
+        run: npm test -- --run src/shared/services/mallContractAndAccountSearch.test.ts
       - name: Network cash drawer ESC/POS regression tests
         run: npm test -- --run src/shared/services/cashDrawerService.test.ts
       - name: Restaurant and garden manual drawer button regression tests

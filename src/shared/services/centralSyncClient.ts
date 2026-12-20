@@ -14,6 +14,14 @@
  * - Server-generated timestamps, monotonic numeric revisions, persistent cursor, and `productionResetEpoch`
  */
 
+import {
+  SYNC_COLLECTION_REGISTRY,
+  SYNC_SCHEMA_VERSION,
+  listRegisteredArrayIdFields,
+  listRegisteredByKind,
+  sanitizeRegisteredPayload,
+} from "./syncSchemaRegistry";
+
 export const CENTRAL_SYNC_DEVICE_ID_KEY = "restocash_sync_device_id_v1";
 export const CENTRAL_SYNC_PENDING_QUEUE_KEY = "restocash_sync_pending_queue_v1";
 export const CENTRAL_SYNC_OUTBOX_KEY = "restocash_sync_outbox_v1";
@@ -26,13 +34,11 @@ const MAX_OUTBOX_ENTRIES = 2000;
 const DEFAULT_DELTA_PAGE_LIMIT = 100;
 const MAX_DELTA_PUSH_BATCH = 100;
 
-export const PROTECTED_MASTER_COLLECTIONS = [
-  "accounts",
-  "treasuries",
-  "suppliers",
-  "employees",
-  "users",
-] as const;
+export { SYNC_SCHEMA_VERSION };
+
+export const PROTECTED_MASTER_COLLECTIONS = Object.entries(SYNC_COLLECTION_REGISTRY)
+  .filter(([, spec]) => spec.kind === "array" && spec.deleteRequiresAdmin)
+  .map(([key]) => key);
 
 export const USER_DIRECTORY_ENTITY_TYPES = new Set<string>([
   "users",
@@ -46,88 +52,18 @@ export const USER_DIRECTORY_ENTITY_TYPES = new Set<string>([
 
 /**
  * Array collections synced record-by-record with their stable entity ID field.
+ * Derived from the single versioned registry in `syncSchemaRegistry.ts`.
  */
-export const ARRAY_COLLECTION_ID_FIELDS: Record<string, string> = {
-  accounts: "code",
-  treasuries: "id",
-  treasuryTransactions: "id",
-  employees: "id",
-  users: "id",
-  permissionTiers: "id",
-  attendance: "id",
-  loans: "id",
-  payrolls: "id",
-  restaurantShifts: "id",
-  restaurantRefundRecords: "id",
-  restaurantOperationalTreasuries: "id",
-  parkShifts: "id",
-  parkTicketTransactions: "id",
-  parkTicketItems: "id",
-  parkCustomers: "id",
-  parkOperationalTreasuries: "id",
-  parkGames: "id",
-  vouchers: "id",
-  employeeCustodies: "id",
-  reservations: "id",
-  gateScanLogs: "id",
-  journalEntries: "id",
-  deletedJournalEntries: "id",
-  suppliers: "id",
-  purchaseOrders: "id",
-  inventoryDocuments: "id",
-  reconciliations: "id",
-  mallShops: "id",
-  mallPayments: "id",
-  mallGardenRevenues: "id",
-  mallGardenExpenses: "id",
-  mallTerminatedContractsArchive: "id",
-  orders: "id",
-  sales_invoices: "id",
-  salesInvoices: "id",
-  purchaseInvoices: "id",
-  inventoryItems: "id",
-  menuRecipes: "id",
-  auditLogs: "id",
-  localTables: "id",
-  localOrders: "id",
-  warehouses: "id",
-  warehouseInventory: "id",
-  warehouseInventoryItems: "id",
-  warehouseTransfers: "id",
-  warehouseTransactions: "id",
-};
+export const ARRAY_COLLECTION_ID_FIELDS: Record<string, string> =
+  listRegisteredArrayIdFields();
 
-export const MAP_SYNC_KEYS = new Set<string>([
-  "userPermissions",
-  "extendedInventoryItems",
-  "deletedWarehouseIds",
-  "deletedInventoryItemIds",
-]);
+export const MAP_SYNC_KEYS = new Set<string>(listRegisteredByKind("map"));
 
-export const SCALAR_SYNC_KEYS = new Set<string>([
-  "restaurantActiveShift",
-  "parkActiveShift",
-  "ordersClearedBeforeTs",
-  "treasuryCleanupEpoch",
-  "treasuryCleanupAt",
-  "production_golive_reset_2026_12_06",
-  "pre_dec4_cleanup_2026_12_04",
-]);
+export const SCALAR_SYNC_KEYS = new Set<string>(listRegisteredByKind("scalar"));
 
-export const STRING_SET_SYNC_KEYS = new Set<string>([
-  "cancelledOrderIds",
-  "paidCashierIds",
-  "deletedEmployeeIds",
-  "deletedPermissionTierIds",
-  "deletedUsernames",
-]);
+export const STRING_SET_SYNC_KEYS = new Set<string>(listRegisteredByKind("string_set"));
 
-export const SYNC_ENTITY_WHITELIST = new Set<string>([
-  ...Object.keys(ARRAY_COLLECTION_ID_FIELDS),
-  ...MAP_SYNC_KEYS,
-  ...SCALAR_SYNC_KEYS,
-  ...STRING_SET_SYNC_KEYS,
-]);
+export const SYNC_ENTITY_WHITELIST = new Set<string>(Object.keys(SYNC_COLLECTION_REGISTRY));
 
 export type SyncDeltaOperation = "upsert" | "delete" | "set";
 
@@ -205,6 +141,13 @@ export interface GatewayDeltaPushResponse {
   acceptedChangeIds?: string[];
   duplicateChangeIds?: string[];
   rejectedChanges?: Array<{ changeId: string; reason: string }>;
+  conflicts?: Array<{
+    changeId: string;
+    entityType: string;
+    entityId: string;
+    reason: string;
+    serverUpdatedAt?: number;
+  }>;
   revision?: number;
   resetEpoch?: number;
   serverTime?: string;
@@ -658,24 +601,8 @@ function getEntityRecordId(entityType: string, record: any): string {
   return "";
 }
 
-function stripSensitiveUserFields(record: any): any {
-  if (!record || typeof record !== "object") return record;
-  const {
-    password: _password,
-    password_hash: _passwordHash,
-    hashed_password: _hashedPassword,
-    access_token: _accessToken,
-    refresh_token: _refreshToken,
-    ...safe
-  } = record;
-  return safe;
-}
-
 function sanitizeEntityPayload(entityType: string, payload: any): any {
-  if (entityType === "users") {
-    return stripSensitiveUserFields(payload);
-  }
-  return payload;
+  return sanitizeRegisteredPayload(entityType, payload);
 }
 
 function readEntityHashBaseline(): EntityHashMap {
@@ -1273,6 +1200,8 @@ export async function pushDeltasViaCentralSyncGateway(params: {
       ok: false,
       conflict: resp.status === 409 || Boolean(data?.conflict),
       requiresBootstrap: Boolean(data?.requiresBootstrap),
+      conflicts: Array.isArray(data?.conflicts) ? data.conflicts : [],
+      rejectedChanges: Array.isArray(data?.rejectedChanges) ? data.rejectedChanges : [],
       reason: errorMsg,
       error: data?.error || errorMsg,
       revision: data?.revision,

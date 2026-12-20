@@ -30,6 +30,14 @@ const CONFIG_DIR = IS_PACKAGED ? VAULT_DIR : path.join(ROOT_DIR, "config");
 const COMMIT_MARKER_FILE = path.join(CONFIG_DIR, ".restocash-commit-sha");
 const UPDATER_LOG_FILE = IS_PACKAGED ? path.join(VAULT_DIR, "updater.log") : path.join(__dirname, "updater.log");
 
+// Persistent external app-only update overlay (works identically for installed AND Portable Windows EXEs + Linux)
+const APP_UPDATES_DIR = path.join(VAULT_DIR, "app-updates");
+const APP_UPDATES_STAGING_DIR = path.join(APP_UPDATES_DIR, "staging");
+const APP_UPDATES_CURRENT_DIR = path.join(APP_UPDATES_DIR, "current");
+const APP_UPDATES_PREVIOUS_DIR = path.join(APP_UPDATES_DIR, "previous");
+const APP_UPDATES_MANIFEST_FILE = path.join(APP_UPDATES_DIR, "installed-manifest.json");
+const APP_UPDATES_PENDING_HEALTH_FILE = path.join(APP_UPDATES_DIR, "pending-health.json");
+
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.RESTOCASH_PORT || 4173);
 const DEFAULT_LAN_PORT = Number(process.env.RESTOCASH_LAN_PORT || 4174);
@@ -1170,9 +1178,10 @@ const MIME_TYPES = {
 
 function safeResolve(baseDir, reqPathname) {
   const decoded = decodeURIComponent(reqPathname.split("?")[0] || "/");
+  const normalizedBase = path.resolve(baseDir);
   const normalized = path.normalize(decoded).replace(/^(\.\.(\/|\\|$))+/, "");
-  const fullPath = path.join(baseDir, normalized);
-  if (!fullPath.startsWith(baseDir)) return null;
+  const fullPath = path.resolve(normalizedBase, normalized);
+  if (fullPath !== normalizedBase && !fullPath.startsWith(normalizedBase + path.sep)) return null;
   return fullPath;
 }
 
@@ -1601,7 +1610,57 @@ function handleHttpRequest(req, res) {
     return;
   }
 
+  if (urlPath.startsWith("/api/app-update/")) {
+    if (remoteIp !== "127.0.0.1" && remoteIp !== "::1") {
+      res.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(JSON.stringify({ ok: false, error: "app-update-local-only" }));
+      return;
+    }
+  }
+
+  if (urlPath === "/api/app-update/apply" && req.method === "POST") {
+    readJsonBody(req)
+      .then((body) => {
+        const result = applyAppOnlyUpdate(body || {});
+        res.writeHead(result.ok ? 200 : 400, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(JSON.stringify(result));
+      })
+      .catch((err) => {
+        res.writeHead(400, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(JSON.stringify({ ok: false, error: err?.message || "Invalid update payload" }));
+      });
+    return;
+  }
+
+  if (urlPath === "/api/app-update/confirm-health" && req.method === "POST") {
+    const result = confirmAppOnlyUpdateHealth();
+    res.writeHead(200, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(JSON.stringify(result));
+    return;
+  }
+
+  if (urlPath === "/api/app-update/rollback" && req.method === "POST") {
+    const result = rollbackAppOnlyUpdate("manual-or-health-rollback");
+    res.writeHead(result.ok ? 200 : 400, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    res.end(JSON.stringify(result));
+    return;
+  }
+
   if (urlPath === "/api/health") {
+    const activeAppDir = resolveActiveDistDir();
+    const installedOverlayManifest = readOverlayManifest();
     res.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
@@ -1614,6 +1673,9 @@ function handleHttpRequest(req, res) {
         packaged: IS_PACKAGED,
         port: PORT,
         version: readLocalVersion(),
+        appUpdateVersion: installedOverlayManifest?.version || readLocalVersion(),
+        activeAppDir: activeAppDir === APP_UPDATES_CURRENT_DIR ? "external-overlay" : "bundled",
+        pendingHealthCheck: fs.existsSync(APP_UPDATES_PENDING_HEALTH_FILE),
         buildId: currentBuildId,
         commitSha: currentCommitSha || null,
         isUpdating: isUpdatingInBackground,
@@ -1757,7 +1819,15 @@ function handleHttpRequest(req, res) {
     return;
   }
 
-  // 1. Try dist/ exact file
+  // 1. Try persistent external app-only update overlay first, then bundled dist/
+  const activeDistDir = resolveActiveDistDir();
+  const overlayCandidate =
+    activeDistDir === APP_UPDATES_CURRENT_DIR ? safeResolve(APP_UPDATES_CURRENT_DIR, urlPath) : null;
+  if (overlayCandidate && fs.existsSync(overlayCandidate) && fs.statSync(overlayCandidate).isFile()) {
+    serveFile(res, overlayCandidate);
+    return;
+  }
+
   const distCandidate = safeResolve(DIST_DIR, urlPath);
   if (distCandidate && fs.existsSync(distCandidate) && fs.statSync(distCandidate).isFile()) {
     serveFile(res, distCandidate);
@@ -1771,7 +1841,12 @@ function handleHttpRequest(req, res) {
     return;
   }
 
-  // 3. SPA fallback -> dist/index.html
+  // 3. SPA fallback -> active overlay index.html (if present) or bundled dist/index.html
+  const activeIndexHtml = path.join(activeDistDir, "index.html");
+  if (fs.existsSync(activeIndexHtml)) {
+    serveFile(res, activeIndexHtml);
+    return;
+  }
   const indexHtml = path.join(DIST_DIR, "index.html");
   if (fs.existsSync(indexHtml)) {
     serveFile(res, indexHtml);
@@ -1780,6 +1855,196 @@ function handleHttpRequest(req, res) {
 
   res.writeHead(503, { "Content-Type": "text/plain; charset=utf-8" });
   res.end("Restocash ERP build not found. Please run Setup for Windows or Setup for Linux first.");
+}
+
+function readOverlayManifest() {
+  try {
+    if (!fs.existsSync(APP_UPDATES_MANIFEST_FILE)) return null;
+    return JSON.parse(fs.readFileSync(APP_UPDATES_MANIFEST_FILE, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function resolveActiveDistDir() {
+  try {
+    const overlayIndex = path.join(APP_UPDATES_CURRENT_DIR, "index.html");
+    if (fs.existsSync(overlayIndex) && fs.statSync(overlayIndex).isFile()) {
+      return APP_UPDATES_CURRENT_DIR;
+    }
+  } catch {
+    // fallback to bundled dist
+  }
+  return DIST_DIR;
+}
+
+function confirmAppOnlyUpdateHealth() {
+  try {
+    if (fs.existsSync(APP_UPDATES_PENDING_HEALTH_FILE)) {
+      fs.unlinkSync(APP_UPDATES_PENDING_HEALTH_FILE);
+    }
+    return { ok: true, confirmedAt: new Date().toISOString() };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Failed to confirm health" };
+  }
+}
+
+function rollbackAppOnlyUpdate(reason = "rollback") {
+  try {
+    if (!fs.existsSync(APP_UPDATES_PREVIOUS_DIR)) {
+      if (fs.existsSync(APP_UPDATES_CURRENT_DIR)) {
+        fs.rmSync(APP_UPDATES_CURRENT_DIR, { recursive: true, force: true });
+      }
+      if (fs.existsSync(APP_UPDATES_PENDING_HEALTH_FILE)) {
+        fs.unlinkSync(APP_UPDATES_PENDING_HEALTH_FILE);
+      }
+      return { ok: true, rolledBackTo: "bundled", reason };
+    }
+    const tempOld = path.join(APP_UPDATES_DIR, `failed-${Date.now()}`);
+    if (fs.existsSync(APP_UPDATES_CURRENT_DIR)) {
+      fs.renameSync(APP_UPDATES_CURRENT_DIR, tempOld);
+    }
+    fs.renameSync(APP_UPDATES_PREVIOUS_DIR, APP_UPDATES_CURRENT_DIR);
+    if (fs.existsSync(tempOld)) {
+      fs.rmSync(tempOld, { recursive: true, force: true });
+    }
+    if (fs.existsSync(APP_UPDATES_PENDING_HEALTH_FILE)) {
+      fs.unlinkSync(APP_UPDATES_PENDING_HEALTH_FILE);
+    }
+    return { ok: true, rolledBackTo: "previous", reason };
+  } catch (err) {
+    return { ok: false, error: err?.message || "Rollback failed" };
+  }
+}
+
+const BLOCKED_OVERLAY_BINARY_EXT_RE = /\.(exe|dll|asar|node|msi|so|dylib|bin|bat|cmd|ps1|sh|appimage|dmg)$/i;
+
+function checkStartupOverlayHealth() {
+  try {
+    if (!fs.existsSync(APP_UPDATES_PENDING_HEALTH_FILE)) return;
+    const raw = fs.readFileSync(APP_UPDATES_PENDING_HEALTH_FILE, "utf8");
+    const pending = raw ? JSON.parse(raw) : {};
+    const attempts = Number(pending?.startupAttempts || 0);
+    if (attempts >= 1) {
+      const rb = rollbackAppOnlyUpdate("unconfirmed-startup-health");
+      lastUpdateStatus = "rolled_back";
+      appendUpdaterLog(
+        `Auto-rolled back unconfirmed overlay update (${pending?.version || "unknown"} / ${pending?.buildId || "unknown"}) -> ${rb.rolledBackTo || rb.error}`,
+      );
+      return;
+    }
+    fs.writeFileSync(
+      APP_UPDATES_PENDING_HEALTH_FILE,
+      JSON.stringify({
+        ...pending,
+        startupAttempts: attempts + 1,
+        lastStartupCheckAt: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+  } catch (err) {
+    appendUpdaterLog(`Startup overlay health check error: ${err?.message || err}`);
+  }
+}
+
+function applyAppOnlyUpdate(body) {
+  const manifest = body?.manifest;
+  const files = Array.isArray(body?.files) ? body.files : [];
+  if (!manifest || !manifest.version || !manifest.buildId || !Array.isArray(manifest.assets)) {
+    return { ok: false, error: "invalid-manifest" };
+  }
+  if (manifest.requiresFullInstaller) {
+    return { ok: false, error: "full-installer-required" };
+  }
+  const expectedByPath = new Map();
+  for (const a of manifest.assets) {
+    if (a?.path && typeof a.sha256 === "string") {
+      const relAsset = String(a.path).replace(/^\/+/, "");
+      if (BLOCKED_OVERLAY_BINARY_EXT_RE.test(relAsset)) {
+        return { ok: false, error: `native-binary-not-allowed:${relAsset}` };
+      }
+      expectedByPath.set(relAsset, a.sha256.toLowerCase());
+    }
+  }
+
+  fs.mkdirSync(APP_UPDATES_DIR, { recursive: true });
+  if (fs.existsSync(APP_UPDATES_STAGING_DIR)) {
+    fs.rmSync(APP_UPDATES_STAGING_DIR, { recursive: true, force: true });
+  }
+  fs.mkdirSync(APP_UPDATES_STAGING_DIR, { recursive: true });
+
+  // Seed staging from current overlay (or bundled dist) so delta-only updates preserve unchanged assets
+  const seedBase = resolveActiveDistDir();
+  if (fs.existsSync(seedBase)) {
+    fs.cpSync(seedBase, APP_UPDATES_STAGING_DIR, { recursive: true });
+  }
+
+  // Write and SHA-256 verify every updated file strictly inside staging/
+  for (const file of files) {
+    const rel = String(file?.path || "").replace(/^\/+/, "");
+    if (!rel || rel.includes("..") || rel.includes("\\")) {
+      fs.rmSync(APP_UPDATES_STAGING_DIR, { recursive: true, force: true });
+      return { ok: false, error: `invalid-asset-path:${rel}` };
+    }
+    if (BLOCKED_OVERLAY_BINARY_EXT_RE.test(rel)) {
+      fs.rmSync(APP_UPDATES_STAGING_DIR, { recursive: true, force: true });
+      return { ok: false, error: `native-binary-not-allowed:${rel}` };
+    }
+    const expectedHash = expectedByPath.get(rel);
+    if (!expectedHash) {
+      fs.rmSync(APP_UPDATES_STAGING_DIR, { recursive: true, force: true });
+      return { ok: false, error: `unexpected-asset:${rel}` };
+    }
+    const buf = Buffer.from(String(file?.base64 || ""), "base64");
+    const actualHash = crypto.createHash("sha256").update(buf).digest("hex").toLowerCase();
+    if (actualHash !== expectedHash) {
+      fs.rmSync(APP_UPDATES_STAGING_DIR, { recursive: true, force: true });
+      return { ok: false, error: `sha256-mismatch:${rel}` };
+    }
+    const target = safeResolve(APP_UPDATES_STAGING_DIR, rel);
+    if (!target) {
+      fs.rmSync(APP_UPDATES_STAGING_DIR, { recursive: true, force: true });
+      return { ok: false, error: `path-escape:${rel}` };
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, buf);
+  }
+
+  // Require valid index.html before swapping
+  const stagedIndex = path.join(APP_UPDATES_STAGING_DIR, "index.html");
+  if (!fs.existsSync(stagedIndex)) {
+    fs.rmSync(APP_UPDATES_STAGING_DIR, { recursive: true, force: true });
+    return { ok: false, error: "staged-index-missing" };
+  }
+
+  // Atomic swap: current -> previous, staging -> current
+  try {
+    if (fs.existsSync(APP_UPDATES_PREVIOUS_DIR)) {
+      fs.rmSync(APP_UPDATES_PREVIOUS_DIR, { recursive: true, force: true });
+    }
+    if (fs.existsSync(APP_UPDATES_CURRENT_DIR)) {
+      fs.renameSync(APP_UPDATES_CURRENT_DIR, APP_UPDATES_PREVIOUS_DIR);
+    }
+    fs.renameSync(APP_UPDATES_STAGING_DIR, APP_UPDATES_CURRENT_DIR);
+    fs.writeFileSync(APP_UPDATES_MANIFEST_FILE, JSON.stringify(manifest, null, 2), "utf8");
+    fs.writeFileSync(
+      APP_UPDATES_PENDING_HEALTH_FILE,
+      JSON.stringify({ version: manifest.version, buildId: manifest.buildId, appliedAt: new Date().toISOString() }),
+      "utf8",
+    );
+    currentBuildId = manifest.buildId;
+    lastUpdatedAt = new Date().toISOString();
+    return {
+      ok: true,
+      version: manifest.version,
+      buildId: manifest.buildId,
+      appliedAt: lastUpdatedAt,
+      storageDir: APP_UPDATES_CURRENT_DIR,
+    };
+  } catch (err) {
+    rollbackAppOnlyUpdate("swap-failure");
+    return { ok: false, error: err?.message || "atomic-swap-failed" };
+  }
 }
 
 const server = http.createServer(handleHttpRequest);
@@ -1792,6 +2057,9 @@ server.on("error", (err) => {
   console.error("[Restocash Local Server]", err);
   process.exit(1);
 });
+
+// Automatically roll back an overlay update if the previous launch never confirmed health.
+checkStartupOverlayHealth();
 
 server.listen(PORT, HOST, () => {
   appendUpdaterLog(`Desktop server started at http://${HOST}:${PORT} (v${readLocalVersion()})`);
