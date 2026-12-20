@@ -95,7 +95,8 @@ export function AppMainNavbar({
     setIsManualSyncing(true);
 
     try {
-      // First synchronize the local ERP state with the existing Supabase database.
+      // Synchronize this device with the central Vercel gateway first.
+      // Vercel is the only ERP-data route to the central Supabase database.
       // Never attempt a code update when the data sync itself was not confirmed.
       const result = await syncNowWithCloud({ manual: true });
       setSyncStatus(getAppSyncStatus());
@@ -105,8 +106,8 @@ export function AppMainNavbar({
           title: isAr ? "لم تكتمل المزامنة السحابية" : "Cloud sync was not completed",
           description: result.requiresAuthentication
             ? isAr
-              ? "سجّل الدخول إلى حساب Supabase نفسه المستخدم على بقية الأجهزة، ثم أعد المزامنة."
-              : "Sign in to the same Supabase account used by the other devices, then retry."
+              ? "تعذر تأكيد جلسة الحساب السحابي لهذا المستخدم. اتصل بالإنترنت وتأكد من بياناته في جدول المستخدمين، ثم أعد المحاولة."
+              : "Could not confirm this user's cloud identity. Connect to the internet, verify the Users-directory credentials, and retry."
             : result.message ||
               (isAr
                 ? "تم الاحتفاظ بالتغييرات محليًا وستتم إعادة المحاولة."
@@ -117,8 +118,8 @@ export function AppMainNavbar({
       }
 
       const dataSyncMessage = isAr
-        ? `تم تأكيد حفظ البيانات في Supabase ومزامنتها مع الأجهزة المتصلة (${result.usersCount} مستخدم، ${result.employeesCount} موظف).`
-        : `Data was confirmed in Supabase and synced with connected devices (${result.usersCount} users, ${result.employeesCount} employees).`;
+        ? `تم إرسال التغييرات إلى بوابة Vercel وتأكيد حفظها في قاعدة البيانات المركزية، ومزامنتها مع الأجهزة المتصلة (${result.usersCount} مستخدم، ${result.employeesCount} موظف).`
+        : `Changes were sent through the Vercel gateway, confirmed in the central database, and synced with connected devices (${result.usersCount} users, ${result.employeesCount} employees).`;
 
       // The same button also checks the GitHub release. Desktop builds use their
       // verified local updater; Vercel browsers reload only after the correct

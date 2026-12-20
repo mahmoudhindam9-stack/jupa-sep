@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { normalizeManagedDigits } from "@/features/auth/services/managedUserValidation";
 import { consolidateFirstAdminUsers } from "./erpDefaults";
 import {
   erpStore,
@@ -21,6 +22,110 @@ import { tableOrdersStore } from "./tableOrdersStore";
 import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
 import { ensureRealStocktakeSyncedToSupabase } from "@/features/inventory/services/inventoryService";
 import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCatalog";
+function findActiveLocalUserForCloudSync() {
+  if (typeof window === "undefined") return null;
+  const identities = [
+    window.localStorage.getItem("restocash_auth_user"),
+    window.sessionStorage.getItem("restocash_auth_user"),
+    erpStore.getState()?.currentUser,
+  ]
+    .map((value) => String(value || "").trim().toLowerCase())
+    .filter(Boolean);
+  if (identities.length === 0) return null;
+  const identityKeys = new Set(
+    identities.flatMap((identity) => [
+      identity,
+      identity.includes("@") ? identity.split("@")[0] : identity,
+    ]),
+  );
+  return (
+    erpStore.getUsers().find((candidate: any) => {
+      const username = String(candidate?.username || "").trim().toLowerCase();
+      const email = String(candidate?.email || "").trim().toLowerCase();
+      const id = String(candidate?.id || "").trim().toLowerCase();
+      return identityKeys.has(username) || identityKeys.has(email) || identityKeys.has(id);
+    }) || null
+  );
+}
+
+function sessionMatchesActiveLocalUser(session: any, localUser: any): boolean {
+  if (!session?.user?.id || !localUser) return false;
+  const localId = String(localUser.id || "").trim().toLowerCase();
+  const localUsername = String(localUser.username || "").trim().toLowerCase();
+  const localEmail = String(localUser.email || "").trim().toLowerCase();
+  const cloudId = String(session.user.id || "").trim().toLowerCase();
+  const cloudEmail = String(session.user.email || "").trim().toLowerCase();
+  const cloudUsername = String(
+    session.user.user_metadata?.username || cloudEmail.split("@")[0] || "",
+  ).trim().toLowerCase();
+  return (
+    (!!localId && localId === cloudId) ||
+    (!!localEmail && localEmail === cloudEmail) ||
+    (!!localUsername && localUsername === cloudUsername)
+  );
+}
+
+/**
+ * EXE logins are intentionally local-first so the app remains usable offline.
+ * When the user presses Sync while online, reuse an existing matching Auth
+ * session or hydrate one from that same Users-table record's locally cached
+ * credentials. This is only an identity-provider login; all ERP/profile data
+ * still travels through the Vercel gateway.
+ */
+async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogin?: boolean }) {
+  const {
+    data: { session: existingSession },
+  } = await supabase.auth.getSession();
+  const localUser = findActiveLocalUserForCloudSync();
+
+  if (existingSession?.user?.id) {
+    if (!localUser || sessionMatchesActiveLocalUser(existingSession, localUser)) {
+      return existingSession;
+    }
+    // Do not sync under a different cloud identity than the local Users-table user.
+    await supabase.auth.signOut().catch(() => undefined);
+  }
+
+  if (
+    !options?.allowLocalCredentialLogin ||
+    !resolveCentralSyncGatewayUrl() ||
+    !isNavigatorOnline() ||
+    !localUser ||
+    !String(localUser.password || "").trim()
+  ) {
+    return null;
+  }
+
+  const username = String(localUser.username || "").trim().toLowerCase();
+  const configuredEmail = String(localUser.email || "").trim().toLowerCase();
+  const candidates = [
+    configuredEmail.includes("@") ? configuredEmail : "",
+    username.includes("@") ? username : "",
+    username && !username.includes("@") ? `${username}@restocash.com` : "",
+    username && !username.includes("@") ? `${username}@juba.com` : "",
+    username && !username.includes("@") ? `${username}@restocash.local` : "",
+  ].filter(Boolean);
+  const uniqueCandidates = Array.from(new Set(candidates)).slice(0, 4);
+
+  for (const email of uniqueCandidates) {
+    try {
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email,
+        password: normalizeManagedDigits(String(localUser.password)),
+      });
+      if (error || !data?.session?.user?.id) continue;
+      if (!sessionMatchesActiveLocalUser(data.session, localUser)) {
+        await supabase.auth.signOut().catch(() => undefined);
+        continue;
+      }
+      return data.session;
+    } catch {
+      // Try the next legacy email alias; failures never alter the local login.
+    }
+  }
+  return null;
+}
+
 import {
   ARRAY_COLLECTION_ID_FIELDS,
   MAP_SYNC_KEYS,
@@ -2336,13 +2441,14 @@ async function performCloudSync(options?: { manual?: boolean }) {
   emitSyncStatusChanged();
 
   try {
-    const {
-      data: { session },
-    } = await supabase.auth.getSession();
+    const session = await getCloudSessionForActiveUser({
+      allowLocalCredentialLogin: Boolean(options?.manual),
+    });
     hasCloudSession = Boolean(session?.user?.id);
 
-    // Never treat a local-only session as a successful cloud sync. Keep queued edits intact
-    // until the user signs into the same Supabase account used by the other app instances.
+    // A verified local Users-table login remains sufficient to use the EXE offline.
+    // Cloud sync, however, starts only after a matching Supabase Auth identity is
+    // available; manual sync may re-authenticate that same user from its local record.
     if (!hasCloudSession || !session?.user?.id) {
       const hasLocalChangesWaiting = hasLocalUnsyncedMutation || hasPendingOfflineChanges();
       if (hasLocalChangesWaiting) setPendingOfflineChanges(true);
