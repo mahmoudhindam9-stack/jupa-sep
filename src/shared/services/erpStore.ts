@@ -9264,6 +9264,11 @@ export class ERPStore {
         });
 
         let loanDeduction = 0;
+        const loanDeductionAllocations: Array<{
+          loan_id: string;
+          amount: number;
+          currency: string;
+        }> = [];
         activeLoans.forEach((activeLoan) => {
           const remainingLoan = Math.max(0, Number(activeLoan.amount || 0) - Number(activeLoan.paid_amount || 0));
           if (remainingLoan <= 0) return;
@@ -9286,6 +9291,12 @@ export class ERPStore {
             rawDeduction = Math.min(monthlyInstallment, remainingLoan);
           }
 
+          if (rawDeduction <= 0.005) return;
+          loanDeductionAllocations.push({
+            loan_id: activeLoan.id,
+            amount: Number(rawDeduction.toFixed(2)),
+            currency: String(activeLoan.currency || emp.currency || "USD"),
+          });
           if (!activeLoan.currency || activeLoan.currency === emp.currency) {
             loanDeduction += rawDeduction;
           } else {
@@ -9309,6 +9320,7 @@ export class ERPStore {
           bonuses: 0,
           deductions,
           loan_deduction: loanDeduction,
+          loan_deduction_allocations: loanDeductionAllocations,
           net_salary: netSalary,
           status: "draft",
         };
@@ -9411,14 +9423,45 @@ export class ERPStore {
       `PAY-${record.id.substring(4, 9).toUpperCase()}`,
     );
     if (record.loan_deduction > 0 && this.state.loans) {
-      // Payroll's total loan deduction is already calculated in the employee's
-      // salary currency. Allocate it across every active advance, oldest first,
-      // instead of applying the whole amount to the first loan only.
-      this.applyPayrollLoanRepayments(
-        emp.id,
-        Number(record.loan_deduction),
-        String(record.currency || emp.currency || "USD"),
-      );
+      const allocations = Array.isArray(record.loan_deduction_allocations)
+        ? record.loan_deduction_allocations
+        : [];
+      if (allocations.length > 0) {
+        // New payroll records retain the scheduled installment for every original loan.
+        // Apply each installment in the loan's own currency rather than exhausting
+        // the oldest loan with the combined salary-currency amount.
+        const nowIso = new Date().toISOString();
+        const actor = this.state.currentUser || "admin";
+        for (const allocation of allocations) {
+          const loan = this.state.loans.find(
+            (item) =>
+              item.id === allocation.loan_id &&
+              item.employee_id === emp.id &&
+              item.status === "active",
+          );
+          if (!loan) continue;
+          const requested = Math.max(0, Number(allocation.amount || 0));
+          const remaining = Math.max(
+            0,
+            Number(loan.amount || 0) - Number(loan.paid_amount || 0),
+          );
+          const applied = Number(Math.min(remaining, requested).toFixed(2));
+          if (applied <= 0.005) continue;
+          loan.paid_amount = Number((Number(loan.paid_amount || 0) + applied).toFixed(2));
+          loan.status =
+            loan.paid_amount >= Number(loan.amount || 0) - 0.005 ? "paid" : "active";
+          loan.updated_at = nowIso;
+          loan.updated_by = actor;
+        }
+      } else {
+        // Legacy payroll records did not retain their per-loan schedule. Allocate
+        // their combined deduction safely across the employee's outstanding loans.
+        this.applyPayrollLoanRepayments(
+          emp.id,
+          Number(record.loan_deduction),
+          String(record.currency || emp.currency || "USD"),
+        );
+      }
     }
     record.status = "paid";
     record.payment_date = /* @__PURE__ */ new Date().toISOString().split("T")[0];
