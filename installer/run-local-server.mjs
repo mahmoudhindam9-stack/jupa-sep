@@ -1214,29 +1214,113 @@ const MIME_TYPES = {
   ".woff": "font/woff",
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".wasm": "application/wasm",
+  ".gif": "image/gif",
   ".pdf": "application/pdf",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
   ".txt": "text/plain; charset=utf-8",
   ".xml": "application/xml; charset=utf-8",
 };
 
+const STATIC_ASSET_EXT_RE =
+  /\.(js|mjs|cjs|css|map|json|webmanifest|svg|png|jpe?g|gif|webp|ico|woff2?|ttf|otf|wasm|pdf|mp3|wav|mp4|webm|txt|xml)$/i;
+
+function compareSemverSimple(a, b) {
+  const parse = (v) =>
+    String(v || "")
+      .trim()
+      .replace(/^[vV]/, "")
+      .split("-")[0]
+      .split(".")
+      .map((n) => parseInt(n, 10) || 0);
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
 function safeResolve(baseDir, reqPathname) {
-  const decoded = decodeURIComponent(reqPathname.split("?")[0] || "/");
+  let decoded;
+  try {
+    decoded = decodeURIComponent(String(reqPathname || "/").split("?")[0] || "/");
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.includes("\0")) return null;
+  const unixPath = decoded.replace(/\\/g, "/");
+  const rawSegments = unixPath.split("/");
+  if (rawSegments.includes("..")) return null;
+  const normalized = path.posix.normalize(unixPath);
+  const stripped = normalized.replace(/^\/+/, "");
+  if (!stripped || stripped === "." || stripped === ".." || /^[a-zA-Z]:/.test(stripped)) {
+    return null;
+  }
   const normalizedBase = path.resolve(baseDir);
-  const normalized = path.normalize(decoded).replace(/^(\.\.(\/|\\|$))+/, "");
-  const fullPath = path.resolve(normalizedBase, normalized);
+  const fullPath = path.resolve(normalizedBase, ...stripped.split("/"));
   if (fullPath !== normalizedBase && !fullPath.startsWith(normalizedBase + path.sep)) return null;
   return fullPath;
 }
 
-function serveFile(res, filePath) {
+function findExistingFile(baseDir, reqPathname) {
+  const candidate = safeResolve(baseDir, reqPathname);
+  if (!candidate) return null;
+  try {
+    const stat = fs.statSync(candidate);
+    if (stat.isFile()) return { filePath: candidate, stat };
+  } catch {
+    // file does not exist or cannot be stat'd
+  }
+  return null;
+}
+
+function serveFile(res, filePath, req = null, stat = null, urlPath = "") {
   const ext = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || "application/octet-stream";
-  const isImmutable = filePath.includes(`${path.sep}assets${path.sep}`);
-  res.writeHead(200, {
+  const isImmutable =
+    filePath.includes(`${path.sep}assets${path.sep}`) &&
+    !String(urlPath || "").startsWith("/assets/aistudio/");
+  let fileStat = stat;
+  if (!fileStat) {
+    try {
+      fileStat = fs.statSync(filePath);
+    } catch {
+      if (!res.headersSent) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      }
+      if (!res.writableEnded) res.end("Not Found");
+      return;
+    }
+  }
+  const headers = {
     "Content-Type": contentType,
-    "Cache-Control": isImmutable ? "public, max-age=31536000, immutable" : "no-store, no-cache",
+    "Content-Length": String(fileStat.size),
+    "Cache-Control": isImmutable
+      ? "public, max-age=31536000, immutable"
+      : "no-store, no-cache, must-revalidate",
+    "X-Content-Type-Options": "nosniff",
+  };
+  if (req && req.method === "HEAD") {
+    res.writeHead(200, headers);
+    res.end();
+    return;
+  }
+  res.writeHead(200, headers);
+  const stream = fs.createReadStream(filePath);
+  stream.on("error", (err) => {
+    appendUpdaterLog(`Static file read error (${filePath}): ${err?.message || err}`);
+    if (!res.headersSent) {
+      res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+    }
+    if (!res.writableEnded) res.end();
   });
-  fs.createReadStream(filePath).pipe(res);
+  stream.pipe(res);
 }
 
 function readJsonBody(req, maxBytes = 50 * 1024 * 1024) {
@@ -1597,7 +1681,15 @@ function handleHttpRequest(req, res) {
     recentLanClients.set(remoteIp, Date.now());
   }
 
-  const parsedUrl = new URL(req.url || "/", `http://${req.headers.host || `${HOST}:${PORT}`}`);
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(req.url || "/", `http://${req.headers.host || `${HOST}:${PORT}`}`);
+    decodeURIComponent(parsedUrl.pathname);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    res.end("Bad Request");
+    return;
+  }
   const urlPath = parsedUrl.pathname;
 
 
@@ -1869,35 +1961,46 @@ function handleHttpRequest(req, res) {
 
   // 1. Try persistent external app-only update overlay first, then bundled dist/
   const activeDistDir = resolveActiveDistDir();
-  const overlayCandidate =
-    activeDistDir === APP_UPDATES_CURRENT_DIR ? safeResolve(APP_UPDATES_CURRENT_DIR, urlPath) : null;
-  if (overlayCandidate && fs.existsSync(overlayCandidate) && fs.statSync(overlayCandidate).isFile()) {
-    serveFile(res, overlayCandidate);
-    return;
-  }
+  if (urlPath !== "/") {
+    const overlayMatch =
+      activeDistDir === APP_UPDATES_CURRENT_DIR
+        ? findExistingFile(APP_UPDATES_CURRENT_DIR, urlPath)
+        : null;
+    if (overlayMatch) {
+      serveFile(res, overlayMatch.filePath, req, overlayMatch.stat, urlPath);
+      return;
+    }
 
-  const distCandidate = safeResolve(DIST_DIR, urlPath);
-  if (distCandidate && fs.existsSync(distCandidate) && fs.statSync(distCandidate).isFile()) {
-    serveFile(res, distCandidate);
-    return;
-  }
+    const distMatch = findExistingFile(DIST_DIR, urlPath);
+    if (distMatch) {
+      serveFile(res, distMatch.filePath, req, distMatch.stat, urlPath);
+      return;
+    }
 
-  // 2. Try public/ exact file (icons, manifest, sw, assets, training assets)
-  const publicCandidate = safeResolve(PUBLIC_DIR, urlPath);
-  if (publicCandidate && fs.existsSync(publicCandidate) && fs.statSync(publicCandidate).isFile()) {
-    serveFile(res, publicCandidate);
-    return;
+    // 2. Try public/ exact file (icons, manifest, sw, assets, training assets)
+    const publicMatch = findExistingFile(PUBLIC_DIR, urlPath);
+    if (publicMatch) {
+      serveFile(res, publicMatch.filePath, req, publicMatch.stat, urlPath);
+      return;
+    }
+
+    // Never return SPA HTML for missing JS/CSS/font/image/data assets (causes MIME errors & blank screen)
+    if (urlPath.startsWith("/assets/") || STATIC_ASSET_EXT_RE.test(urlPath)) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+      res.end("Not Found");
+      return;
+    }
   }
 
   // 3. SPA fallback -> active overlay index.html (if present) or bundled dist/index.html
   const activeIndexHtml = path.join(activeDistDir, "index.html");
   if (fs.existsSync(activeIndexHtml)) {
-    serveFile(res, activeIndexHtml);
+    serveFile(res, activeIndexHtml, req, null, "/index.html");
     return;
   }
   const indexHtml = path.join(DIST_DIR, "index.html");
   if (fs.existsSync(indexHtml)) {
-    serveFile(res, indexHtml);
+    serveFile(res, indexHtml, req, null, "/index.html");
     return;
   }
 
@@ -1918,6 +2021,16 @@ function resolveActiveDistDir() {
   try {
     const overlayIndex = path.join(APP_UPDATES_CURRENT_DIR, "index.html");
     if (fs.existsSync(overlayIndex) && fs.statSync(overlayIndex).isFile()) {
+      const overlayManifest = readOverlayManifest();
+      const bundledVersion = readLocalVersion();
+      // If a newer full EXE installer was installed, do not let an older overlay mask it.
+      if (
+        overlayManifest?.version &&
+        bundledVersion &&
+        compareSemverSimple(bundledVersion, overlayManifest.version) > 0
+      ) {
+        return DIST_DIR;
+      }
       return APP_UPDATES_CURRENT_DIR;
     }
   } catch {

@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, session, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const http = require("node:http");
+const net = require("node:net");
 const { spawn } = require("node:child_process");
 
 const isPackaged = Boolean(app && app.isPackaged);
@@ -18,7 +19,8 @@ const ICON_PATH = path.join(
 );
 
 const PORT = Number(process.env.RESTOCASH_PORT || 4173);
-const APP_URL = `http://127.0.0.1:${PORT}`;
+let activePort = PORT;
+let activeAppUrl = `http://127.0.0.1:${activePort}`;
 
 // FydeOS / Crostini / Linux container safety flags
 if (process.platform === "linux") {
@@ -48,8 +50,16 @@ function appendMainLog(message) {
   }
 }
 
+process.on("uncaughtException", (err) => {
+  appendMainLog(`[uncaughtException] ${err?.stack || err?.message || err}`);
+});
+process.on("unhandledRejection", (reason) => {
+  appendMainLog(`[unhandledRejection] ${reason?.stack || reason?.message || reason}`);
+});
+
 let mainWindow = null;
 let serverProc = null;
+let lastServerExitInfo = null;
 
 function readExpectedAppVersion() {
   try {
@@ -64,9 +74,9 @@ function readExpectedAppVersion() {
   return "";
 }
 
-function checkHealth() {
+function checkHealth(portToCheck = activePort) {
   return new Promise((resolve) => {
-    const req = http.get(`${APP_URL}/api/health`, { timeout: 1500 }, (res) => {
+    const req = http.get(`http://127.0.0.1:${portToCheck}/api/health`, { timeout: 1500 }, (res) => {
       let body = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => {
@@ -79,13 +89,14 @@ function checkHealth() {
         }
         try {
           const parsed = JSON.parse(body || "{}");
+          const isRestocash = parsed?.ok === true && parsed?.app === "Restocash ERP";
           resolve({
-            ok: Boolean(parsed?.ok !== false),
+            ok: isRestocash,
             version: String(parsed?.version || "").trim(),
             mode: String(parsed?.mode || "").trim(),
           });
         } catch {
-          resolve({ ok: true, version: "", mode: "" });
+          resolve({ ok: false, version: "", mode: "" });
         }
       });
     });
@@ -97,12 +108,25 @@ function checkHealth() {
   });
 }
 
-function spawnLocalServerProcess() {
+function findFreeLoopbackPort() {
+  return new Promise((resolve) => {
+    const probe = net.createServer();
+    probe.once("error", () => resolve(null));
+    probe.listen(0, "127.0.0.1", () => {
+      const addr = probe.address();
+      const freePort = addr && typeof addr === "object" ? addr.port : null;
+      probe.close(() => resolve(freePort));
+    });
+  });
+}
+
+function spawnLocalServerProcess(targetPort = activePort) {
   if (!fs.existsSync(SERVER_SCRIPT)) {
     appendMainLog(`Server script not found at: ${SERVER_SCRIPT}`);
     return null;
   }
 
+  lastServerExitInfo = null;
   // In packaged .exe mode, ALWAYS use the bundled Electron runtime as Node (requires ZERO system Node.js)
   // Also allow falling back to ELECTRON_RUN_AS_NODE if system node is missing in unpacked mode
   const spawnEnv = {
@@ -111,7 +135,7 @@ function spawnLocalServerProcess() {
     RESTOCASH_PACKAGED: isPackaged ? "1" : "0",
     RESTOCASH_RESOURCES_DIR: RESOURCES_DIR,
     RESTOCASH_APP_ROOT: ROOT_DIR,
-    RESTOCASH_PORT: String(PORT),
+    RESTOCASH_PORT: String(targetPort),
     RESTOCASH_PARENT_PID: String(process.pid),
     RESTOCASH_EXECUTABLE_PATH: process.execPath,
     RESTOCASH_ELECTRON_VERSION: String(process.versions?.electron || ""),
@@ -126,11 +150,23 @@ function spawnLocalServerProcess() {
     env: spawnEnv,
   });
 
-  if (child.stderr) {
-    child.stderr.on("data", (chunk) => {
-      appendMainLog(`[server:stderr] ${String(chunk).trim()}`);
+  if (child.stdout) {
+    // Always drain stdout so Windows pipe buffers never fill up and block the server
+    child.stdout.on("data", (chunk) => {
+      const text = String(chunk).trim();
+      if (text) appendMainLog(`[server:stdout] ${text}`);
     });
   }
+  if (child.stderr) {
+    child.stderr.on("data", (chunk) => {
+      const text = String(chunk).trim();
+      if (text) appendMainLog(`[server:stderr] ${text}`);
+    });
+  }
+  child.on("exit", (code, signal) => {
+    lastServerExitInfo = { code, signal };
+    appendMainLog(`[server:exit] code=${code} signal=${signal || "none"}`);
+  });
   child.on("error", (err) => {
     appendMainLog(`Failed to spawn local server: ${err?.message || err}`);
   });
@@ -143,7 +179,9 @@ function spawnLocalServerProcess() {
 
 async function ensureLocalServerRunning() {
   const expectedVersion = readExpectedAppVersion();
-  let alreadyRunning = await checkHealth();
+  activePort = PORT;
+  activeAppUrl = `http://127.0.0.1:${activePort}`;
+  let alreadyRunning = await checkHealth(activePort);
 
   if (alreadyRunning.ok) {
     const versionMatches =
@@ -157,30 +195,58 @@ async function ensureLocalServerRunning() {
     }
 
     appendMainLog(
-      `Detected stale local server v${alreadyRunning.version} on port ${PORT} (expected v${expectedVersion}); waiting briefly for previous instance to exit.`,
+      `Detected stale local server v${alreadyRunning.version} on port ${activePort} (expected v${expectedVersion}); waiting briefly for previous instance to exit.`,
     );
     for (let wait = 0; wait < 12; wait++) {
       await new Promise((r) => setTimeout(r, 350));
-      alreadyRunning = await checkHealth();
+      alreadyRunning = await checkHealth(activePort);
       if (!alreadyRunning.ok) break;
       if (alreadyRunning.version === expectedVersion) return true;
     }
     if (alreadyRunning.ok && alreadyRunning.version !== expectedVersion) {
+      const fallbackPort = await findFreeLoopbackPort();
+      if (!fallbackPort) {
+        appendMainLog(
+          `Port ${PORT} is still occupied by server v${alreadyRunning.version} (expected v${expectedVersion}).`,
+        );
+        return false;
+      }
       appendMainLog(
-        `Port ${PORT} is still occupied by server v${alreadyRunning.version} (expected v${expectedVersion}).`,
+        `Port ${PORT} occupied by stale v${alreadyRunning.version}; falling back to free port ${fallbackPort}.`,
       );
-      return false;
+      activePort = fallbackPort;
+      activeAppUrl = `http://127.0.0.1:${activePort}`;
     }
   }
 
-  serverProc = spawnLocalServerProcess();
+  serverProc = spawnLocalServerProcess(activePort);
   if (!serverProc) return false;
 
+  let triedFallbackPort = false;
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 250));
-    const health = await checkHealth();
+    const health = await checkHealth(activePort);
     if (health.ok) {
       return true;
+    }
+    if (lastServerExitInfo && lastServerExitInfo.code !== 0) {
+      appendMainLog(`Local server exited prematurely with code ${lastServerExitInfo.code}.`);
+      return false;
+    }
+    if (lastServerExitInfo && lastServerExitInfo.code === 0) {
+      if (triedFallbackPort) {
+        appendMainLog(`Local server exited with code 0 again on fallback port ${activePort}.`);
+        return false;
+      }
+      // Port was taken by another process (EADDRINUSE -> exit 0). Try a free ephemeral port once.
+      const fallbackPort = await findFreeLoopbackPort();
+      if (!fallbackPort || fallbackPort === activePort) return false;
+      triedFallbackPort = true;
+      appendMainLog(`Port ${activePort} unavailable; retrying local server on free port ${fallbackPort}.`);
+      activePort = fallbackPort;
+      activeAppUrl = `http://127.0.0.1:${activePort}`;
+      serverProc = spawnLocalServerProcess(activePort);
+      if (!serverProc) return false;
     }
   }
   return false;
@@ -195,6 +261,18 @@ function stopManagedServer() {
     }
     serverProc = null;
   }
+}
+
+function buildLoadFailureHtml(errorDescription, failedUrl) {
+  const safeDesc = String(errorDescription || "Unknown error")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  const safeUrl = String(failedUrl || activeAppUrl)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+  return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><title>Restocash ERP</title></head><body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b121c;color:#f1f5f9;font-family:'Segoe UI',Tahoma,sans-serif;padding:24px;text-align:center;"><div style="max-width:480px;background:#132033;border:1px solid #2b3f5e;border-radius:16px;padding:28px;"><h1 style="margin:0 0 12px;font-size:20px;">تعذر تحميل واجهة Restocash ERP</h1><p style="margin:0 0 16px;color:#cbd5e1;font-size:14px;line-height:1.7;">${safeDesc}<br/><span style="color:#94a3b8;font-size:12px;">${safeUrl}</span></p><button onclick="location.href='${activeAppUrl}'" style="background:#d4af37;color:#0b121c;border:none;border-radius:10px;padding:10px 24px;font-weight:700;cursor:pointer;">إعادة المحاولة</button></div></body></html>`;
 }
 
 function createMainWindow() {
@@ -216,10 +294,46 @@ function createMainWindow() {
     },
   });
 
-  mainWindow.once("ready-to-show", () => {
-    if (!mainWindow) return;
-    mainWindow.maximize();
-    mainWindow.show();
+  const revealWindow = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow.isVisible()) {
+      mainWindow.maximize();
+      mainWindow.show();
+    }
+  };
+
+  mainWindow.once("ready-to-show", revealWindow);
+  const showFallbackTimer = setTimeout(revealWindow, 5000);
+  if (typeof showFallbackTimer.unref === "function") showFallbackTimer.unref();
+
+  let didRetryLoad = false;
+  mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    appendMainLog(`[did-fail-load] code=${errorCode} desc=${errorDescription} url=${validatedURL}`);
+    if (!didRetryLoad && mainWindow && !mainWindow.isDestroyed()) {
+      didRetryLoad = true;
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.loadURL(activeAppUrl);
+      }, 600);
+      return;
+    }
+    revealWindow();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(buildLoadFailureHtml(errorDescription, validatedURL))}`,
+      );
+    }
+  });
+
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    appendMainLog(`[render-process-gone] reason=${details?.reason || "unknown"} exitCode=${details?.exitCode ?? ""}`);
+    revealWindow();
+  });
+
+  mainWindow.webContents.on("console-message", (_event, level, message, line, sourceId) => {
+    if (level >= 3) {
+      appendMainLog(`[renderer:error] ${message} (${sourceId}:${line})`);
+    }
   });
 
   // Handle print preview & external links cleanly without requiring an external browser
@@ -227,7 +341,7 @@ function createMainWindow() {
     if (
       !url ||
       url === "about:blank" ||
-      url.startsWith(APP_URL) ||
+      url.startsWith(activeAppUrl) ||
       url.startsWith("http://127.0.0.1") ||
       url.startsWith("http://localhost")
     ) {
@@ -251,9 +365,10 @@ function createMainWindow() {
     return { action: "deny" };
   });
 
-  mainWindow.loadURL(APP_URL);
+  mainWindow.loadURL(activeAppUrl);
 
   mainWindow.on("closed", () => {
+    clearTimeout(showFallbackTimer);
     mainWindow = null;
   });
 }
@@ -264,6 +379,7 @@ if (!gotSingleInstanceLock) {
 } else {
   app.on("second-instance", () => {
     if (mainWindow) {
+      if (!mainWindow.isVisible()) mainWindow.show();
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
@@ -287,7 +403,7 @@ if (!gotSingleInstanceLock) {
     if (!serverReady) {
       dialog.showErrorBox(
         "Restocash ERP — Startup Error",
-        `Could not start local application server on port ${PORT}.\nSee log: ${MAIN_LOG_FILE}`,
+        `Could not start local application server on port ${activePort}.\nSee log: ${MAIN_LOG_FILE}`,
       );
       app.quit();
       return;
