@@ -334,6 +334,7 @@ interface MergeByIdOptions<T> {
   deletedTimestamps?: Record<string, number>;
   idExtractor?: (item: T) => string;
   preserveSoftDeleted?: boolean;
+  forceRemoteIds?: Set<string>;
 }
 
 function mergeById<T extends Record<string, any>>(
@@ -403,7 +404,9 @@ function mergeById<T extends Record<string, any>>(
       map.set(id, { ...existing, ...item });
     } else if (localTs > remoteTs) {
       map.set(id, existing);
-    } else if (!preferLocalOnTie) {
+    } else if (options?.forceRemoteIds?.has(id) || !preferLocalOnTie) {
+      // A server-reported conflict makes the cloud record authoritative for this
+      // exact entity, even when its timestamp ties the local copy.
       map.set(id, { ...existing, ...item });
     }
   }
@@ -547,7 +550,10 @@ export function buildCompactErpPayload() {
 
 export function applyIncomingErpPayload(
   incoming: Record<string, any> | null | undefined,
-  options?: { persistToCloudIfAuthenticated?: boolean },
+  options?: {
+    persistToCloudIfAuthenticated?: boolean;
+    forceRemoteEntityIds?: Record<string, string[]>;
+  },
 ): boolean {
   if (!incoming || typeof incoming !== "object") return false;
   if (typeof window === "undefined") return false;
@@ -590,6 +596,8 @@ export function applyIncomingErpPayload(
       current.deletedEntities,
       incoming.deletedEntities,
     );
+    const forceRemoteIdsFor = (entityType: string) =>
+      new Set((options?.forceRemoteEntityIds?.[entityType] || []).map((id) => String(id)));
 
     // 1. Deleted tombstones (Users & Employees & Journal Entries)
     const deletedUsernames = new Set<string>(readDeletedUsernames());
@@ -781,6 +789,7 @@ export function applyIncomingErpPayload(
             preferLocalOnTie,
             deletedTimestamps: mergedDeletedEntities.vouchers,
             preserveSoftDeleted: true,
+            forceRemoteIds: forceRemoteIdsFor("vouchers"),
           },
         );
 
@@ -857,6 +866,7 @@ export function applyIncomingErpPayload(
           {
             preferLocalOnTie,
             deletedTimestamps: mergedDeletedEntities.employeeCustodies,
+            forceRemoteIds: forceRemoteIdsFor("employeeCustodies"),
           },
         );
 
@@ -905,7 +915,10 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.journalEntries) ? incoming.journalEntries : [],
           deletedJournalIds,
           undefined,
-          { preferLocalOnTie },
+          {
+            preferLocalOnTie,
+            forceRemoteIds: forceRemoteIdsFor("journalEntries"),
+          },
         );
 
     const mergedAttendance = isAuthoritativeResetOverride
@@ -932,6 +945,7 @@ export function applyIncomingErpPayload(
           {
             preferLocalOnTie,
             deletedTimestamps: mergedDeletedEntities.loans,
+            forceRemoteIds: forceRemoteIdsFor("loans"),
           },
         );
 
@@ -944,7 +958,11 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.payrolls) ? incoming.payrolls : [],
           new Set(),
           undefined,
-          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.payrolls },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.payrolls,
+            forceRemoteIds: forceRemoteIdsFor("payrolls"),
+          },
         );
 
     const mergedTreasuryTransactions = isAuthoritativeResetOverride
@@ -956,7 +974,11 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.treasuryTransactions) ? incoming.treasuryTransactions : [],
           new Set(),
           undefined,
-          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.treasuryTransactions },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.treasuryTransactions,
+            forceRemoteIds: forceRemoteIdsFor("treasuryTransactions"),
+          },
         );
 
     const mergedTreasuries = isAuthoritativeResetOverride
