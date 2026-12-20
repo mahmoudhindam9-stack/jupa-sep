@@ -1130,7 +1130,10 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
         ],
       },
     });
-    expect(mixed.status).toBe(200);
+    // A mixed batch that accepted one item but found record conflicts must trigger
+    // authoritative snapshot recovery before the client resumes its outbox.
+    expect(mixed.status).toBe(409);
+    expect(mixed.json.conflict).toBe(true);
     expect(mixed.json.acceptedChangeIds).toEqual(["mix-ok-1"]);
     expect(mixed.json.conflicts.map((c: any) => c.changeId).sort()).toEqual([
       "mix-tombstone-1",
