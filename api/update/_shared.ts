@@ -700,7 +700,7 @@ export async function saveStoredManifestRecord(
   serviceKey: string,
   channel: string,
   record: StoredManifestRecord,
-  updatedBy: string,
+  updatedBy: string | null,
 ): Promise<{ ok: boolean; updatedAt?: string; error?: string }> {
   const rowId = getManifestRowId(channel);
   const nowIso = new Date().toISOString();
