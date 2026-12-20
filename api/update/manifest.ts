@@ -18,7 +18,7 @@ import {
   readStoredManifestRecord,
   sendJson,
   setUpdateCorsHeaders,
-} from "./_shared";
+} from "./_shared.js";
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   setUpdateCorsHeaders(req, res);

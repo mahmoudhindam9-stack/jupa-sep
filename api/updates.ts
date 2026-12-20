@@ -4,8 +4,8 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import manifestHandler from "./update/manifest";
-import publishHandler from "./update/publish";
+import manifestHandler from "./update/manifest.js";
+import publishHandler from "./update/publish.js";
 
 export {
   APP_UPDATE_ROW_ID,
@@ -13,8 +13,8 @@ export {
   verifyUpdateSignature,
   verifySignedPublishRequest,
   computePublishSignature,
-} from "./update/_shared";
-export type { AppUpdateAsset, AppUpdateManifest } from "./update/_shared";
+} from "./update/_shared.js";
+export type { AppUpdateAsset, AppUpdateManifest } from "./update/_shared.js";
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   if (req.method === "POST") {
