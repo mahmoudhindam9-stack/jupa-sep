@@ -22,6 +22,7 @@ import { tableOrdersStore } from "./tableOrdersStore";
 import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
 import { ensureRealStocktakeSyncedToSupabase } from "@/features/inventory/services/inventoryService";
 import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCatalog";
+import { mergeMonotonicSyncScalar } from "./syncSchemaRegistry";
 function findActiveLocalUserForCloudSync() {
   if (typeof window === "undefined") return null;
   const identities = [
@@ -2016,6 +2017,12 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
       if (SCALAR_SYNC_KEYS.has(entityType)) {
         if (entityType === "ordersClearedBeforeTs") {
           tableOrdersStore.applyRemoteClearedBeforeTs(Number(payload || 0));
+        } else if (entityType === "treasuryCleanupEpoch" || entityType === "treasuryCleanupAt") {
+          state[entityType] = mergeMonotonicSyncScalar(
+            entityType,
+            state[entityType],
+            operation === "delete" ? null : payload,
+          );
         } else {
           state[entityType] = operation === "delete" ? null : (payload ?? null);
         }
