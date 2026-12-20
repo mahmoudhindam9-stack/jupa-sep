@@ -63,6 +63,28 @@ describe("employee loan summary groups", () => {
     expect(groups[0].lastDate).toBe("2026-12-05");
   });
 
+  it("does not hide historical advances that have no linked employee ID", () => {
+    const groups = groupEmployeeLoans(
+      [
+        {
+          id: "legacy-loan",
+          employee_name: "موظف قديم",
+          amount: 150,
+          paid_amount: 0,
+          currency: "USD",
+          status: "active",
+          repayment_months: 3,
+        },
+      ] as any,
+      [],
+      (amount) => amount,
+    );
+
+    expect(groups).toHaveLength(1);
+    expect(groups[0].employeeName).toBe("موظف قديم");
+    expect(groups[0].loans.map((loan) => loan.id)).toEqual(["legacy-loan"]);
+  });
+
   it("keeps different employees in separate rows and includes settled advances in employee totals", () => {
     const loans = [
       {
