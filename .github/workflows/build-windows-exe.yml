@@ -60,7 +60,7 @@ jobs:
           if (Test-Path -LiteralPath $bundlePath) {
             Remove-Item -LiteralPath $bundlePath -Force
           }
-          Compress-Archive -LiteralPath @("dist", "public", "package.json") -DestinationPath $bundlePath -CompressionLevel Optimal
+          Compress-Archive -LiteralPath @("dist", "package.json") -DestinationPath $bundlePath -CompressionLevel Optimal
           $bundle = Get-Item -LiteralPath $bundlePath
           if ($bundle.Length -lt 131072) {
             throw "App-only update bundle is unexpectedly small ($($bundle.Length) bytes)."

@@ -98,8 +98,7 @@ if (fs.existsSync(distClientDir)) {
       item !== "assets" &&
       item !== "data" &&
       item !== "icons" &&
-      item !== "images" &&
-      item !== "traning"
+      item !== "images"
     ) {
       continue;
     }

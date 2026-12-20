@@ -225,34 +225,6 @@ export function buildDefaultPermissionTiers(): PermissionTier[] {
       seedRaw.page_hr_permissions = true;
     }
 
-    // All staff tiers can open Training & Exams page and take their own specialty exam;
-    // managers/admins can take all specialty exams and inspect all employee results.
-    seedRaw.page_training = true;
-    seedRaw.page_training_exams = true;
-    if (preset.id === "super_admin" || preset.id === "manager") {
-      seedRaw.training_exams_view_results = true;
-      seedRaw.training_exams_take_all = true;
-      seedRaw.training_exam_manager = true;
-      seedRaw.training_exam_cashier = true;
-      seedRaw.training_exam_captain = true;
-      seedRaw.training_exam_accountant = true;
-      seedRaw.training_exam_kitchen = true;
-      seedRaw.training_exam_inventory = true;
-    } else if (preset.id === "cashier" || preset.id === "park_cashier") {
-      seedRaw.training_exam_cashier = true;
-    } else if (preset.id === "captain") {
-      seedRaw.training_exam_captain = true;
-    } else if (preset.id === "kitchen") {
-      seedRaw.training_exam_kitchen = true;
-    } else if (preset.id === "accountant") {
-      seedRaw.training_exam_accountant = true;
-    } else if (preset.id === "inventory_keeper") {
-      seedRaw.training_exam_inventory = true;
-    } else if (preset.id === "mall_manager" || preset.id === "hr_manager") {
-      seedRaw.training_exam_manager = true;
-      seedRaw.training_exams_view_results = true;
-    }
-
     return {
       id: preset.id,
       nameAr: preset.labelAr,

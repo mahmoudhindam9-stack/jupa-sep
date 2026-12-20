@@ -557,17 +557,6 @@ export interface UserPermission {
   page_system_tables_report?: boolean;
   page_system_status?: boolean;
   page_system_sql_preview?: boolean;
-  // Training & Practical Simulation Exams permissions
-  page_training?: boolean;
-  page_training_exams?: boolean;
-  training_exams_view_results?: boolean;
-  training_exams_take_all?: boolean;
-  training_exam_manager?: boolean;
-  training_exam_cashier?: boolean;
-  training_exam_captain?: boolean;
-  training_exam_accountant?: boolean;
-  training_exam_kitchen?: boolean;
-  training_exam_inventory?: boolean;
   // Granular action permissions for Chart of Accounts & Inventory
   acc_create_account?: boolean;
   acc_edit_account?: boolean;
