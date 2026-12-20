@@ -4472,6 +4472,11 @@ export class ERPStore {
     );
     if (directMatch) return directMatch;
 
+    // Never route historical entries belonging to archived/deleted treasuries into active cashboxes.
+    if (this.isArchivedTreasuryAccountCode(code)) {
+      return void 0;
+    }
+
     // Never resolve employee advance/custody accounts (1501*, 1502*) or customer AR accounts (1302*, 1303*)
     // to cash/bank treasuries unless explicitly assigned as a treasury's account_code (handled by directMatch above).
     if (
@@ -4486,111 +4491,59 @@ export class ERPStore {
     const curr = (currency || "").toUpperCase();
     const note = (movementNote || "").toLowerCase();
 
-    // Check if account is strictly a cash or bank asset account
-    const isCashOrBankCode =
-      code.startsWith("1301") ||
-      code.startsWith("1304") ||
-      code.startsWith("1010") ||
-      code.startsWith("1020");
-
     const acc = this.state.accounts?.find((a) => a.code === code);
     // CRITICAL: Never route liability, equity, revenue, or expense accounts to a cashbox/treasury
     // even if the journal line description mentions words like "خزينة" or "بنك".
     if (acc && acc.type !== "asset") {
       return void 0;
     }
-    const isCashOrBankAcc = acc
-      ? acc.type === "asset" &&
-        (acc.sub_type === "cash" ||
-          acc.sub_type === "bank" ||
-          acc.name_ar.includes("خزين") ||
-          acc.name_ar.includes("صندوق") ||
-          acc.name_ar.includes("بنك"))
-      : false;
 
-    // Only cash/bank asset accounts may resolve to a treasury; never infer from free-text descriptions.
-    if (!isCashOrBankCode && !isCashOrBankAcc) {
-      return void 0;
-    }
-
-    if (code === "15010100" || code === "150101" || code.startsWith("150101")) {
-      const usdTr = this.state.treasuries.find(
-        (t) => !t.deleted && (t.id === "tr-4" || (t.currency === "USD" && t.type === "cash")),
-      );
-      if (usdTr) return usdTr;
-    }
-    if (code === "15010200" || code === "150102" || (code.startsWith("1501") && curr === "EGP")) {
-      const egpTr = this.state.treasuries.find(
-        (t) =>
-          !t.deleted && (t.id === "tr-5" || (t.currency === "EGP" && t.name_ar.includes("مصري"))),
-      );
-      if (egpTr) return egpTr;
-    }
-    if (code === "101000" || code === "1010" || code.startsWith("101000")) {
+    // Only allow generic legacy control codes (101000, 101001, 102000) to resolve heuristically.
+    // Specific analytical codes (e.g. 130101xx / purged legacy sub-accounts) must match an active
+    // treasury explicitly via directMatch above so unrelated entries never corrupt USD or SSP balances.
+    if (code === "101000" || code === "1010") {
       if (curr === "USD") {
-        const usdTr = this.state.treasuries.find((t) => !t.deleted && t.currency === "USD");
+        const usdTr = this.state.treasuries.find(
+          (t) => !t.deleted && t.type === "cash" && t.currency === "USD",
+        );
         if (usdTr) return usdTr;
       } else if (curr === "SSP") {
-        const sspTr = this.state.treasuries.find((t) => !t.deleted && t.currency === "SSP");
+        const sspTr = this.state.treasuries.find(
+          (t) => !t.deleted && t.type === "cash" && t.currency === "SSP",
+        );
         if (sspTr) return sspTr;
       }
       const cashierTr = this.state.treasuries.find(
         (t) => !t.deleted && (t.id === "tr-1" || t.linked_to_restaurant),
       );
       if (cashierTr) return cashierTr;
+      return void 0;
     }
-    if (code === "101001" || code.includes("juba") || note.includes("جوبا")) {
+    if (code === "101001") {
       const jubaTr = this.state.treasuries.find(
         (t) =>
           !t.deleted &&
           (t.id === "tr-juba" || t.branch_id === "branch-2" || t.name_ar.includes("جوبا")),
       );
       if (jubaTr) return jubaTr;
+      return void 0;
     }
-    if (
-      code === "102000" ||
-      code.startsWith("1502") ||
-      code.startsWith("1020") ||
-      note.includes("بنك") ||
-      note.includes("cib")
-    ) {
+    if (code === "102000" || code === "1020") {
       const bankTr = this.state.treasuries.find(
-        (t) => !t.deleted && (t.type === "bank" || t.id === "tr-2" || t.id === "tr-cib"),
+        (t) =>
+          !t.deleted &&
+          (t.type === "bank" || t.id === "tr-2" || t.id === "tr-cib") &&
+          (!curr || t.currency === "MULTI" || t.currency === curr),
       );
       if (bankTr) return bankTr;
+      return this.state.treasuries.find(
+        (t) => !t.deleted && (t.type === "bank" || t.id === "tr-2" || t.id === "tr-cib"),
+      );
     }
-    if (acc) {
-      const accName = acc.name_ar.toLowerCase();
-      if (accName.includes("دولار") || accName.includes("usd")) {
-        const t = this.state.treasuries.find((tr) => !tr.deleted && tr.currency === "USD");
-        if (t) return t;
-      }
-      if (accName.includes("بنك") || accName.includes("cib") || accName.includes("ايدين")) {
-        const t = this.state.treasuries.find((tr) => !tr.deleted && tr.type === "bank");
-        if (t) return t;
-      }
-      if (accName.includes("كاشير") || accName.includes("صالة") || accName.includes("مطعم")) {
-        const t = this.state.treasuries.find(
-          (tr) => !tr.deleted && (tr.id === "tr-1" || tr.linked_to_restaurant),
-        );
-        if (t) return t;
-      }
-      if (accName.includes("مصري") || accName.includes("ادارة") || accName.includes("إدارة")) {
-        const t = this.state.treasuries.find(
-          (tr) => !tr.deleted && (tr.id === "tr-5" || tr.currency === "EGP"),
-        );
-        if (t) return t;
-      }
-    }
-    if (curr) {
-      const fallbackByCurr = this.state.treasuries.find((t) => !t.deleted && t.currency === curr);
-      if (fallbackByCurr) return fallbackByCurr;
-    }
-    return (
-      this.state.treasuries.find(
-        (t) => !t.deleted && (t.id === "tr-1" || t.linked_to_restaurant),
-      ) || this.state.treasuries.find((t) => !t.deleted)
-    );
+
+    // Do not blindly dump unmapped 1301*/1304* or free-text entries into the first treasury.
+    void note;
+    return void 0;
   }
   inferMovementTypeFromLine(line, mainDesc = "", otherLines = []) {
     const isDebit = Number(line.debit || 0) > 0;
@@ -6272,7 +6225,8 @@ export class ERPStore {
         ? Number(exchangeRate)
         : this.getExchangeRate(currency);
     const resolvedTreasuryAcc =
-      treasuryAccountCode || (branchId === "branch-2" ? "13010100" : "13010130");
+      treasuryAccountCode ||
+      (String(currency || "").toUpperCase() === "SSP" ? "13010110" : "13010100");
     const lines = [
       {
         account_code: accountCode,
@@ -6312,7 +6266,8 @@ export class ERPStore {
         ? Number(exchangeRate)
         : this.getExchangeRate(currency);
     const resolvedTreasuryAcc =
-      treasuryAccountCode || (branchId === "branch-2" ? "13010100" : "13010130");
+      treasuryAccountCode ||
+      (String(currency || "").toUpperCase() === "SSP" ? "13010110" : "13010100");
     const lines = [
       {
         account_code: resolvedTreasuryAcc,
@@ -7683,17 +7638,22 @@ export class ERPStore {
       );
     }
 
-    // 2. Reverse old treasury balance and denomination effect
+    // 2. Reverse old treasury balance (only actual cash/bank paid_amount) and denomination effect
     const oldTreasury = this.state.treasuries.find((t) => t.id === voucher.treasury_id);
+    const oldCashAmount =
+      voucher.paid_amount !== undefined && Number(voucher.remaining_credit || 0) > 0
+        ? Number(voucher.paid_amount || 0)
+        : Number(voucher.amount || 0);
+    let oldDelta = 0;
     if (oldTreasury) {
       const oldTrCurr = String(oldTreasury.currency || "USD").toUpperCase();
       const oldVchCurr = String(voucher.currency || oldTrCurr).toUpperCase();
-      const oldDelta =
+      oldDelta =
         oldTrCurr === "MULTI"
-          ? this.convertAmountBetweenCurrencies(Number(voucher.amount || 0), oldVchCurr, "USD", voucher.exchange_rate)
+          ? this.convertAmountBetweenCurrencies(oldCashAmount, oldVchCurr, "USD", voucher.exchange_rate)
           : oldVchCurr === oldTrCurr
-            ? Number(voucher.amount || 0)
-            : this.convertAmountBetweenCurrencies(Number(voucher.amount || 0), oldVchCurr, oldTrCurr, voucher.exchange_rate);
+            ? oldCashAmount
+            : this.convertAmountBetweenCurrencies(oldCashAmount, oldVchCurr, oldTrCurr, voucher.exchange_rate);
       if (voucher.type === "receipt") {
         oldTreasury.balance = Number((Number(oldTreasury.balance || 0) - oldDelta).toFixed(2));
       } else {
@@ -7758,8 +7718,8 @@ export class ERPStore {
     if (nextAmount <= 0) {
       // Restore old treasury balance and denominations before throwing
       if (oldTreasury) {
-        if (voucher.type === "receipt") oldTreasury.balance += Number(voucher.amount || 0);
-        else oldTreasury.balance -= Number(voucher.amount || 0);
+        if (voucher.type === "receipt") oldTreasury.balance = Number((oldTreasury.balance + oldDelta).toFixed(2));
+        else oldTreasury.balance = Number((oldTreasury.balance - oldDelta).toFixed(2));
         oldTreasury.available_balance = oldTreasury.balance;
         if (hasAnyDenominations(voucher.cash_denominations)) {
           this.applyTreasuryDenominationDelta(
@@ -7816,8 +7776,8 @@ export class ERPStore {
       );
       if (Math.round(nextSplitSum * 100) !== Math.round(nextSplitTarget * 100)) {
         if (oldTreasury) {
-          if (voucher.type === "receipt") oldTreasury.balance += Number(voucher.amount || 0);
-          else oldTreasury.balance -= Number(voucher.amount || 0);
+          if (voucher.type === "receipt") oldTreasury.balance = Number((oldTreasury.balance + oldDelta).toFixed(2));
+          else oldTreasury.balance = Number((oldTreasury.balance - oldDelta).toFixed(2));
           oldTreasury.available_balance = oldTreasury.balance;
           if (hasAnyDenominations(voucher.cash_denominations)) {
             this.applyTreasuryDenominationDelta(
@@ -8037,11 +7997,9 @@ export class ERPStore {
     // 7. Update linked JournalEntry in-place and recalculate balances
     const treasuryAccCode = nextTreasury
       ? this.resolveTreasuryAccountCode(nextTreasury, nextCurrency)
-      : nextCurrency === "USD"
-        ? "13010100"
-        : nextCurrency === "SSP"
-          ? "13010110"
-          : "13010130";
+      : nextCurrency === "SSP"
+        ? "13010110"
+        : "13010100";
 
     const updatedLines =
       normalizedNextSplitLines.length > 0
@@ -8199,13 +8157,18 @@ export class ERPStore {
     voucher.status = "rejected";
 
     // Reverse treasury movement & cash denominations with skipJournal = true
+    // Only reverse the actual cash/bank paid_amount (never reverse unpaid credit portion out of the treasury!)
     let reversalTx: any = null;
-    if (voucher.treasury_id) {
+    const cashAmountToReverse =
+      voucher.paid_amount !== undefined && Number(voucher.remaining_credit || 0) > 0
+        ? Number(voucher.paid_amount || 0)
+        : Number(voucher.amount || 0);
+    if (voucher.treasury_id && cashAmountToReverse > 0) {
       const reverseTxType = voucher.type === "receipt" ? "withdrawal" : "deposit";
       this.addTreasuryTransaction(
         voucher.treasury_id,
         reverseTxType,
-        voucher.amount,
+        cashAmountToReverse,
         voucher.currency,
         `عكس سند مالي #${voucher.reference_number || voucher.id.substring(4, 9)}: ${reason}`,
         voucher.id,
@@ -11328,9 +11291,8 @@ export class ERPStore {
     if (rev.treasury_id && rev.amount > 0) {
       const treasury = (this.state.treasuries || []).find((t) => t.id === rev.treasury_id);
       if (treasury) {
-        const treasuryAccountCode =
-          treasury.account_code || (treasury.type === "bank" ? "102000" : "101000");
         const curr = (treasury.currency || "USD").toUpperCase();
+        const treasuryAccountCode = this.resolveTreasuryAccountCode(treasury, curr);
         const rate = this.getExchangeRate(curr);
 
         let revAccountCode = "401000"; // default sales revenue
@@ -11409,9 +11371,8 @@ export class ERPStore {
     if (exp.treasury_id && exp.amount > 0) {
       const treasury = (this.state.treasuries || []).find((t) => t.id === exp.treasury_id);
       if (treasury) {
-        const treasuryAccountCode =
-          treasury.account_code || (treasury.type === "bank" ? "102000" : "101000");
         const curr = (treasury.currency || "USD").toUpperCase();
+        const treasuryAccountCode = this.resolveTreasuryAccountCode(treasury, curr);
         const rate = this.getExchangeRate(curr);
 
         const expAccountCode = "502000"; // generic expense for salary or 503000 for maintenance. Let's use 502000 as default placeholder, since it's just generic.

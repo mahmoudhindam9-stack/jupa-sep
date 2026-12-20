@@ -110,6 +110,8 @@ export function combineTreasuryTransactionsWithJournals(
         type: dr > 0 ? "deposit" : "withdrawal",
         amount: dr > 0 ? dr : cr,
         currency: line.currency || entry.currency || matchedTr.currency || "EGP",
+        exchange_rate:
+          line.rate && Number(line.rate) > 0 ? Number(line.rate) : undefined,
         payment_method: "cash",
         note: line.description || entry.description || "قيد يومية مباشر على حساب الخزينة",
         related_entity_id: ref || idStr,
@@ -132,33 +134,46 @@ export interface AnchoredTreasuryPeriodSummary {
   currency: string;
   responsible_employee: string;
   is_open: boolean;
+  rawOpeningBalance: number;
+  prePeriodNet: number;
   openingBalance: number;
   totalInflow: number;
   totalOutflow: number;
   netMovement: number;
   closingBalance: number;
   currentLiveBalance: number;
+  ledgerClosingAtPeriodEnd: number;
+  reconciliationDiff: number;
+  isReconciled: boolean;
   postPeriodNet: number;
   txCount: number;
 }
 
 /**
- * Anchors treasury period reporting to the live balance displayed on Treasury Cards (`tr.balance`).
- * Historical drift or prior-day discrepancies before the active period are bypassed by computing:
- *   closingBalance = liveBalance - postPeriodNet
- *   openingBalance = closingBalance - periodNet
+ * Computes a truthful, non-tampering treasury period summary directly from:
+ *   openingBalance = tr.opening_balance + prePeriodNet (movements before startLimitMs)
+ *   closingBalance = openingBalance + (totalInflow - totalOutflow)
+ *
+ * Also compares `closingBalance` against the GL-calculated live balance (`tr.balance - postPeriodNet`)
+ * and exposes `reconciliationDiff` explicitly instead of masking discrepancies inside a fake opening balance.
  */
 export function computeAnchoredTreasuryPeriodSummary(params: {
   treasury: Treasury;
   allTransactions: TreasuryTransaction[];
   startLimitMs: number | null;
   endLimitMs: number | null;
-  convertAmount?: (amount: number, fromCurrency: string, toCurrency: string) => number;
+  convertAmount?: (
+    amount: number,
+    fromCurrency: string,
+    toCurrency: string,
+    customFromRate?: number,
+  ) => number;
 }): AnchoredTreasuryPeriodSummary {
   const { treasury: tr, allTransactions, startLimitMs, endLimitMs, convertAmount } = params;
   const targetCurr = String(tr.currency || "EGP").toUpperCase().trim() || "EGP";
   const reportingCurr = targetCurr === "MULTI" ? "USD" : targetCurr;
 
+  let prePeriodNet = 0;
   let periodIn = 0;
   let periodOut = 0;
   let postPeriodNet = 0;
@@ -171,9 +186,13 @@ export function computeAnchoredTreasuryPeriodSummary(params: {
     const txMs = Number.isFinite(parsedMs) ? parsedMs : 0;
     const rawAmt = Number(tx.amount || 0);
     const txCurr = String(tx.currency || reportingCurr).toUpperCase().trim() || reportingCurr;
+    const txRate =
+      (tx as any).exchange_rate && Number((tx as any).exchange_rate) > 0
+        ? Number((tx as any).exchange_rate)
+        : undefined;
     const amt =
       convertAmount && txCurr !== reportingCurr
-        ? convertAmount(rawAmt, txCurr, reportingCurr)
+        ? convertAmount(rawAmt, txCurr, reportingCurr, txRate)
         : rawAmt;
     const isInc = isTreasuryTxIncoming(tx.type);
     const signed = isInc ? amt : -amt;
@@ -183,6 +202,7 @@ export function computeAnchoredTreasuryPeriodSummary(params: {
       continue;
     }
     if (startLimitMs !== null && txMs > 0 && txMs < startLimitMs) {
+      prePeriodNet += signed;
       continue;
     }
 
@@ -192,10 +212,15 @@ export function computeAnchoredTreasuryPeriodSummary(params: {
   }
 
   const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
-  const liveBal = round2(Number(tr.balance ?? 0));
+  const rawOpeningBalance = round2(Number(tr.opening_balance ?? 0));
+  const roundedPrePeriodNet = round2(prePeriodNet);
+  const roundedPostPeriodNet = round2(postPeriodNet);
+  const openingBalance = round2(rawOpeningBalance + roundedPrePeriodNet);
   const periodNet = round2(periodIn - periodOut);
-  const closingBalance = round2(liveBal - postPeriodNet);
-  const openingBalance = round2(closingBalance - periodNet);
+  const closingBalance = round2(openingBalance + periodNet);
+  const liveBal = round2(Number(tr.balance ?? 0));
+  const ledgerClosingAtPeriodEnd = round2(liveBal - roundedPostPeriodNet);
+  const reconciliationDiff = round2(ledgerClosingAtPeriodEnd - closingBalance);
 
   return {
     treasury: tr,
@@ -207,13 +232,18 @@ export function computeAnchoredTreasuryPeriodSummary(params: {
     currency: tr.currency || "EGP",
     responsible_employee: tr.responsible_employee || "غير محدد",
     is_open: Boolean(tr.is_open),
+    rawOpeningBalance,
+    prePeriodNet: roundedPrePeriodNet,
     openingBalance,
     totalInflow: round2(periodIn),
     totalOutflow: round2(periodOut),
     netMovement: periodNet,
     closingBalance,
     currentLiveBalance: liveBal,
-    postPeriodNet: round2(postPeriodNet),
+    ledgerClosingAtPeriodEnd,
+    reconciliationDiff,
+    isReconciled: Math.abs(reconciliationDiff) < 0.01,
+    postPeriodNet: roundedPostPeriodNet,
     txCount: periodTxCount,
   };
 }

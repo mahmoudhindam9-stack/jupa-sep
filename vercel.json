@@ -1,91 +1,15 @@
 {
+  "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "npm install --no-audit --no-fund",
   "buildCommand": "npm run build",
-  "outputDirectory": "dist",
-  "framework": "vite",
+  "outputDirectory": ".vercel/output",
+  "framework": null,
   "cleanUrls": false,
   "trailingSlash": false,
-  "rewrites": [
-    {
-      "source": "/auth/v1/:path*",
-      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/auth/v1/:path*"
-    },
-    {
-      "source": "/rest/v1/:path*",
-      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/rest/v1/:path*"
-    },
-    {
-      "source": "/storage/v1/:path*",
-      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/storage/v1/:path*"
-    },
-    {
-      "source": "/functions/v1/:path*",
-      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/functions/v1/:path*"
-    },
-    {
-      "source": "/realtime/v1/:path*",
-      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/realtime/v1/:path*"
-    },
-    {
-      "source": "/graphql/v1/:path*",
-      "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/graphql/v1/:path*"
-    },
-    {
-      "source": "/((?!api/).*)",
-      "destination": "/index.html"
-    }
-  ],
   "git": {
     "deploymentEnabled": {
       "**": false,
       "main": true
     }
-  },
-  "headers": [
-    {
-      "source": "/",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store, no-cache, must-revalidate"
-        }
-      ]
-    },
-    {
-      "source": "/index.html",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store, no-cache, must-revalidate"
-        }
-      ]
-    },
-    {
-      "source": "/build-meta.json",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store, no-cache, must-revalidate"
-        }
-      ]
-    },
-    {
-      "source": "/app-update-manifest.json",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store, no-cache, must-revalidate"
-        }
-      ]
-    },
-    {
-      "source": "/sw.js",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store, no-cache, must-revalidate"
-        }
-      ]
-    }
-  ]
+  }
 }

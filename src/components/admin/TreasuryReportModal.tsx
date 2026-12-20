@@ -407,8 +407,12 @@ export function TreasuryReportModal({
 
   // Per-Treasury Period Summary anchored to the authoritative live card balance (`tr.balance`)
   // so that closing balance reflects actual treasury cards and historical pre-period discrepancies are ignored.
-  const convertTxAmount = (amount: number, fromCurr: string, toCurr: string) =>
-    erpStore.convertAmountBetweenCurrencies(amount, fromCurr, toCurr);
+  const convertTxAmount = (
+    amount: number,
+    fromCurr: string,
+    toCurr: string,
+    customFromRate?: number,
+  ) => erpStore.convertAmountBetweenCurrencies(amount, fromCurr, toCurr, customFromRate);
 
   const perTreasuryPeriodSummaries = useMemo(() => {
     return activeTreasuries.map((tr) =>
@@ -422,10 +426,28 @@ export function TreasuryReportModal({
     );
   }, [activeTreasuries, transactions, startLimitMs, endLimitMs]);
 
+  const reconciliationAudit = useMemo(() => {
+    const glClosingTotal = Number(
+      perTreasuryPeriodSummaries
+        .reduce((sum, s) => sum + Number(s.ledgerClosingAtPeriodEnd ?? s.currentLiveBalance ?? 0), 0)
+        .toFixed(2),
+    );
+    const diffTotal = Number(
+      perTreasuryPeriodSummaries
+        .reduce((sum, s) => sum + Number(s.reconciliationDiff ?? 0), 0)
+        .toFixed(2),
+    );
+    return {
+      glClosingTotal,
+      diffTotal,
+      hasDiscrepancy: Math.abs(diffTotal) >= 0.01,
+    };
+  }, [perTreasuryPeriodSummaries]);
+
   // Compute Financial Aggregates across current filtered view
   const { openingBalance, totalInflow, totalOutflow, netMovement, closingBalance, sortedTxRows } =
     useMemo(() => {
-      // Accurate opening balance at the start of the period (including prior movements before startDate)
+      // Truthful opening balance at the start of the period (real opening_balance + prior movements)
       const opBal = perTreasuryPeriodSummaries.reduce((sum, s) => sum + s.openingBalance, 0);
 
       // Sort transactions ascending by timestamp for accurate running balance
@@ -455,11 +477,20 @@ export function TreasuryReportModal({
             ? String(trObj.currency).toUpperCase().trim()
             : txCurr;
         const rawAmt = Number(tx.amount || 0);
+        const txRate =
+          (tx as any).exchange_rate && Number((tx as any).exchange_rate) > 0
+            ? Number((tx as any).exchange_rate)
+            : undefined;
         const amt =
           txCurr !== reportCurr
-            ? Number(erpStore.convertAmountBetweenCurrencies(rawAmt, txCurr, reportCurr).toFixed(2))
+            ? Number(
+                erpStore
+                  .convertAmountBetweenCurrencies(rawAmt, txCurr, reportCurr, txRate)
+                  .toFixed(2),
+              )
             : rawAmt;
 
+        const balanceBefore = Number(running.toFixed(2));
         if (isInc) {
           inflowSum += amt;
           running = Number((running + amt).toFixed(2));
@@ -502,6 +533,7 @@ export function TreasuryReportModal({
           inflow: isInc ? amt : 0,
           outflow: !isInc ? amt : 0,
           amount: amt,
+          balanceBefore,
           runningBalance: running,
           note: tx.note || "بدون ملاحظات",
           reference: tx.related_entity_id || "-",
@@ -758,6 +790,8 @@ export function TreasuryReportModal({
       totalOutflow: outSum,
       netMovement: netSum,
       closingBalance: closeBal,
+      glClosingBalance: reconciliationAudit.glClosingTotal,
+      reconciliationDiff: useSubset ? 0 : reconciliationAudit.diffTotal,
       currencyBreakdown: currencyBreakdown,
       transactions: rowsToPrint,
     };
@@ -1819,6 +1853,19 @@ export function TreasuryReportModal({
                   </div>
                 </div>
 
+                {reconciliationAudit.hasDiscrepancy && (
+                  <div className="p-2.5 border border-amber-400 bg-amber-50 text-amber-900 rounded-lg text-[11px] font-bold">
+                    تنبيه مطابقة: الرصيد المحسوب من دفتر الأستاذ العام (
+                    {reconciliationAudit.glClosingTotal.toLocaleString()}) يختلف عن رصيد سجل الحركات (
+                    {closingBalance.toLocaleString()}) بفارق{" "}
+                    <span className="font-mono">
+                      {reconciliationAudit.diffTotal >= 0 ? "+" : ""}
+                      {reconciliationAudit.diffTotal.toLocaleString()}
+                    </span>{" "}
+                    — تم عرض الرصيد الافتتاحي الحقيقي دون تعديل أو ترحيل فروق تلقائياً.
+                  </div>
+                )}
+
                 {/* Table Preview with Selection Checkboxes */}
                 <div className="border border-slate-200 rounded-lg overflow-hidden max-h-[370px] overflow-y-auto">
                   <table className="w-full text-[11px] text-right">
@@ -1843,9 +1890,10 @@ export function TreasuryReportModal({
                         <th className="p-2 text-center">نوع الحركة</th>
                         <th className="p-2">الحساب التحليلي</th>
                         <th className="p-2 text-center">الدفع / العملة</th>
+                        <th className="p-2 text-left">الرصيد قبل</th>
                         <th className="p-2 text-left">الوارد (+)</th>
                         <th className="p-2 text-left">الصادر (-)</th>
-                        <th className="p-2 text-left">الرصيد التراكمي</th>
+                        <th className="p-2 text-left">الرصيد بعد</th>
                         <th className="p-2">البيان والملاحظات</th>
                         <th className="p-2 text-center">المسؤول</th>
                       </tr>
@@ -1853,7 +1901,7 @@ export function TreasuryReportModal({
                     <tbody className="divide-y divide-slate-200">
                       {sortedTxRows.length === 0 ? (
                         <tr>
-                          <td colSpan={12} className="text-center py-8 text-slate-400 font-bold">
+                          <td colSpan={13} className="text-center py-8 text-slate-400 font-bold">
                             لا توجد حركات مسجلة مطابقة للفلاتر أو الفترة المحددة
                           </td>
                         </tr>
@@ -1892,6 +1940,9 @@ export function TreasuryReportModal({
                               <td className="p-2 text-slate-700">{r.analyticalAccount}</td>
                               <td className="p-2 text-center text-slate-600">
                                 {r.paymentMethodLabel} ({r.currency})
+                              </td>
+                              <td className="p-2 text-left font-mono text-slate-600">
+                                {Number(r.balanceBefore ?? 0).toLocaleString()}
                               </td>
                               <td className="p-2 text-left font-mono font-bold text-emerald-700">
                                 {r.inflow > 0 ? `+${r.inflow.toLocaleString()}` : "-"}

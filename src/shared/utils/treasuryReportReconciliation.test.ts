@@ -210,5 +210,184 @@ describe("Treasury Calculations & Reconciliation Integrity", () => {
     expect(summary.totalInflow).toBe(20_000);
     expect(summary.openingBalance).toBe(0);
     expect(summary.closingBalance).toBe(20_000);
+    expect(summary.reconciliationDiff).toBe(0);
+    expect(summary.isReconciled).toBe(true);
+  });
+
+  it("never routes archived/deleted treasury codes or unmapped 1301* sub-accounts into active USD or SSP treasuries", () => {
+    erpStore.state.treasuries.push({
+      id: "tr-archived-13010130",
+      branch_id: "branch-1",
+      name_ar: "خزينة مؤرشفة",
+      type: "cash",
+      currency: "SSP",
+      account_code: "13010130",
+      opening_balance: 0,
+      balance: 0,
+      available_balance: 0,
+      is_open: false,
+      status: "inactive",
+      deleted: true,
+    } as any);
+
+    // Seed historical journal entries hitting archived 13010130 and unmapped 13010105
+    erpStore.state.journalEntries.push(
+      {
+        id: "je-arch-1",
+        reference: "ARCH-1",
+        date: "2026-12-01",
+        description: "قيد تاريخي لخزينة مؤرشفة",
+        currency: "SSP",
+        lines: [
+          { account_code: "510101", debit: 7_793_397, credit: 0, currency: "SSP", rate: 6000 },
+          { account_code: "13010130", debit: 0, credit: 7_793_397, currency: "SSP", rate: 6000 },
+        ],
+      } as any,
+      {
+        id: "je-unmapped-1",
+        reference: "UNMAP-1",
+        date: "2026-12-02",
+        description: "قيد على حساب نقدية غير مرتبط بخزينة نشطة",
+        currency: "USD",
+        lines: [
+          { account_code: "13010105", debit: 1500, credit: 0, currency: "USD", rate: 1 },
+          { account_code: "420101", debit: 0, credit: 1500, currency: "USD", rate: 1 },
+        ],
+      } as any,
+    );
+
+    expect(erpStore.resolveTreasuryForAccount("13010130", "SSP", "خزينة مؤرشفة")).toBeUndefined();
+    expect(erpStore.resolveTreasuryForAccount("13010105", "USD", "خزينة غير مرتبطة")).toBeUndefined();
+
+    erpStore.recalculateAccountBalances();
+
+    expect(erpStore.state.treasuries.find((t) => t.id === "tr-ssp")!.balance).toBe(0);
+    expect(erpStore.state.treasuries.find((t) => t.id === "tr-usd")!.balance).toBe(0);
+  });
+
+  it("preserves true opening_balance and exposes exact reconciliationDiff instead of fabricating a negative opening balance", () => {
+    const tr = {
+      id: "tr-ssp",
+      name_ar: "خزينة الجنيه السوداني",
+      type: "cash" as const,
+      currency: "SSP",
+      account_code: "13010110",
+      opening_balance: 0,
+      balance: -2_037_600,
+      is_open: true,
+    } as any;
+
+    const summary = computeAnchoredTreasuryPeriodSummary({
+      treasury: tr,
+      allTransactions: [
+        {
+          id: "t-in",
+          branch_id: "branch-1",
+          treasury_id: "tr-ssp",
+          type: "deposit",
+          amount: 14_496_803,
+          currency: "SSP",
+          payment_method: "cash",
+          note: "إجمالي الوارد",
+          created_at: "2026-12-19T10:00:00Z",
+        },
+        {
+          id: "t-out",
+          branch_id: "branch-1",
+          treasury_id: "tr-ssp",
+          type: "withdrawal",
+          amount: 8_741_006,
+          currency: "SSP",
+          payment_method: "cash",
+          note: "إجمالي الصادر",
+          created_at: "2026-12-20T14:10:00Z",
+        },
+      ],
+      startLimitMs: null,
+      endLimitMs: null,
+    });
+
+    expect(summary.rawOpeningBalance).toBe(0);
+    expect(summary.openingBalance).toBe(0);
+    expect(summary.netMovement).toBe(5_755_797);
+    expect(summary.closingBalance).toBe(5_755_797);
+    expect(summary.ledgerClosingAtPeriodEnd).toBe(-2_037_600);
+    expect(summary.reconciliationDiff).toBe(-7_793_397);
+    expect(summary.isReconciled).toBe(false);
+  });
+
+  it("reverses only the actual cash paid_amount when reverting a partial-credit voucher", () => {
+    erpStore.depositToTreasury("tr-ssp", 500_000, "SSP", "رصيد افتتاحي نقدي");
+    const creditVoucher = erpStore.createVoucher(
+      "payment",
+      "مشتريات وموردين",
+      100_000,
+      "tr-ssp",
+      "فاتورة شراء آجل جزئي",
+      "الإدارة",
+      undefined,
+      "SSP",
+      6000,
+      "510101",
+      {
+        invoice_total: 100_000,
+        paid_amount: 40_000,
+        remaining_credit: 60_000,
+      },
+    );
+
+    expect(erpStore.state.treasuries.find((t) => t.id === "tr-ssp")!.balance).toBe(460_000);
+
+    erpStore.revertVoucher(creditVoucher.id, "إلغاء فاتورة شراء آجل جزئي");
+    erpStore.recalculateAccountBalances();
+
+    expect(erpStore.state.treasuries.find((t) => t.id === "tr-ssp")!.balance).toBe(500_000);
+  });
+
+  it("uses historical exchange_rate on synthetic GL rows inside computeAnchoredTreasuryPeriodSummary", () => {
+    erpStore.state.exchangeRates = { USD: 1, EGP: 50, SSP: 100 };
+    const tr = {
+      id: "tr-usd",
+      name_ar: "خزينة الدولار",
+      type: "cash" as const,
+      currency: "USD",
+      account_code: "13010100",
+      opening_balance: 0,
+      balance: 100,
+      is_open: true,
+    } as any;
+
+    const combined = combineTreasuryTransactionsWithJournals({
+      baseTransactions: [],
+      journalEntries: [
+        {
+          id: "je-fx-1",
+          reference: "JV-FX-1",
+          date: "2026-12-10",
+          description: "قيد عملة أجنبية بسعر تاريخي 6000",
+          currency: "SSP",
+          lines: [
+            { account_code: "13010100", debit: 600_000, credit: 0, currency: "SSP", rate: 6000 },
+            { account_code: "420101", debit: 0, credit: 600_000, currency: "SSP", rate: 6000 },
+          ],
+        } as any,
+      ],
+      treasuries: [tr],
+      vouchers: [],
+    });
+
+    const summary = computeAnchoredTreasuryPeriodSummary({
+      treasury: tr,
+      allTransactions: combined,
+      startLimitMs: null,
+      endLimitMs: null,
+      convertAmount: (amt, from, to, customFromRate) =>
+        erpStore.convertAmountBetweenCurrencies(amt, from, to, customFromRate),
+    });
+
+    expect(summary.totalInflow).toBe(100);
+    expect(summary.closingBalance).toBe(100);
+    expect(summary.reconciliationDiff).toBe(0);
+    expect(summary.isReconciled).toBe(true);
   });
 });

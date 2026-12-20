@@ -77,4 +77,21 @@ describe("Vercel browser updater deployment verification", () => {
       main: true,
     });
   });
+
+  it("uses Vercel Build Output API v3 with bundled Node 22 API functions and excludes /api/* and /server/* from SPA fallback", () => {
+    const config = JSON.parse(fs.readFileSync("vercel.json", "utf8"));
+    expect(config.framework).toBeNull();
+    expect(config.outputDirectory).toBe(".vercel/output");
+
+    const buildScript = fs.readFileSync("scripts/build-vercel-output.mjs", "utf8");
+    expect(buildScript).toContain('"api/sync.ts"');
+    expect(buildScript).toContain('"api/updates.ts"');
+    expect(buildScript).toContain('"api/update/manifest.ts"');
+    expect(buildScript).toContain('"api/update/publish.ts"');
+    expect(buildScript).toContain('shouldAddHelpers: false');
+    expect(buildScript).toContain('runtime: "nodejs22.x"');
+    expect(buildScript).toContain('new Set(["server", "_redirects"])');
+    expect(buildScript).toContain('src: "^/api(?:/.*)?$"');
+    expect(buildScript).toContain('https://myqtvbfibvgxkqwxvuru.supabase.co');
+  });
 });

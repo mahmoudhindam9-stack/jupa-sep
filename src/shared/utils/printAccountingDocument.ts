@@ -1482,6 +1482,8 @@ export interface TreasuryMovementReportData {
   totalOutflow?: number;
   netMovement?: number;
   closingBalance?: number;
+  glClosingBalance?: number;
+  reconciliationDiff?: number;
   currencyBreakdown?: {
     cashEGP: number;
     cashUSD: number;
@@ -1498,6 +1500,7 @@ export interface TreasuryMovementReportData {
     analyticalAccount: string;
     paymentMethodLabel: string;
     currency: string;
+    balanceBefore?: number;
     inflow: number;
     outflow: number;
     runningBalance: number;
@@ -1524,6 +1527,10 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
 
   const txRowsHtml = (data.transactions || [])
     .map((tx) => {
+      const beforeVal =
+        typeof tx.balanceBefore === "number"
+          ? tx.balanceBefore
+          : Number((tx.runningBalance - tx.inflow + tx.outflow).toFixed(2));
       return `<tr>
         <td style="text-align:center;font-weight:bold;color:#000000">${tx.index}</td>
         <td style="font-family:monospace;font-weight:bold;color:#000000">${escapeHtml(tx.id || "-")}</td>
@@ -1531,6 +1538,7 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
         <td style="text-align:center"><span style="display:inline-block;white-space:nowrap;background:#ffffff;color:#000000;border:1px solid #000000;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:bold">${escapeHtml(tx.typeLabel)}</span></td>
         <td style="font-size:10px">${escapeHtml(tx.analyticalAccount || "-")}</td>
         <td style="text-align:center;font-size:10px">${escapeHtml(tx.paymentMethodLabel)} (${escapeHtml(tx.currency)})</td>
+        <td style="text-align:left;font-family:monospace;color:#000000">${beforeVal.toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         <td style="text-align:left;font-family:monospace;font-weight:bold;color:#000000">${tx.inflow > 0 ? `+${tx.inflow.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "-"}</td>
         <td style="text-align:left;font-family:monospace;font-weight:bold;color:#000000">${tx.outflow > 0 ? `-${tx.outflow.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "-"}</td>
         <td style="text-align:left;font-family:monospace;font-weight:bold;color:#000000">${tx.runningBalance.toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
@@ -1603,6 +1611,14 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
   </div>
 
   ${
+    typeof data.reconciliationDiff === "number" && Math.abs(data.reconciliationDiff) >= 0.01
+      ? `<div style="border:2px solid #000000;background:#f5f5f5;padding:8px 12px;margin-bottom:10px;font-size:11px;font-weight:bold">
+          تنبيه مطابقة: الرصيد المحسوب من دفتر الأستاذ العام (${(data.glClosingBalance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}) يختلف عن صافي سجل الحركات (${(data.closingBalance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}) بفارق قدره ${(data.reconciliationDiff || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })} — تم الحفاظ على الرصيد الافتتاحي الحقيقي دون تعديل.
+        </div>`
+      : ""
+  }
+
+  ${
     bd
       ? `<div class="currencies-bar">
       <span><strong>أرصدة العملات الحالية:</strong></span>
@@ -1628,22 +1644,23 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
         <th style="width:75px;text-align:center">نوع الحركة</th>
         <th>الحساب التحليلي المقابل</th>
         <th style="width:90px;text-align:center">الدفع / العملة</th>
+        <th style="width:82px;text-align:left">الرصيد قبل</th>
         <th style="width:80px;text-align:left">الوارد (+)</th>
         <th style="width:80px;text-align:left">الصادر (-)</th>
-        <th style="width:85px;text-align:left">الرصيد التراكمي</th>
+        <th style="width:85px;text-align:left">الرصيد بعد</th>
         <th>البيان والملاحظات</th>
         <th style="width:75px">المرجع</th>
         <th style="width:65px;text-align:center">المسؤول</th>
       </tr>
     </thead>
     <tbody>
-      ${txRowsHtml || '<tr><td colspan="12" style="text-align:center;padding:20px;font-weight:bold;color:#000000">لا توجد حركات مسجلة خلال الفترة المحددة</td></tr>'}
+      ${txRowsHtml || '<tr><td colspan="13" style="text-align:center;padding:20px;font-weight:bold;color:#000000">لا توجد حركات مسجلة خلال الفترة المحددة</td></tr>'}
     </tbody>
     ${
       data.transactions && data.transactions.length > 0
         ? `<tfoot>
       <tr class="totals-row">
-        <td colspan="6" style="text-align:left;font-family:Tahoma,sans-serif;padding:6px">الإجماليات الكلية للحركات (${data.transactions.length} حركة):</td>
+        <td colspan="7" style="text-align:left;font-family:Tahoma,sans-serif;padding:6px">الإجماليات الكلية للحركات (${data.transactions.length} حركة):</td>
         <td style="text-align:left">+${(data.totalInflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         <td style="text-align:left">-${(data.totalOutflow || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>
         <td style="text-align:left">${(data.closingBalance || 0).toLocaleString("en-US", { minimumFractionDigits: 2 })}</td>

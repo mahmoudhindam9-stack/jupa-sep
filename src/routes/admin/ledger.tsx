@@ -776,7 +776,7 @@ function LedgerPage() {
       description: `تم إدراج ${result.insertedEntries} قيد في دفتر اليومية، وإنشاء ${result.newAccountsCreated} حساب جديد في الدليل العام، وربط ${result.linkedTreasuryTransactions} حركة بالخزائن الصحيحة.`,
     });
   };
-  const [selectedAccountCode, setSelectedAccountCode] = useState<string>("15010100"); // default to Admin USD treasury
+  const [selectedAccountCode, setSelectedAccountCode] = useState<string>("13010100"); // default to USD treasury
   const [journalSearch, setJournalSearch] = useState("");
   const [journalCurrencyFilter, setJournalCurrencyFilter] = useState("ALL");
   const [journalBalanceFilter, setJournalBalanceFilter] = useState<
