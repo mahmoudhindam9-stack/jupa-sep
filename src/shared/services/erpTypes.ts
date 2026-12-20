@@ -614,6 +614,9 @@ export interface EmployeeLoan {
   status: "active" | "paid";
   treasury_id?: string;
   linked_voucher_id?: string;
+  created_at?: string;
+  updated_at?: string;
+  updated_by?: string;
   notes?: string;
 }
 
@@ -627,6 +630,11 @@ export interface PayrollRecord {
   bonuses: number;
   deductions: number;
   loan_deduction: number;
+  loan_deduction_allocations?: Array<{
+    loan_id: string;
+    amount: number;
+    currency: string;
+  }>;
   net_salary: number;
   payment_date?: string;
   payment_treasury_id?: string;

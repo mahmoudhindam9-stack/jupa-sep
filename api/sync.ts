@@ -822,6 +822,21 @@ function hasUnexpectedCollectionShrink(
   return null;
 }
 
+function syncRecordTimestampMs(item: any): number {
+  if (!item || typeof item !== "object") return 0;
+  for (const key of ["updated_at_ms", "_updatedAt"]) {
+    const numeric = Number(item[key] || 0);
+    if (Number.isFinite(numeric) && numeric > 0) return numeric;
+  }
+  for (const key of ["updated_at", "settled_at", "created_at", "modified_at", "timestamp", "date"]) {
+    const raw = item[key];
+    if (raw === undefined || raw === null || raw === "") continue;
+    const parsed = Date.parse(String(raw));
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
 function applySingleChangeToState(
   state: Record<string, any>,
   change: {
@@ -1473,8 +1488,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const rejectedCount = Array.isArray(rpcData.rejectedChanges)
         ? rpcData.rejectedChanges.length
         : 0;
-      const isConflict =
-        Boolean(rpcData.conflict) || (conflictCount > 0 && acceptedCount === 0 && duplicateCount === 0);
+      // Any record-level conflict requires the client to hydrate the current authoritative
+      // snapshot before it can acknowledge the stale local outbox item.
+      const isConflict = Boolean(rpcData.conflict) || conflictCount > 0;
       const isAllRejected =
         acceptedCount === 0 && duplicateCount === 0 && conflictCount === 0 && rejectedCount > 0;
       const status = isConflict ? 409 : isAllRejected ? 403 : rpcData.ok ? 200 : 400;
@@ -1647,8 +1663,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           return recId === chg.entityId;
         });
         const delTs = Number(baseState?.deletedEntities?.[chg.entityType]?.[chg.entityId] || 0);
-        const incomingTs = Number(chg.payload?.updated_at_ms || chg.payload?._updatedAt || 0);
-        if (delTs > 0 && incomingTs > 0 && incomingTs <= delTs) {
+        const incomingTs = syncRecordTimestampMs(chg.payload);
+        if (delTs > 0 && (incomingTs <= 0 || incomingTs <= delTs)) {
           conflicts.push({
             changeId: chg.changeId,
             entityType: chg.entityType,
@@ -1658,7 +1674,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           });
           continue;
         }
-        const existingTs = Number(existingRec?.updated_at_ms || existingRec?._updatedAt || 0);
+        const existingTs = syncRecordTimestampMs(existingRec);
         const baseRevOlder =
           parsedNumericBaseRev !== null && parsedNumericBaseRev < currentMeta.revision;
         const baseTsOlder =
@@ -1668,9 +1684,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           Boolean(currentRow?.updated_at) &&
           body.baseRevision.trim() !== String(currentRow?.updated_at || "");
         if (
-          (baseRevOlder || baseTsOlder) &&
           existingTs > 0 &&
-          (incomingTs === 0 || incomingTs < existingTs)
+          (
+            incomingTs <= 0 ||
+            incomingTs < existingTs ||
+            ((baseRevOlder || baseTsOlder) && incomingTs <= existingTs)
+          )
         ) {
           conflicts.push({
             changeId: chg.changeId,
@@ -1817,8 +1836,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         return;
       }
 
-      sendJson(res, 200, {
-        ok: true,
+      sendJson(res, conflicts.length > 0 ? 409 : 200, {
+        ok: conflicts.length === 0,
+        conflict: conflicts.length > 0,
+        reason: conflicts.length > 0 ? "record-level-conflict" : undefined,
         serverTime,
         updatedAt: String(updatedRows[0].updated_at || serverTime),
         revision: finalRevision,

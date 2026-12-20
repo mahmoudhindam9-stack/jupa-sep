@@ -12,6 +12,7 @@ import {
   type PayrollRecord,
   type SystemUser,
 } from "@/shared/services/erpStore";
+import { groupEmployeeLoans } from "@/shared/utils/employeeLoanGroups";
 import {
   getActiveUserPermissionsSync,
   hasAnyRequestedPermission,
@@ -133,6 +134,21 @@ function HRPage() {
   const attendance = useMemo(() => erpState.attendance || [], [erpState.attendance]);
   const loans = useMemo(() => erpState.loans || [], [erpState.loans]);
   const payrolls = useMemo(() => erpState.payrolls || [], [erpState.payrolls]);
+  const loanGroups = useMemo(
+    () =>
+      groupEmployeeLoans(
+        loans,
+        employees,
+        (amount, fromCurrency, toCurrency, exchangeRate) =>
+          erpStore.convertAmountBetweenCurrencies(
+            amount,
+            fromCurrency,
+            toCurrency,
+            exchangeRate,
+          ),
+      ),
+    [loans, employees],
+  );
 
   const [activePerms, setActivePerms] = useState<Record<string, boolean>>(() =>
     getActiveUserPermissionsSync(),
@@ -288,6 +304,7 @@ function HRPage() {
   const [isAddEmpOpen, setIsAddEmpOpen] = useState(false);
   const [isEditEmpOpen, setIsEditEmpOpen] = useState(false);
   const [isAddLoanOpen, setIsAddLoanOpen] = useState(false);
+  const [expandedLoanEmployeeId, setExpandedLoanEmployeeId] = useState<string | null>(null);
   const [autoSendLoanWhatsApp, setAutoSendLoanWhatsApp] = useState(true);
   const [isPaySalaryOpen, setIsPaySalaryOpen] = useState(false);
   const [autoSendSalaryWhatsApp, setAutoSendSalaryWhatsApp] = useState(true);
@@ -457,23 +474,29 @@ function HRPage() {
 
   const viewLoanVoucher = (l: EmployeeLoan) => {
     const emp = employees.find((e) => e.id === l.employee_id);
-    const tr = (erpState.treasuries || []).find((t) => t.id === l.treasury_id);
-    const ref = `LOAN-${l.id.slice(-6).toUpperCase()}`;
+    const linkedVoucher = (erpState.vouchers || []).find(
+      (voucher) => voucher.id === l.linked_voucher_id || voucher.employee_loan_id === l.id,
+    );
+    const treasuryId = linkedVoucher?.treasury_id || l.treasury_id;
+    const tr = (erpState.treasuries || []).find((t) => t.id === treasuryId);
+    const loanRef = `LOAN-${l.id.slice(-6).toUpperCase()}`;
+    const voucherRef = String(linkedVoucher?.reference_number || linkedVoucher?.id || loanRef);
     const je = (erpState.journalEntries || []).find(
       (j) =>
-        j.reference === ref ||
-        j.description?.includes(ref) ||
-        j.description?.includes(emp?.name || ""),
+        j.reference === voucherRef ||
+        j.reference === loanRef ||
+        j.description?.includes(voucherRef) ||
+        j.description?.includes(loanRef),
     );
     setVoucherData({
       type: "loan",
       title: "سند صرف سلفة مالية للموظف",
-      documentNo: ref,
-      date: l.date,
+      documentNo: voucherRef,
+      date: String(linkedVoucher?.created_at || l.date || "").slice(0, 10),
       employeeName: emp?.name,
       employeeCode: emp?.employee_code ? `#${emp.employee_code}` : emp?.id,
-      amount: l.amount,
-      currency: l.currency,
+      amount: Number(linkedVoucher?.amount ?? l.amount),
+      currency: linkedVoucher?.currency || l.currency,
       treasuryName: tr?.name_ar || "الخزينة الرئيسية",
       repaymentMonths: l.repayment_months,
       notes: l.notes,
@@ -3054,80 +3077,176 @@ function HRPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border/60">
-                    {loans.length === 0 ? (
+                    {loanGroups.length === 0 ? (
                       <tr>
                         <td colSpan={10} className="p-8 text-center text-muted-foreground">
                           لا يوجد سلف أو قروض مسجلة في هذا الحساب حالياً.
                         </td>
                       </tr>
                     ) : (
-                      loans.map((l) => {
-                        const emp = employees.find((e) => e.id === l.employee_id);
-                        const empCurr = String(emp?.currency || l.salary_currency || l.currency || "USD").toUpperCase();
-                        const eqAmt = erpStore.convertAmountBetweenCurrencies(
-                          l.amount,
-                          l.currency,
-                          empCurr,
-                          l.exchange_rate,
-                        );
-                        const isDaily = l.deduction_frequency === "daily";
-                        const installmentAmt = isDaily
-                          ? l.daily_deduction || l.amount / Math.max(1, l.repayment_days || 1)
-                          : l.amount / Math.max(1, l.repayment_months || 1);
-                        const remainingAmount = l.amount - l.paid_amount;
+                      loanGroups.map((group) => {
+                        const expanded = expandedLoanEmployeeId === group.employeeId;
                         return (
-                          <tr key={l.id} className="hover:bg-muted/30 transition">
-                            <td className="p-3.5 pr-6 font-bold text-slate-800 dark:text-slate-100">
-                              {emp ? emp.name : "موظف محذوف"}
-                            </td>
-                            <td className="p-3.5 font-mono text-xs">{l.date}</td>
-                            <td className="p-3.5 font-mono font-bold">
-                              {formatTreasuryCurrency(l.amount, l.currency)}
-                            </td>
-                            <td className="p-3.5 font-mono font-bold text-blue-700 dark:text-blue-300">
-                              {eqAmt.toLocaleString("en-US", { maximumFractionDigits: 2 })} {empCurr}
-                            </td>
-                            <td className="p-3.5 text-xs font-bold space-y-0.5">
-                              <div>
-                                {isDaily ? `يومي (${l.repayment_days || 1} يوم)` : `شهري (${l.repayment_months} أشهر)`}
-                              </div>
-                              <div className="text-[10px] font-mono text-muted-foreground">
-                                يبدأ: {l.deduction_start_date || l.date}
-                              </div>
-                            </td>
-                            <td className="p-3.5 font-mono font-bold text-slate-600 dark:text-slate-300">
-                              {formatTreasuryCurrency(Number(installmentAmt.toFixed(2)), l.currency)} /{" "}
-                              {isDaily ? "يوم" : "شهر"}
-                            </td>
-                            <td className="p-3.5 font-mono font-bold text-emerald-600">
-                              {formatTreasuryCurrency(l.paid_amount, l.currency)}
-                            </td>
-                            <td className="p-3.5 font-mono font-bold text-rose-600">
-                              {formatTreasuryCurrency(remainingAmount, l.currency)}
-                            </td>
-                            <td className="p-3.5">
-                              {l.status === "paid" ? (
-                                <Badge className="bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
-                                  مسددة بالكامل
-                                </Badge>
-                              ) : (
-                                <Badge className="bg-amber-500/10 text-amber-600 border border-amber-500/20">
-                                  جاري التحصيل
-                                </Badge>
-                              )}
-                            </td>
-                            <td className="p-3.5 text-center pl-6">
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => viewLoanVoucher(l)}
-                                className="h-7 text-xs rounded-lg font-bold px-3 gap-1"
-                              >
-                                <Printer size={12} />
-                                عرض السند
-                              </Button>
-                            </td>
-                          </tr>
+                          <React.Fragment key={group.employeeId}>
+                            <tr className="hover:bg-muted/30 transition">
+                              <td className="p-3.5 pr-6 font-bold text-slate-800 dark:text-slate-100">
+                                <div>{group.employeeName}</div>
+                                <div className="text-[10px] text-muted-foreground mt-1">
+                                  {group.loans.length} سلفة مستقلة
+                                </div>
+                              </td>
+                              <td className="p-3.5 font-mono text-xs">
+                                <div>{group.firstDate || "—"}</div>
+                                {group.lastDate && group.lastDate !== group.firstDate ? (
+                                  <div className="text-[10px] text-muted-foreground mt-1">
+                                    حتى {group.lastDate}
+                                  </div>
+                                ) : null}
+                              </td>
+                              <td className="p-3.5 font-mono font-bold">
+                                {group.currencyTotals.map((total) => (
+                                  <div key={total.currency}>
+                                    {formatTreasuryCurrency(total.amount, total.currency)}
+                                  </div>
+                                ))}
+                              </td>
+                              <td className="p-3.5 font-mono font-bold text-blue-700 dark:text-blue-300">
+                                {group.amountInSalaryCurrency.toLocaleString("en-US", {
+                                  maximumFractionDigits: 2,
+                                })}{" "}
+                                {group.salaryCurrency}
+                              </td>
+                              <td className="p-3.5 text-xs font-bold space-y-1">
+                                {group.monthlyInstallmentInSalaryCurrency > 0 ? (
+                                  <div>
+                                    شهري: {group.monthlyInstallmentInSalaryCurrency.toLocaleString("en-US", {
+                                      maximumFractionDigits: 2,
+                                    })}{" "}
+                                    {group.salaryCurrency}
+                                  </div>
+                                ) : null}
+                                {group.dailyInstallmentInSalaryCurrency > 0 ? (
+                                  <div>
+                                    يومي: {group.dailyInstallmentInSalaryCurrency.toLocaleString("en-US", {
+                                      maximumFractionDigits: 2,
+                                    })}{" "}
+                                    {group.salaryCurrency}
+                                  </div>
+                                ) : null}
+                                <div className="text-[10px] font-mono text-muted-foreground">
+                                  يبدأ: {group.firstDeductionDate || "—"}
+                                </div>
+                              </td>
+                              <td className="p-3.5 font-mono font-bold text-emerald-600">
+                                {group.currencyTotals.map((total) => (
+                                  <div key={total.currency}>
+                                    {formatTreasuryCurrency(total.paidAmount, total.currency)}
+                                  </div>
+                                ))}
+                                <div className="text-[10px] text-muted-foreground">
+                                  المقوم: {group.paidInSalaryCurrency.toLocaleString("en-US", {
+                                    maximumFractionDigits: 2,
+                                  })}{" "}
+                                  {group.salaryCurrency}
+                                </div>
+                              </td>
+                              <td className="p-3.5 font-mono font-bold text-rose-600">
+                                {group.currencyTotals.map((total) => (
+                                  <div key={total.currency}>
+                                    {formatTreasuryCurrency(total.remainingAmount, total.currency)}
+                                  </div>
+                                ))}
+                                <div className="text-[10px] text-muted-foreground">
+                                  المقوم: {group.remainingInSalaryCurrency.toLocaleString("en-US", {
+                                    maximumFractionDigits: 2,
+                                  })}{" "}
+                                  {group.salaryCurrency}
+                                </div>
+                              </td>
+                              <td className="p-3.5">
+                                {group.activeLoanCount > 0 ? (
+                                  <Badge className="bg-amber-500/10 text-amber-600 border border-amber-500/20">
+                                    {group.activeLoanCount} جارية
+                                  </Badge>
+                                ) : (
+                                  <Badge className="bg-emerald-500/10 text-emerald-600 border border-emerald-500/20">
+                                    مسددة بالكامل
+                                  </Badge>
+                                )}
+                              </td>
+                              <td className="p-3.5 text-center pl-6">
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() =>
+                                    setExpandedLoanEmployeeId(expanded ? null : group.employeeId)
+                                  }
+                                  className="h-8 text-xs rounded-lg font-bold px-3"
+                                >
+                                  {expanded ? "إخفاء التفاصيل" : `تفاصيل السلف (${group.loans.length})`}
+                                </Button>
+                              </td>
+                            </tr>
+                            {expanded ? (
+                              <tr>
+                                <td colSpan={10} className="p-3 bg-muted/20">
+                                  <div className="rounded-xl border border-border overflow-x-auto bg-card">
+                                    <table className="w-full text-xs text-right">
+                                      <thead className="bg-muted/60 text-muted-foreground font-bold">
+                                        <tr>
+                                          <th className="p-2.5">تاريخ السلفة</th>
+                                          <th className="p-2.5">مبلغ السلفة</th>
+                                          <th className="p-2.5">المسدد</th>
+                                          <th className="p-2.5">المتبقي</th>
+                                          <th className="p-2.5">مدة الخصم</th>
+                                          <th className="p-2.5">بداية الخصم</th>
+                                          <th className="p-2.5 text-center">السند الأصلي</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-border/50">
+                                        {group.loans.map((loan) => (
+                                          <tr key={loan.id}>
+                                            <td className="p-2.5 font-mono">{loan.date}</td>
+                                            <td className="p-2.5 font-mono font-bold">
+                                              {formatTreasuryCurrency(loan.amount, loan.currency)}
+                                            </td>
+                                            <td className="p-2.5 font-mono text-emerald-600">
+                                              {formatTreasuryCurrency(loan.paid_amount, loan.currency)}
+                                            </td>
+                                            <td className="p-2.5 font-mono text-rose-600">
+                                              {formatTreasuryCurrency(
+                                                Math.max(0, Number(loan.amount || 0) - Number(loan.paid_amount || 0)),
+                                                loan.currency,
+                                              )}
+                                            </td>
+                                            <td className="p-2.5 font-bold">
+                                              {loan.deduction_frequency === "daily"
+                                                ? `يومي (${loan.repayment_days || 1} يوم)`
+                                                : `شهري (${loan.repayment_months || 1} شهر)`}
+                                            </td>
+                                            <td className="p-2.5 font-mono">
+                                              {loan.deduction_start_date || loan.date}
+                                            </td>
+                                            <td className="p-2.5 text-center">
+                                              <Button
+                                                size="sm"
+                                                variant="outline"
+                                                onClick={() => viewLoanVoucher(loan)}
+                                                className="h-7 text-[11px] rounded-lg font-bold px-3 gap-1"
+                                              >
+                                                <Printer size={12} />
+                                                عرض السند
+                                              </Button>
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </td>
+                              </tr>
+                            ) : null}
+                          </React.Fragment>
                         );
                       })
                     )}
@@ -3323,7 +3442,7 @@ function HRPage() {
               <Card className="border border-border shadow-sm rounded-2xl bg-card overflow-hidden">
                 <CardHeader className="p-4 border-b border-border/60">
                   <CardTitle className="text-sm font-black text-foreground">
-                    كشف أرصدة القروض والسلف المالية للموظفين ({loans.length})
+                    كشف أرصدة القروض والسلف المالية للموظفين ({loans.length} سلفة / {loanGroups.length} موظف)
                   </CardTitle>
                 </CardHeader>
                 <div className="overflow-x-auto">
@@ -3331,60 +3450,127 @@ function HRPage() {
                     <thead className="bg-muted/70 text-muted-foreground text-xs border-b border-border font-bold">
                       <tr>
                         <th className="p-3 pr-5">الموظف</th>
-                        <th className="p-3">تاريخ السلفة</th>
-                        <th className="p-3">مبلغ السلفة</th>
+                        <th className="p-3">عدد السلف</th>
+                        <th className="p-3">إجمالي أصل السلف</th>
                         <th className="p-3 text-blue-600">المقوم بعملة الراتب</th>
-                        <th className="p-3">الخصم وتاريخ البدء</th>
                         <th className="p-3 text-emerald-600">المسدد</th>
                         <th className="p-3 text-rose-600">المتبقي</th>
                         <th className="p-3">الحالة</th>
+                        <th className="p-3 text-center">التفاصيل</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-border/60">
-                      {loans.length === 0 ? (
+                      {loanGroups.length === 0 ? (
                         <tr>
                           <td colSpan={8} className="p-6 text-center text-muted-foreground">
                             لا توجد سلف مسجلة حالياً.
                           </td>
                         </tr>
                       ) : (
-                        loans.map((l) => {
-                          const emp = employees.find((e) => e.id === l.employee_id);
-                          const empCurr = String(emp?.currency || l.salary_currency || l.currency || "USD").toUpperCase();
-                          const eqAmt = erpStore.convertAmountBetweenCurrencies(
-                            l.amount,
-                            l.currency,
-                            empCurr,
-                            l.exchange_rate,
-                          );
+                        loanGroups.map((group) => {
+                          const expanded = expandedLoanEmployeeId === group.employeeId;
                           return (
-                            <tr key={l.id} className="hover:bg-muted/30">
-                              <td className="p-3 pr-5 font-bold">{emp?.name || "موظف"}</td>
-                              <td className="p-3 font-mono text-xs">{l.date}</td>
-                              <td className="p-3 font-mono font-bold">
-                                {formatTreasuryCurrency(l.amount, l.currency)}
-                              </td>
-                              <td className="p-3 font-mono font-bold text-blue-700 dark:text-blue-300">
-                                {eqAmt.toLocaleString("en-US", { maximumFractionDigits: 2 })} {empCurr}
-                              </td>
-                              <td className="p-3 text-xs font-bold">
-                                <div>{l.deduction_frequency === "daily" ? `يومي (${l.repayment_days || 1} يوم)` : `شهري (${l.repayment_months} أشهر)`}</div>
-                                <div className="text-[10px] font-mono text-muted-foreground">
-                                  يبدأ: {l.deduction_start_date || l.date}
-                                </div>
-                              </td>
-                              <td className="p-3 font-mono text-emerald-600">
-                                {formatTreasuryCurrency(l.paid_amount, l.currency)}
-                              </td>
-                              <td className="p-3 font-mono font-bold text-rose-600">
-                                {formatTreasuryCurrency(l.amount - l.paid_amount, l.currency)}
-                              </td>
-                              <td className="p-3">
-                                <Badge variant="outline" className="text-xs font-bold">
-                                  {l.status === "paid" ? "مسددة" : "جارية"}
-                                </Badge>
-                              </td>
-                            </tr>
+                            <React.Fragment key={group.employeeId}>
+                              <tr className="hover:bg-muted/30">
+                                <td className="p-3 pr-5 font-bold">{group.employeeName}</td>
+                                <td className="p-3 font-mono">{group.loans.length}</td>
+                                <td className="p-3 font-mono font-bold">
+                                  {group.currencyTotals.map((total) => (
+                                    <div key={total.currency}>
+                                      {formatTreasuryCurrency(total.amount, total.currency)}
+                                    </div>
+                                  ))}
+                                </td>
+                                <td className="p-3 font-mono font-bold text-blue-700 dark:text-blue-300">
+                                  {group.amountInSalaryCurrency.toLocaleString("en-US", {
+                                    maximumFractionDigits: 2,
+                                  })}{" "}
+                                  {group.salaryCurrency}
+                                </td>
+                                <td className="p-3 font-mono text-emerald-600">
+                                  {group.currencyTotals.map((total) => (
+                                    <div key={total.currency}>
+                                      {formatTreasuryCurrency(total.paidAmount, total.currency)}
+                                    </div>
+                                  ))}
+                                </td>
+                                <td className="p-3 font-mono font-bold text-rose-600">
+                                  {group.currencyTotals.map((total) => (
+                                    <div key={total.currency}>
+                                      {formatTreasuryCurrency(total.remainingAmount, total.currency)}
+                                    </div>
+                                  ))}
+                                </td>
+                                <td className="p-3">
+                                  <Badge variant="outline" className="text-xs font-bold">
+                                    {group.activeLoanCount > 0
+                                      ? `${group.activeLoanCount} سلفة جارية`
+                                      : "مسددة"}
+                                  </Badge>
+                                </td>
+                                <td className="p-3 text-center">
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                      setExpandedLoanEmployeeId(expanded ? null : group.employeeId)
+                                    }
+                                    className="h-7 text-[11px] rounded-lg font-bold px-3"
+                                  >
+                                    {expanded ? "إخفاء" : "عرض"}
+                                  </Button>
+                                </td>
+                              </tr>
+                              {expanded ? (
+                                <tr>
+                                  <td colSpan={8} className="p-3 bg-muted/20">
+                                    <div className="rounded-xl border border-border overflow-x-auto bg-card">
+                                      <table className="w-full text-xs text-right">
+                                        <thead className="bg-muted/60 text-muted-foreground font-bold">
+                                          <tr>
+                                            <th className="p-2.5">تاريخ السلفة</th>
+                                            <th className="p-2.5">المبلغ</th>
+                                            <th className="p-2.5">المسدد</th>
+                                            <th className="p-2.5">المتبقي</th>
+                                            <th className="p-2.5 text-center">السند الأصلي</th>
+                                          </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-border/50">
+                                          {group.loans.map((loan) => (
+                                            <tr key={loan.id}>
+                                              <td className="p-2.5 font-mono">{loan.date}</td>
+                                              <td className="p-2.5 font-mono font-bold">
+                                                {formatTreasuryCurrency(loan.amount, loan.currency)}
+                                              </td>
+                                              <td className="p-2.5 font-mono text-emerald-600">
+                                                {formatTreasuryCurrency(loan.paid_amount, loan.currency)}
+                                              </td>
+                                              <td className="p-2.5 font-mono text-rose-600">
+                                                {formatTreasuryCurrency(
+                                                  Math.max(0, Number(loan.amount || 0) - Number(loan.paid_amount || 0)),
+                                                  loan.currency,
+                                                )}
+                                              </td>
+                                              <td className="p-2.5 text-center">
+                                                <Button
+                                                  size="sm"
+                                                  variant="outline"
+                                                  onClick={() => viewLoanVoucher(loan)}
+                                                  className="h-7 text-[11px] rounded-lg font-bold px-3"
+                                                >
+                                                  <Printer size={12} />
+                                                  عرض السند
+                                                </Button>
+                                              </td>
+                                            </tr>
+                                          ))}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  </td>
+                                </tr>
+                              ) : null}
+                            </React.Fragment>
                           );
                         })
                       )}

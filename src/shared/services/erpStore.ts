@@ -8921,9 +8921,10 @@ export class ERPStore {
     const numAmount = Number(amount) || 0;
     const loanCurr = String(currency || emp?.currency || "USD").toUpperCase();
     const empCurr = String(emp?.currency || loanCurr).toUpperCase();
+    const nowIso = new Date().toISOString();
     const deductionFreq: "daily" | "monthly" =
       options?.deduction_frequency || (emp?.salary_period === "daily" ? "daily" : "monthly");
-    const todayIso = new Date().toISOString().split("T")[0];
+    const todayIso = nowIso.slice(0, 10);
     const startDate = String(options?.deduction_start_date || todayIso).slice(0, 10);
     const repDays =
       deductionFreq === "daily"
@@ -8963,6 +8964,9 @@ export class ERPStore {
       status: "active" as const,
       notes: notes || "",
       treasury_id: treasuryId || "",
+      created_at: nowIso,
+      updated_at: nowIso,
+      updated_by: this.state.currentUser || "admin",
     };
     this.state.loans.push(loan);
 
@@ -9096,6 +9100,8 @@ export class ERPStore {
     const loanNotes = String(notes || `صرف سلفة للموظف ${employee.name}`).trim();
     const voucherDate = String(voucher.created_at || new Date().toISOString()).slice(0, 10);
     const startDate = String(options?.deduction_start_date || voucherDate).slice(0, 10);
+    const nowIso = new Date().toISOString();
+    const actor = this.state.currentUser || "admin";
 
     let loan = this.state.loans.find(
       (item) =>
@@ -9131,6 +9137,8 @@ export class ERPStore {
       loan.treasury_id = voucher.treasury_id || loan.treasury_id || "";
       loan.linked_voucher_id = voucherId;
       loan.status = alreadyPaid >= loanAmount - 0.005 ? "paid" : "active";
+      loan.updated_at = nowIso;
+      loan.updated_by = actor;
     } else {
       loan = {
         id: "loan-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
@@ -9151,6 +9159,9 @@ export class ERPStore {
         notes: loanNotes,
         treasury_id: voucher.treasury_id || "",
         linked_voucher_id: voucherId,
+        created_at: nowIso,
+        updated_at: nowIso,
+        updated_by: actor,
       };
       this.state.loans.push(loan);
     }
@@ -9178,12 +9189,20 @@ export class ERPStore {
   repayLoan(loanId, amount) {
     if (!this.state.loans) this.state.loans = [];
     const loan = this.state.loans.find((l) => l.id === loanId);
-    if (loan) {
-      loan.paid_amount += amount;
-      if (loan.paid_amount >= loan.amount) loan.status = "paid";
-      this.saveState();
-      this.notify();
+    const requestedAmount = Number(amount);
+    if (!loan) return;
+    if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
+      throw new Error("مبلغ سداد السلفة يجب أن يكون أكبر من الصفر.");
     }
+    const totalAmount = Math.max(0, Number(loan.amount || 0));
+    const alreadyPaid = Math.max(0, Number(loan.paid_amount || 0));
+    loan.paid_amount = Number(Math.min(totalAmount, alreadyPaid + requestedAmount).toFixed(2));
+    loan.status = loan.paid_amount >= totalAmount - 0.005 ? "paid" : "active";
+    loan.updated_at = new Date().toISOString();
+    loan.updated_by = this.state.currentUser || "admin";
+    this.saveState();
+    this.notify();
+    return loan;
   }
   generatePayroll(month) {
     if (!this.state.payrolls) this.state.payrolls = [];
@@ -9245,6 +9264,11 @@ export class ERPStore {
         });
 
         let loanDeduction = 0;
+        const loanDeductionAllocations: Array<{
+          loan_id: string;
+          amount: number;
+          currency: string;
+        }> = [];
         activeLoans.forEach((activeLoan) => {
           const remainingLoan = Math.max(0, Number(activeLoan.amount || 0) - Number(activeLoan.paid_amount || 0));
           if (remainingLoan <= 0) return;
@@ -9267,6 +9291,12 @@ export class ERPStore {
             rawDeduction = Math.min(monthlyInstallment, remainingLoan);
           }
 
+          if (rawDeduction <= 0.005) return;
+          loanDeductionAllocations.push({
+            loan_id: activeLoan.id,
+            amount: Number(rawDeduction.toFixed(2)),
+            currency: String(activeLoan.currency || emp.currency || "USD"),
+          });
           if (!activeLoan.currency || activeLoan.currency === emp.currency) {
             loanDeduction += rawDeduction;
           } else {
@@ -9290,12 +9320,93 @@ export class ERPStore {
           bonuses: 0,
           deductions,
           loan_deduction: loanDeduction,
+          loan_deduction_allocations: loanDeductionAllocations,
           net_salary: netSalary,
           status: "draft",
         };
         this.state.payrolls?.push(record);
       });
     this.saveState();
+  }
+  applyPayrollLoanRepayments(
+    employeeId: string,
+    deductionInSalaryCurrency: number,
+    salaryCurrency: string,
+  ) {
+    if (!Array.isArray(this.state.loans)) this.state.loans = [];
+    let remainingSalaryDeduction = Math.max(0, Number(deductionInSalaryCurrency || 0));
+    if (!Number.isFinite(remainingSalaryDeduction) || remainingSalaryDeduction <= 0) {
+      return [];
+    }
+
+    const salaryCurr = String(salaryCurrency || "USD").toUpperCase();
+    const nowIso = new Date().toISOString();
+    const actor = this.state.currentUser || "admin";
+    const activeLoans = this.state.loans
+      .filter(
+        (loan) =>
+          loan.employee_id === employeeId &&
+          loan.status === "active" &&
+          Number(loan.amount || 0) - Number(loan.paid_amount || 0) > 0.005,
+      )
+      .sort((a, b) =>
+        String(a.date || a.created_at || "").localeCompare(
+          String(b.date || b.created_at || ""),
+        ),
+      );
+
+    const allocations: Array<{ loanId: string; amount: number; currency: string }> = [];
+    for (const loan of activeLoans) {
+      if (remainingSalaryDeduction <= 0.005) break;
+      const loanCurr = String(loan.currency || salaryCurr).toUpperCase();
+      const loanRemaining = Math.max(
+        0,
+        Number(loan.amount || 0) - Number(loan.paid_amount || 0),
+      );
+      if (loanRemaining <= 0.005) continue;
+
+      const remainingInSalaryCurrency = this.convertAmountBetweenCurrencies(
+        loanRemaining,
+        loanCurr,
+        salaryCurr,
+        Number(loan.exchange_rate || 0) || undefined,
+      );
+      if (remainingInSalaryCurrency <= 0.005) continue;
+
+      const salaryShare = Math.min(remainingSalaryDeduction, remainingInSalaryCurrency);
+      const nativeShare =
+        loanCurr === salaryCurr
+          ? salaryShare
+          : this.convertAmountBetweenCurrencies(
+              salaryShare,
+              salaryCurr,
+              loanCurr,
+              undefined,
+              Number(loan.exchange_rate || 0) || undefined,
+            );
+      const appliedNative = Number(
+        Math.min(loanRemaining, Math.max(0, nativeShare)).toFixed(2),
+      );
+      if (appliedNative <= 0.005) continue;
+
+      loan.paid_amount = Number(
+        Math.min(Number(loan.amount || 0), Number(loan.paid_amount || 0) + appliedNative).toFixed(2),
+      );
+      loan.status = loan.paid_amount >= Number(loan.amount || 0) - 0.005 ? "paid" : "active";
+      loan.updated_at = nowIso;
+      loan.updated_by = actor;
+      allocations.push({ loanId: loan.id, amount: appliedNative, currency: loanCurr });
+
+      const actualSalaryShare = this.convertAmountBetweenCurrencies(
+        appliedNative,
+        loanCurr,
+        salaryCurr,
+        Number(loan.exchange_rate || 0) || undefined,
+      );
+      remainingSalaryDeduction = Math.max(0, remainingSalaryDeduction - actualSalaryShare);
+    }
+
+    return allocations;
   }
   paySalary(payrollId, treasuryId) {
     if (!this.state.payrolls) return;
@@ -9312,21 +9423,44 @@ export class ERPStore {
       `PAY-${record.id.substring(4, 9).toUpperCase()}`,
     );
     if (record.loan_deduction > 0 && this.state.loans) {
-      const activeLoan = this.state.loans.find(
-        (l) => l.employee_id === emp.id && l.status === "active",
-      );
-      if (activeLoan) {
-        const repayAmt =
-          activeLoan.currency && activeLoan.currency !== record.currency
-            ? this.convertAmountBetweenCurrencies(
-                record.loan_deduction,
-                record.currency,
-                activeLoan.currency,
-                undefined,
-                activeLoan.exchange_rate,
-              )
-            : record.loan_deduction;
-        this.repayLoan(activeLoan.id, Number(repayAmt.toFixed(2)));
+      const allocations = Array.isArray(record.loan_deduction_allocations)
+        ? record.loan_deduction_allocations
+        : [];
+      if (allocations.length > 0) {
+        // New payroll records retain the scheduled installment for every original loan.
+        // Apply each installment in the loan's own currency rather than exhausting
+        // the oldest loan with the combined salary-currency amount.
+        const nowIso = new Date().toISOString();
+        const actor = this.state.currentUser || "admin";
+        for (const allocation of allocations) {
+          const loan = this.state.loans.find(
+            (item) =>
+              item.id === allocation.loan_id &&
+              item.employee_id === emp.id &&
+              item.status === "active",
+          );
+          if (!loan) continue;
+          const requested = Math.max(0, Number(allocation.amount || 0));
+          const remaining = Math.max(
+            0,
+            Number(loan.amount || 0) - Number(loan.paid_amount || 0),
+          );
+          const applied = Number(Math.min(remaining, requested).toFixed(2));
+          if (applied <= 0.005) continue;
+          loan.paid_amount = Number((Number(loan.paid_amount || 0) + applied).toFixed(2));
+          loan.status =
+            loan.paid_amount >= Number(loan.amount || 0) - 0.005 ? "paid" : "active";
+          loan.updated_at = nowIso;
+          loan.updated_by = actor;
+        }
+      } else {
+        // Legacy payroll records did not retain their per-loan schedule. Allocate
+        // their combined deduction safely across the employee's outstanding loans.
+        this.applyPayrollLoanRepayments(
+          emp.id,
+          Number(record.loan_deduction),
+          String(record.currency || emp.currency || "USD"),
+        );
       }
     }
     record.status = "paid";
@@ -9349,6 +9483,8 @@ export class ERPStore {
     if (!tr) throw new Error("الخزينة غير موجودة");
 
     loan.treasury_id = treasuryId;
+    loan.updated_at = new Date().toISOString();
+    loan.updated_by = this.state.currentUser || "admin";
     const ref = `LOAN-${loan.id.slice(-6).toUpperCase()}`;
 
     const hasTx = (this.state.treasuryTransactions || []).some(

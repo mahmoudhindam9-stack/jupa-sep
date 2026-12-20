@@ -129,6 +129,7 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
 
 import {
   ARRAY_COLLECTION_ID_FIELDS,
+  acknowledgeOutboxChangeIds,
   MAP_SYNC_KEYS,
   SCALAR_SYNC_KEYS,
   STRING_SET_SYNC_KEYS,
@@ -333,6 +334,7 @@ interface MergeByIdOptions<T> {
   deletedTimestamps?: Record<string, number>;
   idExtractor?: (item: T) => string;
   preserveSoftDeleted?: boolean;
+  forceRemoteIds?: Set<string>;
 }
 
 function mergeById<T extends Record<string, any>>(
@@ -402,7 +404,9 @@ function mergeById<T extends Record<string, any>>(
       map.set(id, { ...existing, ...item });
     } else if (localTs > remoteTs) {
       map.set(id, existing);
-    } else if (!preferLocalOnTie) {
+    } else if (options?.forceRemoteIds?.has(id) || !preferLocalOnTie) {
+      // A server-reported conflict makes the cloud record authoritative for this
+      // exact entity, even when its timestamp ties the local copy.
       map.set(id, { ...existing, ...item });
     }
   }
@@ -546,7 +550,10 @@ export function buildCompactErpPayload() {
 
 export function applyIncomingErpPayload(
   incoming: Record<string, any> | null | undefined,
-  options?: { persistToCloudIfAuthenticated?: boolean },
+  options?: {
+    persistToCloudIfAuthenticated?: boolean;
+    forceRemoteEntityIds?: Record<string, string[]>;
+  },
 ): boolean {
   if (!incoming || typeof incoming !== "object") return false;
   if (typeof window === "undefined") return false;
@@ -589,6 +596,8 @@ export function applyIncomingErpPayload(
       current.deletedEntities,
       incoming.deletedEntities,
     );
+    const forceRemoteIdsFor = (entityType: string) =>
+      new Set((options?.forceRemoteEntityIds?.[entityType] || []).map((id) => String(id)));
 
     // 1. Deleted tombstones (Users & Employees & Journal Entries)
     const deletedUsernames = new Set<string>(readDeletedUsernames());
@@ -780,6 +789,7 @@ export function applyIncomingErpPayload(
             preferLocalOnTie,
             deletedTimestamps: mergedDeletedEntities.vouchers,
             preserveSoftDeleted: true,
+            forceRemoteIds: forceRemoteIdsFor("vouchers"),
           },
         );
 
@@ -853,7 +863,11 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.employeeCustodies) ? incoming.employeeCustodies : [],
           new Set(),
           (c: any) => new Date(c?.updated_at || c?.settled_at || c?.created_at || 0).getTime() || 0,
-          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.employeeCustodies },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.employeeCustodies,
+            forceRemoteIds: forceRemoteIdsFor("employeeCustodies"),
+          },
         );
 
     const mergedReservations = isAuthoritativeResetOverride
@@ -901,7 +915,10 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.journalEntries) ? incoming.journalEntries : [],
           deletedJournalIds,
           undefined,
-          { preferLocalOnTie },
+          {
+            preferLocalOnTie,
+            forceRemoteIds: forceRemoteIdsFor("journalEntries"),
+          },
         );
 
     const mergedAttendance = isAuthoritativeResetOverride
@@ -925,7 +942,11 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.loans) ? incoming.loans : [],
           new Set(),
           undefined,
-          { preferLocalOnTie },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.loans,
+            forceRemoteIds: forceRemoteIdsFor("loans"),
+          },
         );
 
     const mergedPayrolls = isAuthoritativeResetOverride
@@ -937,7 +958,11 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.payrolls) ? incoming.payrolls : [],
           new Set(),
           undefined,
-          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.payrolls },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.payrolls,
+            forceRemoteIds: forceRemoteIdsFor("payrolls"),
+          },
         );
 
     const mergedTreasuryTransactions = isAuthoritativeResetOverride
@@ -949,7 +974,11 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.treasuryTransactions) ? incoming.treasuryTransactions : [],
           new Set(),
           undefined,
-          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.treasuryTransactions },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.treasuryTransactions,
+            forceRemoteIds: forceRemoteIdsFor("treasuryTransactions"),
+          },
         );
 
     const mergedTreasuries = isAuthoritativeResetOverride
@@ -1921,6 +1950,9 @@ const FINANCIAL_SYNC_KEYS = new Set<string>([
   "treasuries",
   "treasuryTransactions",
   "vouchers",
+  "employeeCustodies",
+  "loans",
+  "payrolls",
   "journalEntries",
   "deletedJournalEntries",
   "suppliers",
@@ -1959,6 +1991,11 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
   isApplyingRemoteState = true;
   try {
     const state = erpStore.getState() as any;
+    // Keep a newer local financial edit when its matching outbox item is still waiting
+    // for Vercel acknowledgement. A later remote revision is still allowed to win.
+    const pendingLocalEntityKeys = new Set(
+      getOutboxChanges().map((item) => `${item.entityType}::${item.entityId}`),
+    );
     const warehousePatch: Record<string, any> = {};
     let warehouseBase: ReturnType<typeof localWarehouseStore.getSyncSnapshot> | null = null;
     let localOrders: any[] | null = null;
@@ -2141,8 +2178,9 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         });
       } else if (payload && typeof payload === "object") {
         const existingDelTs = Number(colDeleted[entityId] || 0);
-        const incomingTs = Number(payload.updated_at_ms || payload._updatedAt || 0);
-        if (existingDelTs > 0 && incomingTs > 0 && incomingTs <= existingDelTs) {
+        const payloadTs = extractRecordTimestamp(payload);
+        const incomingTs = payloadTs || Date.parse(String(chg.timestamp || "")) || 0;
+        if (existingDelTs > 0 && (!incomingTs || incomingTs <= existingDelTs)) {
           continue;
         }
         const safePayload =
@@ -2164,7 +2202,17 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
           return recId === entityId;
         });
         if (idx >= 0) {
-          list[idx] = { ...list[idx], ...safePayload };
+          const existing = list[idx];
+          const existingTs = extractRecordTimestamp(existing);
+          const safePayloadTs =
+            extractRecordTimestamp(safePayload) || Date.parse(String(chg.timestamp || "")) || 0;
+          const hasPendingLocalEdit = pendingLocalEntityKeys.has(`${entityType}::${entityId}`);
+          const keepLocal =
+            existingTs > safePayloadTs ||
+            (existingTs === safePayloadTs && hasPendingLocalEdit);
+          list[idx] = keepLocal
+            ? { ...safePayload, ...existing }
+            : { ...existing, ...safePayload };
         } else {
           list.push(safePayload);
         }
@@ -2735,7 +2783,59 @@ async function performCloudSync(options?: { manual?: boolean }) {
             if (Number.isFinite(Number(pushRes.revision))) {
               pushRevision = Math.max(pushRevision, Number(pushRes.revision));
             }
-            if (
+            if (Array.isArray(pushRes.conflicts) && pushRes.conflicts.length > 0) {
+              // A partial commit can contain stale record conflicts even when some other
+              // changes were accepted. Hydrate the central row before acknowledging them.
+              const conflictBootstrap = await bootstrapViaCentralSyncGateway({
+                accessToken: session.access_token,
+              });
+              if (!conflictBootstrap.ok || !conflictBootstrap.state) {
+                pushFailed = { conflict: true, reason: "conflict-bootstrap-failed" };
+                break;
+              }
+              const forceRemoteEntityIds = (pushRes.conflicts || []).reduce(
+                (groups, conflict) => {
+                  const entityType = String(conflict.entityType || "");
+                  const entityId = String(conflict.entityId || "");
+                  if (!entityType || !entityId) return groups;
+                  if (!groups[entityType]) groups[entityType] = [];
+                  groups[entityType].push(entityId);
+                  return groups;
+                },
+                {} as Record<string, string[]>,
+              );
+              const appliedConflictSnapshot = applyIncomingErpPayload(
+                conflictBootstrap.state,
+                { forceRemoteEntityIds },
+              );
+              if (!appliedConflictSnapshot) {
+                pushFailed = { conflict: true, reason: "conflict-snapshot-not-applied" };
+                break;
+              }
+              const conflictedIds = pushRes.conflicts
+                .map((conflict) => String(conflict.changeId || ""))
+                .filter(Boolean);
+              acknowledgeOutboxChangeIds(conflictedIds);
+              markSnapshotBaselineSynced(buildCompactErpPayload());
+              remoteGlobalRowExists = true;
+              hasConfirmedRemoteSnapshot = true;
+              lastRemoteGlobalUpdatedAt = String(conflictBootstrap.updatedAt || "");
+              lastRemoteGlobalStateUpdatedAt = Number(
+                (conflictBootstrap.state as any)?._updatedAt || 0,
+              );
+              pushRevision = Math.max(
+                pushRevision,
+                Number(conflictBootstrap.revision || pushRevision),
+              );
+              saveServerSyncMetadata({
+                revision: pushRevision,
+                cursor: pushRevision,
+                bootstrapped: true,
+                updatedAt: conflictBootstrap.updatedAt || null,
+                resetEpoch: Number(conflictBootstrap.resetEpoch || currentEpoch),
+              });
+              didPullDelta = true;
+            } else if (
               acceptedCount === 0 &&
               (!pushRes.duplicateChangeIds || pushRes.duplicateChangeIds.length === 0)
             ) {
@@ -2753,7 +2853,8 @@ async function performCloudSync(options?: { manual?: boolean }) {
                 didPullDelta = true;
               }
             } else if (pushRes.conflict) {
-              // Refresh remote deltas after conflict without overwriting newer server records
+              // Pull notifications first, then fetch authoritative global state. A stale
+              // record can conflict even when this device's cursor is already current.
               const refreshDelta = await pullDeltasViaCentralSyncGateway({
                 accessToken: session.access_token,
                 cursor: getServerSyncMetadata().cursor,
@@ -2765,13 +2866,58 @@ async function performCloudSync(options?: { manual?: boolean }) {
                   applyIncomingDeltaChanges(remoteOnly);
                   didPullDelta = true;
                 }
-                if (Number.isFinite(Number(refreshDelta.nextCursor))) {
+              }
+
+              const conflictBootstrap = await bootstrapViaCentralSyncGateway({
+                accessToken: session.access_token,
+              });
+              if (conflictBootstrap.ok && conflictBootstrap.state) {
+                const forceRemoteEntityIds = (pushRes.conflicts || []).reduce(
+                (groups, conflict) => {
+                  const entityType = String(conflict.entityType || "");
+                  const entityId = String(conflict.entityId || "");
+                  if (!entityType || !entityId) return groups;
+                  if (!groups[entityType]) groups[entityType] = [];
+                  groups[entityType].push(entityId);
+                  return groups;
+                },
+                {} as Record<string, string[]>,
+              );
+              const appliedConflictSnapshot = applyIncomingErpPayload(
+                conflictBootstrap.state,
+                { forceRemoteEntityIds },
+              );
+                if (appliedConflictSnapshot) {
+                  const confirmedIds = [
+                    ...(pushRes.acceptedChangeIds || []),
+                    ...(pushRes.duplicateChangeIds || []),
+                    ...(pushRes.conflicts || []).map((conflict) => String(conflict.changeId || "")),
+                  ].filter(Boolean);
+                  acknowledgeOutboxChangeIds(confirmedIds);
+                  markSnapshotBaselineSynced(buildCompactErpPayload());
+                  remoteGlobalRowExists = true;
+                  hasConfirmedRemoteSnapshot = true;
+                  lastRemoteGlobalUpdatedAt = String(conflictBootstrap.updatedAt || "");
+                  lastRemoteGlobalStateUpdatedAt = Number(
+                    (conflictBootstrap.state as any)?._updatedAt || 0,
+                  );
+                  pushRevision = Math.max(
+                    pushRevision,
+                    Number(conflictBootstrap.revision || pushRevision),
+                  );
                   saveServerSyncMetadata({
-                    cursor: Number(refreshDelta.nextCursor),
-                    revision: Number(refreshDelta.revision || pushRevision),
+                    revision: pushRevision,
+                    cursor: pushRevision,
+                    bootstrapped: true,
+                    updatedAt: conflictBootstrap.updatedAt || null,
+                    resetEpoch: Number(conflictBootstrap.resetEpoch || currentEpoch),
                   });
+                  didPullDelta = true;
+                  continue;
                 }
               }
+              pushFailed = { conflict: true, reason: "conflict-bootstrap-failed" };
+              break;
             }
             pushFailed = { conflict: pushRes.conflict, reason: pushRes.reason || pushRes.error };
             break;
