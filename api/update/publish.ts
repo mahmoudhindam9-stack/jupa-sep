@@ -262,7 +262,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         current: restored,
         history: remainingHistory.slice(0, MAX_MANIFEST_HISTORY),
       },
-      "github-actions-rollback",
+      null,
     );
     if (!saved.ok) {
       sendJson(res, 502, { ok: false, error: saved.error || "rollback-write-failed" });
@@ -310,7 +310,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       current: manifest,
       history: nextHistory.slice(0, MAX_MANIFEST_HISTORY),
     },
-    "github-actions-app-updater",
+    null,
   );
   if (!saved.ok) {
     sendJson(res, 502, { ok: false, error: saved.error || "manifest-write-failed" });
