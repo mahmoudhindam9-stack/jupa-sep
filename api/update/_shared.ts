@@ -364,7 +364,7 @@ export async function checkAndRecordReplayNonce(params: {
         id: APP_UPDATE_NONCE_ROW_ID,
         state: { nonces: boundedMap, updatedAt: nowIso },
         updated_at: nowIso,
-        updated_by: "update-replay-guard",
+        updated_by: null,
       }),
     });
     if (!writeResp.ok) {
