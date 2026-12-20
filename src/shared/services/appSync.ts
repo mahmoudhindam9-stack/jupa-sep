@@ -22,29 +22,28 @@ import { tableOrdersStore } from "./tableOrdersStore";
 import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
 import { ensureRealStocktakeSyncedToSupabase } from "@/features/inventory/services/inventoryService";
 import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCatalog";
-const CLOUD_USER_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 function findActiveLocalUserForCloudSync() {
   if (typeof window === "undefined") return null;
-  const storedIdentity = String(
-    window.localStorage.getItem("restocash_auth_user") ||
-      window.sessionStorage.getItem("restocash_auth_user") ||
-      erpStore.getState()?.currentUser ||
-      "",
-  ).trim().toLowerCase();
-  if (!storedIdentity) return null;
-  const base = storedIdentity.includes("@") ? storedIdentity.split("@")[0] : storedIdentity;
+  const identities = [
+    window.localStorage.getItem("restocash_auth_user"),
+    window.sessionStorage.getItem("restocash_auth_user"),
+    erpStore.getState()?.currentUser,
+  ]
+    .map((value) => String(value || "").trim().toLowerCase())
+    .filter(Boolean);
+  if (identities.length === 0) return null;
+  const identityKeys = new Set(
+    identities.flatMap((identity) => [
+      identity,
+      identity.includes("@") ? identity.split("@")[0] : identity,
+    ]),
+  );
   return (
     erpStore.getUsers().find((candidate: any) => {
       const username = String(candidate?.username || "").trim().toLowerCase();
       const email = String(candidate?.email || "").trim().toLowerCase();
       const id = String(candidate?.id || "").trim().toLowerCase();
-      return (
-        username === storedIdentity ||
-        username === base ||
-        email === storedIdentity ||
-        id === storedIdentity
-      );
+      return identityKeys.has(username) || identityKeys.has(email) || identityKeys.has(id);
     }) || null
   );
 }
@@ -89,6 +88,7 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
 
   if (
     !options?.allowLocalCredentialLogin ||
+    !resolveCentralSyncGatewayUrl() ||
     !isNavigatorOnline() ||
     !localUser ||
     !String(localUser.password || "").trim()
