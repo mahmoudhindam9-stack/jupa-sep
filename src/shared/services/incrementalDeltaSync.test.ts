@@ -1478,3 +1478,94 @@ describe("financial record timestamp conflict safety", () => {
 });
 
 });
+
+
+describe("financial SQL record timestamp guard", () => {
+  it("keeps treasury cleanup and UUID actor fixes while enforcing ISO record timestamps", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const migration = fs.readFileSync(
+      path.resolve("supabase/migrations/20261220200000_financial_delta_record_timestamp_guard.sql"),
+      "utf8",
+    );
+    expect(migration).toContain("v_cloud_cleanup_epoch");
+    expect(migration).toContain("v_user_id uuid := auth.uid()");
+    expect(migration).toContain("NULLIF(v_payload ->> 'updated_at', '')::timestamptz");
+    expect(migration).toContain("NULLIF(v_item ->> 'updated_at', '')::timestamptz");
+    expect(migration).toContain("v_incoming_ts <= 0");
+    expect(migration).toContain("v_incoming_ts < v_existing_ts");
+    expect(migration).not.toContain("DROP TRIGGER");
+    expect(migration).not.toContain("DROP FUNCTION");
+  });
+});
+
+describe("Vercel fallback timestamp conflict guard", () => {
+  let harness: ReturnType<typeof createInMemoryGatewayHarness>;
+
+  beforeEach(() => {
+    localStorage.clear();
+    erpStore.state = erpStore.getDefaultState();
+    resetCloudSyncCaches();
+    clearEntityHashBaseline();
+    clearOutboxChanges();
+    resetSyncMetrics();
+    process.env.SUPABASE_URL = "https://myqtvbfibvgxkqwxvuru.supabase.co";
+    process.env.SUPABASE_ANON_KEY = "test-anon-key";
+    setCentralSyncGatewayOverrideForTesting("https://jupa-sep.vercel.app/api/sync");
+    harness = createInMemoryGatewayHarness();
+  });
+
+  afterEach(() => {
+    harness.restore();
+    setCentralSyncGatewayOverrideForTesting(null);
+  });
+
+  it("rejects an older voucher update even when its base revision equals the server revision", async () => {
+    harness.seedGlobal({
+      productionResetEpoch: 0,
+      _syncMeta: { revision: 10, resetEpoch: 0, oldestDeltaRevision: 1, recentIdempotencyKeys: [] },
+      vouchers: [
+        {
+          id: "voucher-fallback-current",
+          amount: 900,
+          created_at: "2026-12-20T15:00:00.000Z",
+          updated_at: "2026-12-20T18:00:00.000Z",
+        },
+      ],
+    });
+
+    const result = await harness.invokeHandler({
+      method: "POST",
+      url: "/api/sync",
+      headers: { authorization: "Bearer valid-admin-jwt", "content-type": "application/json" },
+      body: {
+        mode: "delta",
+        deviceId: "dev-fallback-old",
+        clientResetEpoch: 0,
+        baseRevision: 10,
+        changes: [{
+          changeId: "chg-fallback-voucher-old",
+          deviceId: "dev-fallback-old",
+          entityType: "vouchers",
+          entityId: "voucher-fallback-current",
+          operation: "upsert",
+          payload: {
+            id: "voucher-fallback-current",
+            amount: 700,
+            created_at: "2026-12-20T15:00:00.000Z",
+            updated_at: "2026-12-20T17:00:00.000Z",
+          },
+          timestamp: "2026-12-20T17:00:00.000Z",
+        }],
+      },
+    });
+
+    expect(result.status).toBe(409);
+    expect(result.json.conflicts[0]).toMatchObject({
+      entityType: "vouchers",
+      entityId: "voucher-fallback-current",
+      reason: "record-newer-on-server",
+    });
+    expect(harness.rows.get("global_erp_state")?.state.vouchers[0].amount).toBe(900);
+  });
+});
