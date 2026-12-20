@@ -41,19 +41,35 @@ export function combineTreasuryTransactionsWithJournals(
 
   // Link vouchers (whose treasuryTransaction has related_entity_id = voucher.id,
   // while journalEntry has reference = voucher.journal_reference and id = voucher.journal_entry_id)
+  const revertedVoucherRefs: string[] = [];
   vouchers.forEach((v) => {
-    const keys = [v.id, v.reference_number, v.journal_reference, v.journal_entry_id];
+    const keys = [
+      v.id,
+      v.reference_number,
+      v.journal_reference,
+      v.journal_entry_id,
+      (v as any).reversal_journal_reference,
+      (v as any).reversal_journal_entry_id,
+    ];
     const hasLink = keys.some((k) => {
       const s = String(k || "").trim();
       return Boolean(s && existingRefs.has(s));
     });
     if (hasLink) {
       keys.forEach(addRef);
+      if (v.reverted || v.deleted) {
+        if (v.journal_reference) addRef(`REV-${v.journal_reference}`);
+        if (v.reference_number) {
+          addRef(`REV-${v.reference_number}`);
+          revertedVoucherRefs.push(String(v.reference_number).trim());
+        }
+      }
     }
   });
 
   const treasuryByAccountCode = new Map<string, Treasury>();
   treasuries.forEach((tr) => {
+    if (tr.deleted) return;
     const code = String(tr.account_code || (tr.id === "tr-1" ? "13010130" : "")).trim();
     if (code) treasuryByAccountCode.set(code, tr);
   });
@@ -63,6 +79,14 @@ export function combineTreasuryTransactionsWithJournals(
     const refStr = String(entry.reference || "").trim();
     const idStr = String(entry.id || "").trim();
     if ((refStr && existingRefs.has(refStr)) || (idStr && existingRefs.has(idStr))) {
+      return;
+    }
+    const descStr = String(entry.description || "");
+    if (
+      revertedVoucherRefs.length > 0 &&
+      descStr.startsWith("قيد عكسي تسوية لإلغاء سند #") &&
+      revertedVoucherRefs.some((vr) => descStr.includes(`#${vr}`))
+    ) {
       return;
     }
 
@@ -129,8 +153,11 @@ export function computeAnchoredTreasuryPeriodSummary(params: {
   allTransactions: TreasuryTransaction[];
   startLimitMs: number | null;
   endLimitMs: number | null;
+  convertAmount?: (amount: number, fromCurrency: string, toCurrency: string) => number;
 }): AnchoredTreasuryPeriodSummary {
-  const { treasury: tr, allTransactions, startLimitMs, endLimitMs } = params;
+  const { treasury: tr, allTransactions, startLimitMs, endLimitMs, convertAmount } = params;
+  const targetCurr = String(tr.currency || "EGP").toUpperCase().trim() || "EGP";
+  const reportingCurr = targetCurr === "MULTI" ? "USD" : targetCurr;
 
   let periodIn = 0;
   let periodOut = 0;
@@ -142,7 +169,12 @@ export function computeAnchoredTreasuryPeriodSummary(params: {
     const rawDateStr = tx.date || tx.created_at || "";
     const parsedMs = rawDateStr ? new Date(rawDateStr).getTime() : 0;
     const txMs = Number.isFinite(parsedMs) ? parsedMs : 0;
-    const amt = Number(tx.amount || 0);
+    const rawAmt = Number(tx.amount || 0);
+    const txCurr = String(tx.currency || reportingCurr).toUpperCase().trim() || reportingCurr;
+    const amt =
+      convertAmount && txCurr !== reportingCurr
+        ? convertAmount(rawAmt, txCurr, reportingCurr)
+        : rawAmt;
     const isInc = isTreasuryTxIncoming(tx.type);
     const signed = isInc ? amt : -amt;
 

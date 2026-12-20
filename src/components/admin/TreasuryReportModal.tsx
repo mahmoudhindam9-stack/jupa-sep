@@ -407,6 +407,9 @@ export function TreasuryReportModal({
 
   // Per-Treasury Period Summary anchored to the authoritative live card balance (`tr.balance`)
   // so that closing balance reflects actual treasury cards and historical pre-period discrepancies are ignored.
+  const convertTxAmount = (amount: number, fromCurr: string, toCurr: string) =>
+    erpStore.convertAmountBetweenCurrencies(amount, fromCurr, toCurr);
+
   const perTreasuryPeriodSummaries = useMemo(() => {
     return activeTreasuries.map((tr) =>
       computeAnchoredTreasuryPeriodSummary({
@@ -414,6 +417,7 @@ export function TreasuryReportModal({
         allTransactions: transactions,
         startLimitMs,
         endLimitMs,
+        convertAmount: convertTxAmount,
       }),
     );
   }, [activeTreasuries, transactions, startLimitMs, endLimitMs]);
@@ -438,18 +442,31 @@ export function TreasuryReportModal({
       const rows = sorted.map((tx, idx) => {
         const meta = getTypeMeta(tx.type);
         const isInc = meta.isIncoming;
-        const amt = Number(tx.amount || 0);
+        const trObj = treasuries.find((t) => t.id === tx.treasury_id);
+        const trName = trObj ? trObj.name_ar : "الخزينة";
+        const txCurr = String(tx.currency || (trObj ? trObj.currency : "EGP") || "EGP")
+          .toUpperCase()
+          .trim();
+        const reportCurr = selectedTreasury
+          ? String(selectedTreasury.currency === "MULTI" ? "USD" : selectedTreasury.currency || "EGP")
+              .toUpperCase()
+              .trim()
+          : trObj && trObj.currency && trObj.currency !== "MULTI"
+            ? String(trObj.currency).toUpperCase().trim()
+            : txCurr;
+        const rawAmt = Number(tx.amount || 0);
+        const amt =
+          txCurr !== reportCurr
+            ? Number(erpStore.convertAmountBetweenCurrencies(rawAmt, txCurr, reportCurr).toFixed(2))
+            : rawAmt;
 
         if (isInc) {
           inflowSum += amt;
-          running += amt;
+          running = Number((running + amt).toFixed(2));
         } else {
           outflowSum += amt;
-          running -= amt;
+          running = Number((running - amt).toFixed(2));
         }
-
-        const trObj = treasuries.find((t) => t.id === tx.treasury_id);
-        const trName = trObj ? trObj.name_ar : "الخزينة";
 
         const pmLabels: Record<string, string> = {
           cash: "نقداً (كاش)",
@@ -493,14 +510,14 @@ export function TreasuryReportModal({
       });
 
       return {
-        openingBalance: opBal,
-        totalInflow: inflowSum,
-        totalOutflow: outflowSum,
-        netMovement: inflowSum - outflowSum,
-        closingBalance: running,
+        openingBalance: Number(opBal.toFixed(2)),
+        totalInflow: Number(inflowSum.toFixed(2)),
+        totalOutflow: Number(outflowSum.toFixed(2)),
+        netMovement: Number((inflowSum - outflowSum).toFixed(2)),
+        closingBalance: Number(running.toFixed(2)),
         sortedTxRows: rows,
       };
-    }, [filteredTransactions, perTreasuryPeriodSummaries, treasuries]);
+    }, [filteredTransactions, perTreasuryPeriodSummaries, treasuries, selectedTreasury]);
 
   // Selected rows subset (when user checks specific entries/movements)
   const selectedRowsList = useMemo(() => {

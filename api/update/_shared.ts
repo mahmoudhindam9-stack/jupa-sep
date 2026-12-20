@@ -66,23 +66,85 @@ export function getEnv(name: string): string {
   return String(process.env[name] || "").trim();
 }
 
+export function isSupabaseSecretKeyFormat(key: string): boolean {
+  return String(key || "").trim().startsWith("sb_secret_");
+}
+
+export function isSupabasePublishableKeyFormat(key: string): boolean {
+  return String(key || "").trim().startsWith("sb_publishable_");
+}
+
+export function isLikelyJwt(key: string): boolean {
+  const trimmed = String(key || "").trim();
+  return trimmed.startsWith("eyJ") && trimmed.split(".").length === 3;
+}
+
+/**
+ * Builds Supabase REST/Storage/Realtime headers compliant with official API-key rules:
+ * - New opaque keys (`sb_secret_...`, `sb_publishable_...`) MUST be sent ONLY in `apikey`,
+ *   NEVER in `Authorization: Bearer ...` (they are not JWTs).
+ * - Legacy JWT keys (`eyJ...`) are sent in both `apikey` and `Authorization: Bearer <jwt>`.
+ */
+export function buildSupabaseServerHeaders(
+  apiKey: string,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  const cleanKey = String(apiKey || "").trim();
+  const headers: Record<string, string> = {
+    apikey: cleanKey,
+    ...(extra || {}),
+  };
+  if (
+    !isSupabaseSecretKeyFormat(cleanKey) &&
+    !isSupabasePublishableKeyFormat(cleanKey) &&
+    isLikelyJwt(cleanKey)
+  ) {
+    headers.Authorization = `Bearer ${cleanKey}`;
+  }
+  return headers;
+}
+
 export function getSupabaseServerConfig(): {
   url: string;
   apiKey: string;
   isServiceRole: boolean;
+  keyFormat: "secret" | "legacy-jwt" | "anon" | "missing";
   storageBucket: string;
 } {
   const url = (getEnv("SUPABASE_URL") || getEnv("VITE_SUPABASE_URL")).replace(/\/+$/, "");
-  const serviceKey = getEnv("SUPABASE_SERVICE_ROLE_KEY");
+  const secretKey = getEnv("SUPABASE_SECRET_KEY");
+  const legacyServiceKey = getEnv("SUPABASE_SERVICE_ROLE_KEY");
   const anonKey =
     getEnv("SUPABASE_ANON_KEY") ||
     getEnv("VITE_SUPABASE_ANON_KEY") ||
     getEnv("VITE_SUPABASE_PUBLISHABLE_KEY");
   const storageBucket = getEnv("APP_UPDATE_STORAGE_BUCKET") || DEFAULT_UPDATE_STORAGE_BUCKET;
+
+  // Prefer new SUPABASE_SECRET_KEY (sb_secret_...); fall back strictly to legacy SUPABASE_SERVICE_ROLE_KEY.
+  // Never accept sb_publishable_... or anon keys as privileged server credentials.
+  if (secretKey && !isSupabasePublishableKeyFormat(secretKey)) {
+    return {
+      url,
+      apiKey: secretKey,
+      isServiceRole: true,
+      keyFormat: isSupabaseSecretKeyFormat(secretKey) ? "secret" : "legacy-jwt",
+      storageBucket,
+    };
+  }
+  if (legacyServiceKey && !isSupabasePublishableKeyFormat(legacyServiceKey)) {
+    return {
+      url,
+      apiKey: legacyServiceKey,
+      isServiceRole: true,
+      keyFormat: isSupabaseSecretKeyFormat(legacyServiceKey) ? "secret" : "legacy-jwt",
+      storageBucket,
+    };
+  }
   return {
     url,
-    apiKey: serviceKey || anonKey,
-    isServiceRole: Boolean(serviceKey),
+    apiKey: anonKey,
+    isServiceRole: false,
+    keyFormat: anonKey ? "anon" : "missing",
     storageBucket,
   };
 }
@@ -250,11 +312,9 @@ export async function checkAndRecordReplayNonce(params: {
 }): Promise<{ ok: boolean; replay?: boolean; error?: string }> {
   const { supabaseUrl, serviceKey, nonce } = params;
   const nowMs = params.nowMs ?? Date.now();
-  const headers = {
-    apikey: serviceKey,
-    Authorization: `Bearer ${serviceKey}`,
+  const headers = buildSupabaseServerHeaders(serviceKey, {
     "Content-Type": "application/json",
-  };
+  });
 
   try {
     const qs = new URLSearchParams({
@@ -453,11 +513,9 @@ export async function ensureDurableUpdateBucket(
   serviceKey: string,
   bucket: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  const headers = {
-    apikey: serviceKey,
-    Authorization: `Bearer ${serviceKey}`,
+  const headers = buildSupabaseServerHeaders(serviceKey, {
     "Content-Type": "application/json",
-  };
+  });
   try {
     const checkResp = await fetch(`${supabaseUrl}/storage/v1/bucket/${encodeURIComponent(bucket)}`, {
       method: "GET",
@@ -507,13 +565,11 @@ export async function uploadDurableAsset(params: {
   try {
     const resp = await fetch(`${params.supabaseUrl}/storage/v1/object/${encodeURIComponent(params.bucket)}/${encodedPath}`, {
       method: "POST",
-      headers: {
-        apikey: params.serviceKey,
-        Authorization: `Bearer ${params.serviceKey}`,
+      headers: buildSupabaseServerHeaders(params.serviceKey, {
         "Content-Type": params.contentType || "application/octet-stream",
         "x-upsert": "true",
         "Cache-Control": "public, max-age=31536000, immutable",
-      },
+      }),
       body: params.buffer as unknown as BodyInit,
     });
     if (!resp.ok) {
@@ -551,11 +607,9 @@ export async function createSignedDurableUploadUrl(params: {
       `${params.supabaseUrl}/storage/v1/object/upload/sign/${encodeURIComponent(params.bucket)}/${encodedPath}`,
       {
         method: "POST",
-        headers: {
-          apikey: params.serviceKey,
-          Authorization: `Bearer ${params.serviceKey}`,
+        headers: buildSupabaseServerHeaders(params.serviceKey, {
           "Content-Type": "application/json",
-        },
+        }),
         body: JSON.stringify({}),
       },
     );
@@ -596,11 +650,9 @@ export async function readStoredManifestRecord(
   try {
     const resp = await fetch(`${supabaseUrl}/rest/v1/erp_store_state?${qs.toString()}`, {
       method: "GET",
-      headers: {
-        apikey: apiKey,
-        Authorization: `Bearer ${apiKey}`,
+      headers: buildSupabaseServerHeaders(apiKey, {
         "Content-Type": "application/json",
-      },
+      }),
     });
     if (!resp.ok) {
       return {
@@ -655,12 +707,10 @@ export async function saveStoredManifestRecord(
   try {
     const resp = await fetch(`${supabaseUrl}/rest/v1/erp_store_state?on_conflict=id`, {
       method: "POST",
-      headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
+      headers: buildSupabaseServerHeaders(serviceKey, {
         "Content-Type": "application/json",
         Prefer: "resolution=merge-duplicates,return=representation",
-      },
+      }),
       body: JSON.stringify({
         id: rowId,
         state: {
@@ -693,11 +743,9 @@ export async function broadcastUpdateAvailableNotification(
   try {
     const resp = await fetch(`${supabaseUrl}/realtime/v1/api/broadcast`, {
       method: "POST",
-      headers: {
-        apikey: serviceKey,
-        Authorization: `Bearer ${serviceKey}`,
+      headers: buildSupabaseServerHeaders(serviceKey, {
         "Content-Type": "application/json",
-      },
+      }),
       body: JSON.stringify({
         messages: [
           {

@@ -1528,7 +1528,7 @@ export function printTreasuryMovementDocument(data: TreasuryMovementReportData) 
         <td style="text-align:center;font-weight:bold;color:#000000">${tx.index}</td>
         <td style="font-family:monospace;font-weight:bold;color:#000000">${escapeHtml(tx.id || "-")}</td>
         <td style="font-size:10px;white-space:nowrap">${escapeHtml(tx.date || "-")}</td>
-        <td style="text-align:center"><span style="background:#ffffff;color:#000000;border:1px solid #000000;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:bold">${escapeHtml(tx.typeLabel)}</span></td>
+        <td style="text-align:center"><span style="display:inline-block;white-space:nowrap;background:#ffffff;color:#000000;border:1px solid #000000;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:bold">${escapeHtml(tx.typeLabel)}</span></td>
         <td style="font-size:10px">${escapeHtml(tx.analyticalAccount || "-")}</td>
         <td style="text-align:center;font-size:10px">${escapeHtml(tx.paymentMethodLabel)} (${escapeHtml(tx.currency)})</td>
         <td style="text-align:left;font-family:monospace;font-weight:bold;color:#000000">${tx.inflow > 0 ? `+${tx.inflow.toLocaleString("en-US", { minimumFractionDigits: 2 })}` : "-"}</td>

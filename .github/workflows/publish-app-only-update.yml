@@ -100,16 +100,18 @@ jobs:
           retention-days: 30
 
       - name: Verify required publishing configuration exists (without exposing values)
+        id: publish_config
         env:
           VERCEL_UPDATE_ENDPOINT: ${{ vars.VERCEL_UPDATE_ENDPOINT }}
           APP_UPDATE_SIGNING_SECRET_SET: ${{ secrets.APP_UPDATE_SIGNING_SECRET != '' }}
         run: |
+          DEFAULT_ENDPOINT="https://jupa-sep.vercel.app/api/update/publish"
+          EFFECTIVE_ENDPOINT="${VERCEL_UPDATE_ENDPOINT:-${DEFAULT_ENDPOINT}}"
           MISSING=0
           if [ -z "${VERCEL_UPDATE_ENDPOINT}" ]; then
-            echo "::error::Missing GitHub Actions repository variable: VERCEL_UPDATE_ENDPOINT (expected https://jupa-sep.vercel.app/api/update/publish)"
-            MISSING=1
-          elif [ "${VERCEL_UPDATE_ENDPOINT}" != "https://jupa-sep.vercel.app/api/update/publish" ]; then
-            echo "::error::VERCEL_UPDATE_ENDPOINT must point to https://jupa-sep.vercel.app/api/update/publish"
+            echo "::notice::VERCEL_UPDATE_ENDPOINT variable is empty; using canonical production endpoint ${DEFAULT_ENDPOINT}."
+          elif [ "${VERCEL_UPDATE_ENDPOINT}" != "${DEFAULT_ENDPOINT}" ]; then
+            echo "::error::Invalid VERCEL_UPDATE_ENDPOINT override; expected exact ${DEFAULT_ENDPOINT}."
             MISSING=1
           fi
           if [ "${APP_UPDATE_SIGNING_SECRET_SET}" != "true" ]; then
@@ -119,11 +121,12 @@ jobs:
           if [ "${MISSING}" -ne 0 ]; then
             exit 1
           fi
+          echo "endpoint=${EFFECTIVE_ENDPOINT}" >> "$GITHUB_OUTPUT"
           echo "Publishing configuration verified (endpoint matches jupa-sep production; signing secret is configured)."
 
       - name: Publish signed frontend-only update to Vercel central gateway
         env:
-          VERCEL_UPDATE_ENDPOINT: ${{ vars.VERCEL_UPDATE_ENDPOINT }}
+          VERCEL_UPDATE_ENDPOINT: ${{ steps.publish_config.outputs.endpoint }}
           APP_UPDATE_SIGNING_SECRET: ${{ secrets.APP_UPDATE_SIGNING_SECRET }}
           UPDATE_CHANNEL: stable
         run: node scripts/publish-app-only-update.mjs --publish

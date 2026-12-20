@@ -60,18 +60,19 @@ function createSupabaseAdminClient() {
   const rawUrlCandidates = [process.env.SUPABASE_URL, process.env.VITE_SUPABASE_URL];
   const SUPABASE_URL = rawUrlCandidates.find(isValidHttpUrl) || DEFAULT_SUPABASE_URL;
 
-  const rawServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const rawServiceKey =
+    process.env.SUPABASE_SECRET_KEY?.trim() || process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
   if (!isServiceRoleKeyValid(rawServiceKey)) {
     throw new Error(
-      "SUPABASE_SERVICE_ROLE_KEY is missing or invalid. Privileged server operations require a valid server-side service role key and cannot fall back to a publishable key.",
+      "SUPABASE_SECRET_KEY (or legacy SUPABASE_SERVICE_ROLE_KEY) is missing or invalid. Privileged server operations require a valid server-side secret key and cannot fall back to a publishable key.",
     );
   }
 
-  const SUPABASE_SERVICE_ROLE_KEY = rawServiceKey.trim();
+  const SUPABASE_SERVER_KEY = rawServiceKey.trim();
 
-  return createClient<Database>(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+  return createClient<Database>(SUPABASE_URL, SUPABASE_SERVER_KEY, {
     global: {
-      fetch: createSupabaseFetch(SUPABASE_SERVICE_ROLE_KEY),
+      fetch: createSupabaseFetch(SUPABASE_SERVER_KEY),
     },
     auth: {
       storage: undefined,

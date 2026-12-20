@@ -41,8 +41,23 @@ const PROTECTED_MASTER_COLLECTIONS = new Set<string>([
   "suppliers",
   "employees",
   "users",
+  "permissionTiers",
+  "userPermissions",
 ]);
-const ADMIN_ROLES = new Set(["admin", "super_admin", "owner", "general_manager", "manager"]);
+const ADMIN_ONLY_ENTITIES = new Set<string>([
+  "users",
+  "userPermissions",
+  "permissionTiers",
+  "deletedPermissionTierIds",
+  "deletedUsernames",
+  "production_golive_reset_2026_12_06",
+  "pre_dec4_cleanup_2026_12_04",
+  "treasuryCleanupEpoch",
+  "treasuryCleanupAt",
+]);
+// Strictly aligned with live public.is_admin(): ordinary manager, owner, and general_manager
+// are NOT treated as administrators.
+const ADMIN_ROLES = new Set(["admin", "super_admin"]);
 
 const ARRAY_COLLECTION_ID_FIELDS: Record<string, string> = {
   accounts: "code",
@@ -320,29 +335,202 @@ async function verifySupabaseUser(
   }
 }
 
+interface ActorProfile {
+  exists: boolean;
+  isActive: boolean;
+  isAdmin: boolean;
+  role: string;
+  permissions: Record<string, any>;
+}
+
+function hasPerm(perms: Record<string, any>, key: string): boolean {
+  const val = perms?.[key];
+  return val === true || val === "true";
+}
+
+async function loadActorProfile(
+  url: string,
+  anonKey: string,
+  bearer: string,
+  userId: string,
+): Promise<ActorProfile> {
+  const denied: ActorProfile = {
+    exists: false,
+    isActive: false,
+    isAdmin: false,
+    role: "",
+    permissions: {},
+  };
+  try {
+    const qs = new URLSearchParams({
+      id: `eq.${userId}`,
+      select: "id,role,permissions,is_active",
+    });
+    let resp = await fetch(`${url}/rest/v1/profiles?${qs.toString()}`, {
+      method: "GET",
+      headers: buildSupabaseHeaders(anonKey, bearer),
+    });
+    if (!resp.ok && resp.status === 400) {
+      // Legacy schema fallback when `is_active` column is absent
+      const fallbackQs = new URLSearchParams({
+        id: `eq.${userId}`,
+        select: "id,role,permissions",
+      });
+      resp = await fetch(`${url}/rest/v1/profiles?${fallbackQs.toString()}`, {
+        method: "GET",
+        headers: buildSupabaseHeaders(anonKey, bearer),
+      });
+    }
+    if (!resp.ok) return denied;
+    const rows = (await resp.json()) as any[];
+    const profile = Array.isArray(rows) ? rows[0] : null;
+    if (!profile) return denied;
+    const isActive = profile.is_active !== false;
+    const role = String(profile.role || "").toLowerCase().trim();
+    const permissions =
+      profile.permissions && typeof profile.permissions === "object" && !Array.isArray(profile.permissions)
+        ? (profile.permissions as Record<string, any>)
+        : {};
+    const isAdmin =
+      isActive && (ADMIN_ROLES.has(role) || hasPerm(permissions, "super_admin_full_access"));
+    return { exists: true, isActive, isAdmin, role, permissions };
+  } catch {
+    return denied;
+  }
+}
+
 async function isAdminUser(
   url: string,
   anonKey: string,
   bearer: string,
   userId: string,
 ): Promise<boolean> {
-  try {
-    const qs = new URLSearchParams({
-      id: `eq.${userId}`,
-      select: "id,role,is_active",
-    });
-    const resp = await fetch(`${url}/rest/v1/profiles?${qs.toString()}`, {
-      method: "GET",
-      headers: buildSupabaseHeaders(anonKey, bearer),
-    });
-    if (!resp.ok) return false;
-    const rows = (await resp.json()) as any[];
-    const profile = Array.isArray(rows) ? rows[0] : null;
-    if (!profile || profile.is_active === false) return false;
-    return ADMIN_ROLES.has(String(profile.role || "").toLowerCase().trim());
-  } catch {
-    return false;
+  const actor = await loadActorProfile(url, anonKey, bearer, userId);
+  return actor.exists && actor.isActive && actor.isAdmin;
+}
+
+/**
+ * Exact mirror of PostgreSQL `apply_erp_sync_deltas` authorization matrix.
+ * Enforces permissions on BOTH upsert/set AND delete operations.
+ */
+function evaluateDeltaAuthorization(
+  actor: ActorProfile,
+  entityType: string,
+  operation: "upsert" | "delete" | "set",
+): string | null {
+  if (!actor.exists || !actor.isActive) {
+    return "inactive-or-missing-profile";
   }
+  if (entityType === "auditLogs" && operation === "delete") {
+    return "operation-not-allowed";
+  }
+  if (actor.isAdmin) {
+    return null;
+  }
+  const p = actor.permissions;
+
+  if (ADMIN_ONLY_ENTITIES.has(entityType)) {
+    return "admin-required-for-identity-or-security-change";
+  }
+  if (
+    operation === "delete" &&
+    (PROTECTED_MASTER_COLLECTIONS.has(entityType) ||
+      entityType === "journalEntries" ||
+      entityType === "deletedJournalEntries")
+  ) {
+    return "admin-required-for-master-deletion";
+  }
+  if (entityType === "deletedEmployeeIds") {
+    return "admin-required-for-master-deletion";
+  }
+  if (entityType === "employees") {
+    return hasPerm(p, "hr") || hasPerm(p, "hr_manage_payroll_loans")
+      ? null
+      : "permission-required:hr";
+  }
+  if (entityType === "attendance") {
+    return hasPerm(p, "hr") || hasPerm(p, "hr_view_attendance") || hasPerm(p, "hr_manage_payroll_loans")
+      ? null
+      : "permission-required:hr";
+  }
+  if (entityType === "loans" || entityType === "payrolls") {
+    return hasPerm(p, "hr") || hasPerm(p, "hr_manage_payroll_loans")
+      ? null
+      : "permission-required:hr_manage_payroll_loans";
+  }
+  if (entityType === "accounts") {
+    return hasPerm(p, "accounting") ||
+      hasPerm(p, "accounting_post_journal") ||
+      hasPerm(p, "accounting_lock_period") ||
+      hasPerm(p, "journal_approval")
+      ? null
+      : "permission-required:accounting";
+  }
+  if (entityType === "treasuries") {
+    return hasPerm(p, "treasury") ||
+      hasPerm(p, "treasury_open_close") ||
+      hasPerm(p, "treasury_transfer_reconcile")
+      ? null
+      : "permission-required:treasury";
+  }
+  if (entityType === "suppliers") {
+    return hasPerm(p, "purchasing") ||
+      hasPerm(p, "purchasing_add_invoice") ||
+      hasPerm(p, "purchasing_returns")
+      ? null
+      : "permission-required:purchasing";
+  }
+  if (
+    entityType === "vouchers" ||
+    entityType === "customVoucherCategories" ||
+    entityType === "treasuryTransactions" ||
+    entityType === "employeeCustodies"
+  ) {
+    if (operation === "delete") {
+      return hasPerm(p, "treasury_transfer_reconcile") ||
+        hasPerm(p, "expense_approval") ||
+        hasPerm(p, "revenue_approval")
+        ? null
+        : "permission-required:treasury-approval";
+    }
+    return hasPerm(p, "treasury") ||
+      hasPerm(p, "treasury_open_close") ||
+      hasPerm(p, "treasury_transfer_reconcile") ||
+      hasPerm(p, "accounting") ||
+      hasPerm(p, "accounting_post_journal") ||
+      hasPerm(p, "expense_approval") ||
+      hasPerm(p, "revenue_approval") ||
+      hasPerm(p, "mall_garden_finance")
+      ? null
+      : "permission-required:treasury-or-accounting";
+  }
+  if (entityType === "journalEntries" || entityType === "deletedJournalEntries") {
+    return hasPerm(p, "accounting") ||
+      hasPerm(p, "accounting_post_journal") ||
+      hasPerm(p, "journal_approval") ||
+      hasPerm(p, "treasury") ||
+      hasPerm(p, "treasury_open_close") ||
+      hasPerm(p, "treasury_transfer_reconcile") ||
+      hasPerm(p, "mall_garden_finance")
+      ? null
+      : "permission-required:accounting";
+  }
+  if (
+    entityType === "mallShops" ||
+    entityType === "mallPayments" ||
+    entityType === "mallGardenRevenues" ||
+    entityType === "mallGardenExpenses" ||
+    entityType === "mallTerminatedContractsArchive"
+  ) {
+    return hasPerm(p, "mall_manage_shops") ||
+      hasPerm(p, "mall_garden_finance") ||
+      hasPerm(p, "treasury") ||
+      hasPerm(p, "treasury_open_close") ||
+      hasPerm(p, "accounting")
+      ? null
+      : "permission-required:mall";
+  }
+  return null;
 }
 
 /**
@@ -1224,11 +1412,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    // Validate whitelist, operations, idempotency, and RBAC for each incoming change
+    // Validate whitelist, operations, idempotency, and server-side RBAC on BOTH upsert/set and delete
     const seenChangeIds = new Set<string>([
       ...currentMeta.recentIdempotencyKeys,
       ...deltaRow.log.recentChangeIds,
     ]);
+    const actor = await loadActorProfile(supabaseUrl, anonKey, bearer, user.id);
     const acceptedChanges: Array<{
       changeId: string;
       deviceId: string;
@@ -1241,7 +1430,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const duplicateChangeIds: string[] = [];
     const rejectedChanges: Array<{ changeId: string; reason: string }> = [];
 
-    let requiresAdmin = false;
     for (const raw of incomingChanges) {
       const changeId = sanitizeId(raw?.changeId);
       const entityType = String(raw?.entityType || "").trim();
@@ -1268,8 +1456,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         rejectedChanges.push({ changeId, reason: "invalid-operation" });
         continue;
       }
-      if (operation === "delete" && PROTECTED_MASTER_COLLECTIONS.has(entityType)) {
-        requiresAdmin = true;
+      const authError = evaluateDeltaAuthorization(actor, entityType, operation);
+      if (authError) {
+        console.warn(
+          `[SyncGateway] Blocked unauthorized ${operation} on ${entityType} from user=${user.id} (${authError})`,
+        );
+        rejectedChanges.push({ changeId, reason: authError });
+        continue;
       }
       seenChangeIds.add(changeId);
       acceptedChanges.push({
@@ -1283,26 +1476,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           : {}),
         timestamp: serverTime,
       });
-    }
-
-    if (requiresAdmin) {
-      const adminAllowed = await isAdminUser(supabaseUrl, anonKey, bearer, user.id);
-      if (!adminAllowed) {
-        console.warn(`[SyncGateway] Blocked non-admin master delete from user=${user.id}`);
-        const stillAccepted: typeof acceptedChanges = [];
-        for (const chg of acceptedChanges) {
-          if (chg.operation === "delete" && PROTECTED_MASTER_COLLECTIONS.has(chg.entityType)) {
-            rejectedChanges.push({
-              changeId: chg.changeId,
-              reason: "admin-required-for-master-deletion",
-            });
-          } else {
-            stillAccepted.push(chg);
-          }
-        }
-        acceptedChanges.length = 0;
-        acceptedChanges.push(...stillAccepted);
-      }
     }
 
     // Pure idempotent retry or all rejected -> ZERO DB writes!
@@ -1370,7 +1543,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           !/^\d+$/.test(body.baseRevision.trim()) &&
           Boolean(currentRow?.updated_at) &&
           body.baseRevision.trim() !== String(currentRow?.updated_at || "");
-        if ((baseRevOlder || baseTsOlder) && existingTs > 0 && incomingTs > 0 && incomingTs < existingTs) {
+        if (
+          (baseRevOlder || baseTsOlder) &&
+          existingTs > 0 &&
+          (incomingTs === 0 || incomingTs < existingTs)
+        ) {
           conflicts.push({
             changeId: chg.changeId,
             entityType: chg.entityType,

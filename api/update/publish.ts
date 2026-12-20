@@ -52,7 +52,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
   if (!supabaseUrl || !apiKey || !isServiceRole) {
-    sendJson(res, 503, { ok: false, error: "update-publisher-requires-service-role-key" });
+    sendJson(res, 503, { ok: false, error: "update-publisher-requires-server-secret-key" });
     return;
   }
 

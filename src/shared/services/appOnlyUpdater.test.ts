@@ -724,20 +724,24 @@ describe("Centralized App-Only Updater & HMAC Manifest Security", () => {
     expect(localServerSrc).toContain("electronRuntimeVersion: runtimeInfo.electronRuntimeVersion");
     expect(localServerSrc).toContain("isPortable: runtimeInfo.isPortable");
 
-    // 4. Workflow runs build BEFORE typecheck and fails closed when config is missing
+    // 4. Workflow runs build BEFORE typecheck, defaults empty endpoint cleanly, rejects invalid override, and fails closed on missing secret
     const buildIdx = workflowSrc.indexOf("run: npm run build");
     const typecheckIdx = workflowSrc.indexOf("run: npm run typecheck");
     expect(buildIdx).toBeGreaterThan(-1);
     expect(typecheckIdx).toBeGreaterThan(buildIdx);
     expect(workflowSrc).toContain("exit 1");
-    expect(workflowSrc).toContain("https://jupa-sep.vercel.app/api/update/publish");
+    expect(workflowSrc).toContain('DEFAULT_ENDPOINT="https://jupa-sep.vercel.app/api/update/publish"');
+    expect(workflowSrc).toContain('EFFECTIVE_ENDPOINT="${VERCEL_UPDATE_ENDPOINT:-${DEFAULT_ENDPOINT}}"');
+    expect(workflowSrc).toContain("steps.publish_config.outputs.endpoint");
     expect(workflowSrc).not.toContain("::warning::Set GitHub Actions variable");
 
-    // 5. SQL migration safety: additive only, resilient optional is_active, strict grants
+    // 5. SQL migration safety: additive only, resilient optional is_active, strict grants, no manager admin escalation
     expect(migrationSrc).not.toMatch(/\b(DROP\s+TABLE|TRUNCATE\s+TABLE|DELETE\s+FROM|ALTER\s+TABLE)\b/i);
     expect(migrationSrc).toContain("to_jsonb(p) ->> 'is_active'");
     expect(migrationSrc).toContain("REVOKE ALL ON FUNCTION public.apply_erp_sync_deltas");
     expect(migrationSrc).toContain("GRANT EXECUTE ON FUNCTION public.apply_erp_sync_deltas");
+    expect(migrationSrc).not.toContain("current_user_has_any_permission");
+    expect(migrationSrc).not.toMatch(/IN\s*\(\s*'admin'\s*,\s*'super_admin'\s*,\s*'owner'/i);
   });
 
   it("11. runs startAppOnlyUpdateLifecycle on desktop runtime: confirms health, defers when outbox pending, then applies frontend-only update on Realtime event", async () => {
@@ -849,5 +853,91 @@ describe("Centralized App-Only Updater & HMAC Manifest Security", () => {
         value: origLocation,
       });
     }
+  });
+
+  it("12. supports SUPABASE_SECRET_KEY (sb_secret_...) with apikey-only headers, preserves legacy JWT fallback, and rejects publishable keys", async () => {
+    const { buildSupabaseServerHeaders, getSupabaseServerConfig } = await import(
+      "../../../api/update/_shared"
+    );
+
+    const mockSecretKey = "sb_secret_mock_unit_test_only_12345";
+    const mockLegacyJwt = "eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoic2VydmljZV9yb2xlIn0.sig";
+    const mockPublishableKey = "sb_publishable_mock_anon_key";
+
+    // Header rules: sb_secret_ NEVER sent in Authorization: Bearer
+    const secretHeaders = buildSupabaseServerHeaders(mockSecretKey, {
+      "Content-Type": "application/json",
+    });
+    expect(secretHeaders.apikey).toBe(mockSecretKey);
+    expect(secretHeaders.Authorization).toBeUndefined();
+
+    // Header rules: legacy JWT sent in BOTH apikey and Authorization: Bearer
+    const jwtHeaders = buildSupabaseServerHeaders(mockLegacyJwt, {
+      "Content-Type": "application/json",
+    });
+    expect(jwtHeaders.apikey).toBe(mockLegacyJwt);
+    expect(jwtHeaders.Authorization).toBe(`Bearer ${mockLegacyJwt}`);
+
+    // Priority: SUPABASE_SECRET_KEY beats legacy SUPABASE_SERVICE_ROLE_KEY
+    process.env.SUPABASE_URL = "https://mock-supabase.supabase.co";
+    process.env.SUPABASE_SECRET_KEY = mockSecretKey;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = mockLegacyJwt;
+    const cfgPreferred = getSupabaseServerConfig();
+    expect(cfgPreferred.isServiceRole).toBe(true);
+    expect(cfgPreferred.keyFormat).toBe("secret");
+    expect(cfgPreferred.apiKey).toBe(mockSecretKey);
+
+    // Reject sb_publishable_... for privileged operations -> 503 on publish
+    process.env.SUPABASE_SECRET_KEY = mockPublishableKey;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.APP_UPDATE_SIGNING_SECRET = "ci-mock-secret-check-key";
+    const cfgRejected = getSupabaseServerConfig();
+    expect(cfgRejected.isServiceRole).toBe(false);
+
+    const body = JSON.stringify({ mode: "finalize", manifest: makeManifest() });
+    const rejectedResp = await invokeHandler(publishHandler, {
+      method: "POST",
+      url: "/api/update/publish",
+      headers: signPublishRequest(body, "ci-mock-secret-check-key", {
+        nonce: "nonce-pub-key-reject-1",
+      }),
+      rawBody: body,
+    });
+    expect(rejectedResp.status).toBe(503);
+    expect(rejectedResp.json.error).toBe("update-publisher-requires-server-secret-key");
+
+    // End-to-end outbound header inspection when publishing with sb_secret_...
+    const mock = createMockSupabaseEnv();
+    const seenOutboundAuth: Array<string | undefined> = [];
+    const seenOutboundApikey: Array<string | undefined> = [];
+    globalThis.fetch = vi.fn(async (input: any, init?: any) => {
+      const h = new Headers(init?.headers || {});
+      seenOutboundAuth.push(h.get("authorization") || undefined);
+      seenOutboundApikey.push(h.get("apikey") || undefined);
+      return mock.mockFetch(input, init);
+    }) as any;
+
+    process.env.SUPABASE_URL = mock.supabaseUrl;
+    process.env.SUPABASE_SECRET_KEY = mockSecretKey;
+    const okResp = await invokeHandler(publishHandler, {
+      method: "POST",
+      url: "/api/update/publish",
+      headers: signPublishRequest(body, "ci-mock-secret-check-key", {
+        nonce: "nonce-sb-secret-ok-1",
+      }),
+      rawBody: body,
+    });
+    expect(okResp.status).toBe(200);
+    expect(seenOutboundApikey.length).toBeGreaterThan(0);
+    expect(seenOutboundApikey.every((k) => k === mockSecretKey)).toBe(true);
+    expect(seenOutboundAuth.every((a) => !a || !a.includes("sb_secret_"))).toBe(true);
+
+    // Static check: client.server.ts prioritizes SUPABASE_SECRET_KEY
+    const clientServerSrc = fs.readFileSync(
+      path.resolve("src/integrations/supabase/client.server.ts"),
+      "utf8",
+    );
+    expect(clientServerSrc).toContain("process.env.SUPABASE_SECRET_KEY");
+    expect(clientServerSrc).toContain("SUPABASE_SERVICE_ROLE_KEY");
   });
 });

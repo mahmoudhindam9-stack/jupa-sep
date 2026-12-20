@@ -2641,7 +2641,8 @@ export class ERPStore {
       const treasury =
         this.state.treasuries.find((t) => t.id === params.treasury_id) || this.state.treasuries[0];
       const treasuryAccCode =
-        treasury?.account_code || (treasury?.type === "bank" ? "13020140" : "13010100");
+        treasury?.account_code ||
+        (treasury ? this.resolveTreasuryAccountCode(treasury, curr) : "13010100");
       ref = `SUP-PAY-${refSeq}`;
 
       lines.push({
@@ -2663,6 +2664,7 @@ export class ERPStore {
       });
 
       if (treasury) {
+        // skipJournal=true because the authoritative journal entry is posted below with lines[]
         this.addTreasuryTransaction(
           treasury.id,
           "purchase",
@@ -2670,6 +2672,9 @@ export class ERPStore {
           curr,
           `سداد للمورد: ${supplier.name_ar} - ${params.note || ""}`,
           ref,
+          treasury.type === "bank" ? "bank_transfer" : "cash",
+          undefined,
+          true,
         );
       }
 
@@ -3061,12 +3066,22 @@ export class ERPStore {
         if (container) {
           container.balance = denomTotal;
         }
-        const totalContainerBal = tr.containers.reduce(
-          (sum, c) => sum + Number(c.balance || 0),
-          0,
+        const totalContainerUsd = Number(
+          tr.containers
+            .reduce(
+              (sum, c) =>
+                sum +
+                this.convertAmountBetweenCurrencies(
+                  Number(c.balance || 0),
+                  c.currency || "USD",
+                  "USD",
+                ),
+              0,
+            )
+            .toFixed(2),
         );
-        tr.balance = totalContainerBal;
-        tr.available_balance = totalContainerBal;
+        tr.balance = totalContainerUsd;
+        tr.available_balance = totalContainerUsd;
       } else if (Math.abs(denomTotal - Number(tr.balance || 0)) > 0.001) {
         this.reconcileTreasury(
           tr.id,
@@ -3609,7 +3624,11 @@ export class ERPStore {
           : Number(this.convertAmountBetweenCurrencies(numericAmount, txCurr, trCurr).toFixed(2));
     const isInflow = type === "deposit" || type === "sales" || type === "transfer_in";
     const isOutflow =
-      type === "withdrawal" || type === "purchase" || type === "expense" || type === "transfer_out";
+      type === "withdrawal" ||
+      type === "purchase" ||
+      type === "expense" ||
+      type === "transfer_out" ||
+      type === "refund";
     if (!isInflow && !isOutflow) {
       throw new Error(`نوع حركة الخزينة غير معروف: ${String(type)}`);
     }
@@ -4352,7 +4371,7 @@ export class ERPStore {
 
                   if (matchedCode && lineAccCode === matchedCode) {
                     isMatch = true;
-                  } else {
+                  } else if (!explicitTreasuryCodes.has(lineAccCode)) {
                     const resolved = this.resolveTreasuryForAccount(
                       lineAccCode,
                       line.currency || je.currency,
@@ -4409,22 +4428,26 @@ export class ERPStore {
                     const amt = Number(tx.amount || 0);
                     if (["deposit", "sales", "transfer_in"].includes(tx.type)) {
                       cntTxNet += amt;
-                    } else if (["withdrawal", "expense", "transfer_out"].includes(tx.type)) {
+                    } else if (
+                      ["withdrawal", "expense", "transfer_out", "purchase", "refund"].includes(
+                        tx.type,
+                      )
+                    ) {
                       cntTxNet -= amt;
                     }
                   }
                 }
               });
 
-              cnt.balance = opening + cntTxNet;
+              cnt.balance = Number((opening + cntTxNet).toFixed(2));
               totalCntBal += cnt.balance;
             });
 
-            const diff = glCurrBal - totalCntBal;
-            if (diff !== 0 && cntList.length > 0) {
+            const diff = Number((glCurrBal - totalCntBal).toFixed(2));
+            if (Math.abs(diff) > 0.005 && cntList.length > 0) {
               const primaryCnt =
                 cntList.find((c) => c.id.includes("cash") || c.name.includes("كاش")) || cntList[0];
-              primaryCnt.balance += diff;
+              primaryCnt.balance = Number((primaryCnt.balance + diff).toFixed(2));
             }
           });
 
@@ -4449,19 +4472,24 @@ export class ERPStore {
     );
     if (directMatch) return directMatch;
 
-    // Never resolve dedicated employee custody asset accounts to cash treasuries
-    if (code === "15010900") return void 0;
+    // Never resolve employee advance/custody accounts (1501*, 1502*) or customer AR accounts (1302*, 1303*)
+    // to cash/bank treasuries unless explicitly assigned as a treasury's account_code (handled by directMatch above).
+    if (
+      code.startsWith("1501") ||
+      code.startsWith("1502") ||
+      code.startsWith("1302") ||
+      code.startsWith("1303")
+    ) {
+      return void 0;
+    }
 
     const curr = (currency || "").toUpperCase();
     const note = (movementNote || "").toLowerCase();
 
-    // Check if account is a cash or bank asset account
+    // Check if account is strictly a cash or bank asset account
     const isCashOrBankCode =
       code.startsWith("1301") ||
-      code.startsWith("1302") ||
-      code.startsWith("1303") ||
-      code.startsWith("1501") ||
-      code.startsWith("1502") ||
+      code.startsWith("1304") ||
       code.startsWith("1010") ||
       code.startsWith("1020");
 
@@ -4699,12 +4727,11 @@ export class ERPStore {
           newAccountsCreated++;
         }
         const isTreasuryAccount =
-          code.startsWith("130") ||
-          code.startsWith("1501") ||
+          code.startsWith("1301") ||
+          code.startsWith("1304") ||
           code.startsWith("1010") ||
-          code.startsWith("1502") ||
           code.startsWith("1020") ||
-          this.state.treasuries.some((t) => t.account_code === code);
+          this.state.treasuries.some((t) => !t.deleted && t.account_code === code);
         const debit = Number(line.debit || 0);
         const credit = Number(line.credit || 0);
         const amount = debit > 0 ? debit : credit;
@@ -4813,12 +4840,11 @@ export class ERPStore {
       (entry.lines || []).forEach((line, idx) => {
         const code = String(line.account_code || "").trim();
         const isTreasuryAccount =
-          code.startsWith("130") ||
-          code.startsWith("1501") ||
+          code.startsWith("1301") ||
+          code.startsWith("1304") ||
           code.startsWith("1010") ||
-          code.startsWith("1502") ||
           code.startsWith("1020") ||
-          this.state.treasuries.some((t) => t.account_code === code);
+          this.state.treasuries.some((t) => !t.deleted && t.account_code === code);
         const debit = Number(line.debit || 0);
         const credit = Number(line.credit || 0);
         const amount = debit > 0 ? debit : credit;
@@ -4947,12 +4973,11 @@ export class ERPStore {
       (entry.lines || []).forEach((line, idx) => {
         const code = String(line.account_code || "").trim();
         const isTreasuryAccount =
-          code.startsWith("130") ||
-          code.startsWith("1501") ||
+          code.startsWith("1301") ||
+          code.startsWith("1304") ||
           code.startsWith("1010") ||
-          code.startsWith("1502") ||
           code.startsWith("1020") ||
-          this.state.treasuries.some((t) => t.account_code === code);
+          this.state.treasuries.some((t) => !t.deleted && t.account_code === code);
         const debit = Number(line.debit || 0);
         const credit = Number(line.credit || 0);
         const amount = debit > 0 ? debit : credit;
@@ -6375,6 +6400,11 @@ export class ERPStore {
     const tr = this.state.treasuries.find((t) => t.id === treasuryId);
     const curr = currency || tr?.currency || "USD";
     const rate = this.getExchangeRate(curr);
+    const trAcc = tr
+      ? this.resolveTreasuryAccountCode(tr, curr)
+      : branchId === "branch-2"
+        ? "101001"
+        : "101000";
     const lines = [
       {
         account_code: "301000",
@@ -6384,7 +6414,7 @@ export class ERPStore {
         rate: rate,
       },
       {
-        account_code: branchId === "branch-2" ? "101001" : "101000",
+        account_code: trAcc,
         debit: 0,
         credit: amount,
         currency: curr,
@@ -6489,6 +6519,10 @@ export class ERPStore {
         currency,
         `شراء بضاعة - أمر شراء #${po.id.substring(3, 8)} (${supplier?.name_ar || ""})`,
         po.id,
+        treasury.type === "bank" ? "bank_transfer" : "cash",
+        undefined,
+        false,
+        supAccCode,
       );
     }
     this.updateSupplierBalance(po.supplier_id, po.total);
@@ -6601,12 +6635,20 @@ export class ERPStore {
       if (tx) {
         const treasury = this.state.treasuries.find((t) => t.id === tx.treasury_id);
         if (treasury) {
-          treasury.balance += tx.amount;
+          const txCurr = String(tx.currency || treasury.currency || "USD").toUpperCase();
+          const trCurr = String(treasury.currency || "USD").toUpperCase();
+          const restoreDelta =
+            trCurr === "MULTI"
+              ? this.convertAmountBetweenCurrencies(Number(tx.amount || 0), txCurr, "USD")
+              : txCurr === trCurr
+                ? Number(tx.amount || 0)
+                : this.convertAmountBetweenCurrencies(Number(tx.amount || 0), txCurr, trCurr);
+          treasury.balance = Number((Number(treasury.balance || 0) + restoreDelta).toFixed(2));
           treasury.available_balance = treasury.balance;
           this.logAction(
             "SYSTEM",
             "عكس حركة الخزينة",
-            `استرجاع مبلغ ${tx.amount} ج.م إلى خزينة ${treasury.name_ar}`,
+            `استرجاع مبلغ ${tx.amount} ${txCurr} إلى خزينة ${treasury.name_ar}`,
             "TRANSACTION",
           );
         }
@@ -7147,13 +7189,7 @@ export class ERPStore {
         if (!voucher.mall_rent_month) voucher.mall_rent_month = vDate.getMonth() + 1;
       }
 
-      const treasuryAccCode =
-        treasury.account_code ||
-        (treasury.type === "bank"
-          ? "13040100"
-          : chosenCurrency === "USD"
-            ? "13010100"
-            : "13010130");
+      const treasuryAccCode = this.resolveTreasuryAccountCode(treasury, chosenCurrency);
 
       const counterpartyAccCode =
         resolvedSupplierAccCode ||
@@ -7650,10 +7686,18 @@ export class ERPStore {
     // 2. Reverse old treasury balance and denomination effect
     const oldTreasury = this.state.treasuries.find((t) => t.id === voucher.treasury_id);
     if (oldTreasury) {
+      const oldTrCurr = String(oldTreasury.currency || "USD").toUpperCase();
+      const oldVchCurr = String(voucher.currency || oldTrCurr).toUpperCase();
+      const oldDelta =
+        oldTrCurr === "MULTI"
+          ? this.convertAmountBetweenCurrencies(Number(voucher.amount || 0), oldVchCurr, "USD", voucher.exchange_rate)
+          : oldVchCurr === oldTrCurr
+            ? Number(voucher.amount || 0)
+            : this.convertAmountBetweenCurrencies(Number(voucher.amount || 0), oldVchCurr, oldTrCurr, voucher.exchange_rate);
       if (voucher.type === "receipt") {
-        oldTreasury.balance -= Number(voucher.amount || 0);
+        oldTreasury.balance = Number((Number(oldTreasury.balance || 0) - oldDelta).toFixed(2));
       } else {
-        oldTreasury.balance += Number(voucher.amount || 0);
+        oldTreasury.balance = Number((Number(oldTreasury.balance || 0) + oldDelta).toFixed(2));
       }
       oldTreasury.available_balance = oldTreasury.balance;
       if (hasAnyDenominations(voucher.cash_denominations)) {
@@ -7847,10 +7891,17 @@ export class ERPStore {
 
     // 4. Apply new treasury balance, denominations & update linked TreasuryTransaction
     if (nextTreasury) {
+      const nextTrCurr = String(nextTreasury.currency || "USD").toUpperCase();
+      const nextDelta =
+        nextTrCurr === "MULTI"
+          ? this.convertAmountBetweenCurrencies(nextAmount, nextCurrency, "USD", nextRate)
+          : nextCurrency === nextTrCurr
+            ? nextAmount
+            : this.convertAmountBetweenCurrencies(nextAmount, nextCurrency, nextTrCurr, nextRate);
       if (nextType === "receipt") {
-        nextTreasury.balance += nextAmount;
+        nextTreasury.balance = Number((Number(nextTreasury.balance || 0) + nextDelta).toFixed(2));
       } else {
-        nextTreasury.balance -= nextAmount;
+        nextTreasury.balance = Number((Number(nextTreasury.balance || 0) - nextDelta).toFixed(2));
       }
       nextTreasury.available_balance = nextTreasury.balance;
       if (hasAnyDenominations(nextCashDenoms)) {
@@ -7984,13 +8035,13 @@ export class ERPStore {
     }
 
     // 7. Update linked JournalEntry in-place and recalculate balances
-    const treasuryAccCode =
-      nextTreasury?.account_code ||
-      (nextTreasury?.type === "bank"
-        ? "13040100"
-        : nextCurrency === "USD"
-          ? "13010100"
-          : "13010130");
+    const treasuryAccCode = nextTreasury
+      ? this.resolveTreasuryAccountCode(nextTreasury, nextCurrency)
+      : nextCurrency === "USD"
+        ? "13010100"
+        : nextCurrency === "SSP"
+          ? "13010110"
+          : "13010130";
 
     const updatedLines =
       normalizedNextSplitLines.length > 0
@@ -8101,6 +8152,7 @@ export class ERPStore {
           voucher.journal_entry_id = createdJe.id;
           voucher.journal_reference = createdJe.reference;
         }
+        this.recalculateAccountBalances();
       } catch (err) {
         console.warn("Update voucher journal entry notice:", err);
       }
@@ -8147,6 +8199,7 @@ export class ERPStore {
     voucher.status = "rejected";
 
     // Reverse treasury movement & cash denominations with skipJournal = true
+    let reversalTx: any = null;
     if (voucher.treasury_id) {
       const reverseTxType = voucher.type === "receipt" ? "withdrawal" : "deposit";
       this.addTreasuryTransaction(
@@ -8162,6 +8215,12 @@ export class ERPStore {
         undefined,
         voucher.cash_denominations,
       );
+      reversalTx = (this.state.treasuryTransactions || []).find(
+        (tx) =>
+          tx.related_entity_id === voucher.id &&
+          tx.type === reverseTxType &&
+          String(tx.note || "").startsWith("عكس سند مالي #"),
+      );
     }
 
     // Reverse inventory stock if voucher had purchase_items
@@ -8174,13 +8233,14 @@ export class ERPStore {
       );
     }
 
-    // Reverse journal entry if present
+    // Reverse journal entry if present (match strictly by entry ID or exact journal reference —
+    // never by the 5-digit timestamp prefix voucher.id.substring(4, 9) which collides across vouchers!)
     const originalEntry = this.state.journalEntries.find(
       (je) =>
-        je.id === voucher.journal_entry_id ||
-        je.reference === voucher.journal_reference ||
-        (voucher.journal_reference && je.reference?.endsWith(voucher.journal_reference)) ||
-        je.reference?.endsWith(voucher.id.substring(4, 9).toUpperCase()),
+        (voucher.journal_entry_id && je.id === voucher.journal_entry_id) ||
+        (voucher.journal_reference &&
+          (je.reference === voucher.journal_reference ||
+            je.reference?.endsWith(`-${voucher.journal_reference}`))),
     );
 
     let reversalEntry: any = null;
@@ -8200,6 +8260,14 @@ export class ERPStore {
           `REV-${voucher.journal_reference || voucher.id.substring(4, 9).toUpperCase()}`,
           voucher.currency,
         );
+        if (reversalEntry) {
+          (voucher as any).reversal_journal_entry_id = reversalEntry.id;
+          (voucher as any).reversal_journal_reference = reversalEntry.reference;
+          if (reversalTx) {
+            (reversalTx as any).journal_entry_id = reversalEntry.id;
+            (reversalTx as any).journal_reference = reversalEntry.reference;
+          }
+        }
       } catch (err) {
         console.warn("Reversal journal entry notice:", err);
       }
@@ -8940,7 +9008,7 @@ export class ERPStore {
       const tr = this.state.treasuries?.find((t) => t.id === treasuryId);
       if (tr) {
         const ref = `LOAN-${loan.id.slice(-6).toUpperCase()}`;
-        // 1. Treasury Movement
+        // 1. Treasury Movement (skipJournal=true because the authoritative loan journal entry is posted below)
         this.addTreasuryTransaction(
           treasuryId,
           "withdrawal",
@@ -8948,6 +9016,9 @@ export class ERPStore {
           loan.currency,
           `صرف سلفة نقداً للموظف ${emp?.name || ""} (${notes || ""})`,
           ref,
+          tr.type === "bank" ? "bank_transfer" : "cash",
+          undefined,
+          true,
         );
 
         // 2. Accounting Journal Entry
@@ -8956,9 +9027,7 @@ export class ERPStore {
             (a) => a.code === "15010240" || a.code === "103000" || a.name_ar.includes("سلف"),
           )?.code || "15010240";
 
-        const treasuryAccCode =
-          tr.account_code ||
-          (tr.type === "bank" ? "102000" : tr.branch_id === "branch-2" ? "101001" : "101000");
+        const treasuryAccCode = this.resolveTreasuryAccountCode(tr, loan.currency);
 
         const rate = this.getExchangeRate(loan.currency);
 
@@ -9324,6 +9393,7 @@ export class ERPStore {
     );
 
     if (!hasTx) {
+      // skipJournal=true because the authoritative loan journal entry is posted below
       this.addTreasuryTransaction(
         treasuryId,
         "withdrawal",
@@ -9331,6 +9401,9 @@ export class ERPStore {
         loan.currency,
         `صرف سلفة نقداً للموظف ${emp?.name || ""} (${loan.notes || ""})`,
         ref,
+        tr.type === "bank" ? "bank_transfer" : "cash",
+        undefined,
+        true,
       );
 
       const loanAccCode =
@@ -9338,9 +9411,7 @@ export class ERPStore {
           (a) => a.code === "15010240" || a.code === "103000" || a.name_ar.includes("سلف"),
         )?.code || "15010240";
 
-      const treasuryAccCode =
-        tr.account_code ||
-        (tr.type === "bank" ? "102000" : tr.branch_id === "branch-2" ? "101001" : "101000");
+      const treasuryAccCode = this.resolveTreasuryAccountCode(tr, loan.currency);
 
       const rate = this.getExchangeRate(loan.currency);
 
@@ -11216,22 +11287,25 @@ export class ERPStore {
               : `إثبات إيراد إيجار - ${shopStr} عن ${monthYearStr}`,
           },
         ];
+        const mallPayRef = payment.receipt_number || `REC-${Date.now()}`;
         this.addJournalEntry(
           entryDesc,
           lines,
-          payment.receipt_number || `REC-${Date.now()}`,
+          mallPayRef,
           curr,
           payment.payment_date || /* @__PURE__ */ new Date().toISOString().split("T")[0],
         );
+        // skipJournal=true because the authoritative journal entry was just posted above
         this.addTreasuryTransaction(
           treasuryId,
           isRefund ? "withdrawal" : "sales",
           absAmount,
           curr,
           entryDesc,
-          payment.receipt_number || `REC-${Date.now()}`,
+          mallPayRef,
           payment.payment_method === "cash" ? "cash" : "bank_transfer",
           null,
+          true,
         );
       }
     }
@@ -11286,23 +11360,26 @@ export class ERPStore {
           },
         ];
 
+        const gardenRevRef = rev.receipt_number || `REC-G-${Date.now()}`;
         this.addJournalEntry(
           entryDesc,
           lines,
-          rev.receipt_number || `REC-G-${Date.now()}`,
+          gardenRevRef,
           curr,
           rev.date || new Date().toISOString().split("T")[0],
         );
 
+        // skipJournal=true because the authoritative journal entry was just posted above
         this.addTreasuryTransaction(
           rev.treasury_id,
           "sales",
           rev.amount,
           curr,
           entryDesc,
-          rev.receipt_number || `REC-G-${Date.now()}`,
+          gardenRevRef,
           "cash",
           null,
+          true,
         );
       }
     }
@@ -11360,23 +11437,26 @@ export class ERPStore {
           },
         ];
 
+        const gardenExpRef = `EXP-G-${Date.now()}`;
         this.addJournalEntry(
           entryDesc,
           lines,
-          `EXP-G-${Date.now()}`,
+          gardenExpRef,
           curr,
           exp.date || new Date().toISOString().split("T")[0],
         );
 
+        // skipJournal=true because the authoritative journal entry was just posted above
         this.addTreasuryTransaction(
           exp.treasury_id,
           "expense",
           exp.amount,
           curr,
           entryDesc,
-          `EXP-G-${Date.now()}`,
+          gardenExpRef,
           "cash",
           null,
+          true,
         );
       }
     }
@@ -16578,13 +16658,13 @@ export class ERPStore {
       this.state.treasuries.find((t) => !t.deleted && t.currency?.toUpperCase() === currency) ||
       this.state.treasuries.find((t) => !t.deleted);
 
-    const treasuryAccCode =
-      settlementTreasury?.account_code ||
-      (settlementTreasury?.type === "bank"
-        ? "13040100"
-        : currency === "USD"
-          ? "13010100"
-          : "13010130");
+    const treasuryAccCode = settlementTreasury
+      ? this.resolveTreasuryAccountCode(settlementTreasury, currency)
+      : currency === "USD"
+        ? "13010100"
+        : currency === "SSP"
+          ? "13010110"
+          : "13010130";
 
     const absDiff = Number(Math.abs(difference).toFixed(2));
     const nowIso = new Date().toISOString();
@@ -16967,7 +17047,7 @@ export class ERPStore {
 
       // Post balanced accounting Journal Entry: Debit Treasury / Credit Unearned Reservations Liability (21050)
       const liabilityCode = this.ensureReservationLiabilityAccount();
-      const treasuryAccountCode = treasury.account_code || "101000";
+      const treasuryAccountCode = this.resolveTreasuryAccountCode(treasury, txCurrency);
       const jeRef = `JE-${reservationNumber}`;
       postedJeRef = jeRef;
       try {

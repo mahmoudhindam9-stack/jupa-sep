@@ -128,15 +128,21 @@ function createInMemoryGatewayHarness() {
     // Supabase Auth check
     if (urlStr.includes("/auth/v1/user")) {
       const auth = new Headers(init?.headers as any).get("authorization") || "";
-      if (auth === "Bearer valid-admin-jwt" || auth === "Bearer valid-cashier-jwt") {
-        const isCashier = auth === "Bearer valid-cashier-jwt";
-        return new Response(
-          JSON.stringify({
-            id: isCashier ? "user-cashier-1" : currentUserId,
-            email: isCashier ? "cashier@example.com" : "admin@example.com",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
+      const tokenMap: Record<string, { id: string; email: string }> = {
+        "Bearer valid-admin-jwt": { id: currentUserId, email: "admin@example.com" },
+        "Bearer valid-cashier-jwt": { id: "user-cashier-1", email: "cashier@example.com" },
+        "Bearer valid-manager-jwt": { id: "user-manager-1", email: "manager@example.com" },
+        "Bearer valid-hr-jwt": { id: "user-hr-1", email: "hr@example.com" },
+        "Bearer valid-accountant-jwt": { id: "user-acc-1", email: "acc@example.com" },
+        "Bearer valid-purchasing-jwt": { id: "user-pur-1", email: "pur@example.com" },
+        "Bearer valid-inactive-jwt": { id: "user-inactive-1", email: "inactive@example.com" },
+      };
+      const matched = tokenMap[auth];
+      if (matched) {
+        return new Response(JSON.stringify(matched), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
       }
       return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
     }
@@ -144,11 +150,67 @@ function createInMemoryGatewayHarness() {
     // Supabase profiles RBAC lookup
     if (urlStr.includes("/rest/v1/profiles")) {
       const auth = new Headers(init?.headers as any).get("authorization") || "";
-      const role = auth === "Bearer valid-cashier-jwt" ? "cashier" : currentUserRole;
-      return new Response(
-        JSON.stringify([{ id: currentUserId, role, is_active: true }]),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      const profileMap: Record<string, { id: string; role: string; is_active: boolean; permissions: Record<string, boolean> }> = {
+        "Bearer valid-admin-jwt": {
+          id: currentUserId,
+          role: currentUserRole,
+          is_active: true,
+          permissions: { super_admin_full_access: true },
+        },
+        "Bearer valid-cashier-jwt": {
+          id: "user-cashier-1",
+          role: "cashier",
+          is_active: true,
+          permissions: { pos: true, orders: true },
+        },
+        "Bearer valid-manager-jwt": {
+          id: "user-manager-1",
+          role: "manager",
+          is_active: true,
+          permissions: {
+            accounting: true,
+            hr: true,
+            purchasing: true,
+            expense_approval: true,
+            revenue_approval: true,
+            journal_approval: true,
+          },
+        },
+        "Bearer valid-hr-jwt": {
+          id: "user-hr-1",
+          role: "staff",
+          is_active: true,
+          permissions: { hr: true, hr_manage_payroll_loans: true },
+        },
+        "Bearer valid-accountant-jwt": {
+          id: "user-acc-1",
+          role: "staff",
+          is_active: true,
+          permissions: { accounting: true, accounting_post_journal: true },
+        },
+        "Bearer valid-purchasing-jwt": {
+          id: "user-pur-1",
+          role: "staff",
+          is_active: true,
+          permissions: { purchasing: true, purchasing_add_invoice: true },
+        },
+        "Bearer valid-inactive-jwt": {
+          id: "user-inactive-1",
+          role: "admin",
+          is_active: false,
+          permissions: { super_admin_full_access: true },
+        },
+      };
+      const profile = profileMap[auth] || {
+        id: currentUserId,
+        role: currentUserRole,
+        is_active: true,
+        permissions: {},
+      };
+      return new Response(JSON.stringify([profile]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
 
     // Supabase PostgreSQL RPCs
@@ -912,5 +974,193 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     expect(pushIdx).toBeGreaterThan(pullIdx);
     expect(appSyncSource).toContain("NO DIRECT-SUPABASE FALLBACK when centralized gateway is configured");
     expect(appSyncSource).toContain("gatewayUnavailable: true");
+  });
+
+  it("14. enforces strict server-side RBAC on both upserts and deletes across roles (manager is NOT admin)", async () => {
+    harness.setAtomicRpcsEnabled(false);
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      accounts: [{ code: "1101", name_ar: "الصندوق", _updatedAt: 1000 }],
+      treasuries: [{ id: "tr-1", name_ar: "خزينة", _updatedAt: 1000 }],
+      suppliers: [{ id: "sup-1", name_ar: "مورد", _updatedAt: 1000 }],
+      employees: [{ id: "emp-1", name_ar: "موظف", _updatedAt: 1000 }],
+      users: [{ id: "u-1", username: "mahmoud", role: "super_admin" }],
+      permissionTiers: [{ id: "tier-1", name: "default" }],
+      userPermissions: { mahmoud: { super_admin_full_access: true } },
+      journalEntries: [{ id: "je-1", amount: 100 }],
+      auditLogs: [{ id: "al-1", action: "boot" }],
+      _syncMeta: { revision: 1, resetEpoch: 2, oldestDeltaRevision: 1, recentIdempotencyKeys: [] },
+    });
+
+    const postDelta = (token: string, changes: any[]) =>
+      harness.invokeHandler({
+        method: "POST",
+        url: "/api/sync",
+        headers: { authorization: `Bearer ${token}`, "x-device-id": "dev-rbac" },
+        body: { mode: "delta", deviceId: "dev-rbac", clientResetEpoch: 2, changes },
+      });
+
+    // Ordinary manager CANNOT delete financial/identity masters OR modify identity/tiers/treasuries/epoch
+    const mgrRes = await postDelta("valid-manager-jwt", [
+      { changeId: "m-1", entityType: "accounts", entityId: "1101", operation: "delete" },
+      { changeId: "m-2", entityType: "treasuries", entityId: "tr-1", operation: "delete" },
+      { changeId: "m-3", entityType: "suppliers", entityId: "sup-1", operation: "delete" },
+      { changeId: "m-4", entityType: "employees", entityId: "emp-1", operation: "delete" },
+      { changeId: "m-5", entityType: "users", entityId: "u-2", operation: "upsert", payload: { id: "u-2", role: "super_admin" } },
+      { changeId: "m-6", entityType: "userPermissions", entityId: "u-2", operation: "upsert", payload: { super_admin_full_access: true } },
+      { changeId: "m-7", entityType: "permissionTiers", entityId: "tier-2", operation: "upsert", payload: { id: "tier-2" } },
+      { changeId: "m-8", entityType: "journalEntries", entityId: "je-1", operation: "delete" },
+      { changeId: "m-9", entityType: "treasuries", entityId: "tr-1", operation: "upsert", payload: { id: "tr-1", balance: 9999 } },
+      { changeId: "m-10", entityType: "production_golive_reset_2026_12_06", entityId: "flag", operation: "set", payload: false },
+    ]);
+    expect(mgrRes.status).toBe(403);
+    expect(mgrRes.json.acceptedChangeIds).toEqual([]);
+    expect(mgrRes.json.rejectedChanges).toHaveLength(10);
+
+    // Cashier WITHOUT hr/accounting/purchasing/treasury perms blocked from editing protected entities
+    const cashierRes = await postDelta("valid-cashier-jwt", [
+      { changeId: "c-1", entityType: "users", entityId: "u-1", operation: "upsert", payload: { id: "u-1", role: "cashier" } },
+      { changeId: "c-2", entityType: "employees", entityId: "emp-1", operation: "upsert", payload: { id: "emp-1", salary: 99999 } },
+      { changeId: "c-3", entityType: "accounts", entityId: "1101", operation: "upsert", payload: { code: "1101" } },
+      { changeId: "c-4", entityType: "treasuries", entityId: "tr-1", operation: "upsert", payload: { id: "tr-1" } },
+      { changeId: "c-5", entityType: "suppliers", entityId: "sup-1", operation: "upsert", payload: { id: "sup-1" } },
+      { changeId: "c-6", entityType: "loans", entityId: "l-1", operation: "upsert", payload: { id: "l-1" } },
+      { changeId: "c-7", entityType: "payrolls", entityId: "p-1", operation: "upsert", payload: { id: "p-1" } },
+    ]);
+    expect(cashierRes.status).toBe(403);
+    expect(cashierRes.json.acceptedChangeIds).toEqual([]);
+    expect(cashierRes.json.rejectedChanges).toHaveLength(7);
+
+    // Inactive admin blocked completely
+    const inactiveRes = await postDelta("valid-inactive-jwt", [
+      { changeId: "in-1", entityType: "vouchers", entityId: "v-1", operation: "upsert", payload: { id: "v-1" } },
+    ]);
+    expect(inactiveRes.status).toBe(403);
+    expect(inactiveRes.json.rejectedChanges[0].reason).toBe("inactive-or-missing-profile");
+
+    // Scoped HR user CAN edit employees, CANNOT delete employees or edit accounts
+    const hrRes = await postDelta("valid-hr-jwt", [
+      { changeId: "hr-1", entityType: "employees", entityId: "emp-1", operation: "upsert", payload: { id: "emp-1", name_ar: "موظف محدث", _updatedAt: 2000 } },
+      { changeId: "hr-2", entityType: "employees", entityId: "emp-1", operation: "delete" },
+      { changeId: "hr-3", entityType: "accounts", entityId: "1101", operation: "upsert", payload: { code: "1101" } },
+    ]);
+    expect(hrRes.status).toBe(200);
+    expect(hrRes.json.acceptedChangeIds).toEqual(["hr-1"]);
+    expect(hrRes.json.rejectedChanges.map((r: any) => r.changeId)).toEqual(["hr-2", "hr-3"]);
+
+    // Scoped accountant CAN edit accounts, CANNOT edit suppliers or delete accounts
+    const accRes = await postDelta("valid-accountant-jwt", [
+      { changeId: "ac-1", entityType: "accounts", entityId: "1101", operation: "upsert", payload: { code: "1101", name_ar: "صندوق محدث", _updatedAt: 2000 } },
+      { changeId: "ac-2", entityType: "suppliers", entityId: "sup-1", operation: "upsert", payload: { id: "sup-1" } },
+      { changeId: "ac-3", entityType: "accounts", entityId: "1101", operation: "delete" },
+    ]);
+    expect(accRes.status).toBe(200);
+    expect(accRes.json.acceptedChangeIds).toEqual(["ac-1"]);
+    expect(accRes.json.rejectedChanges.map((r: any) => r.changeId)).toEqual(["ac-2", "ac-3"]);
+
+    // Scoped purchasing user CAN edit suppliers, CANNOT delete suppliers or edit users
+    const purRes = await postDelta("valid-purchasing-jwt", [
+      { changeId: "pu-1", entityType: "suppliers", entityId: "sup-1", operation: "upsert", payload: { id: "sup-1", name_ar: "مورد محدث", _updatedAt: 2000 } },
+      { changeId: "pu-2", entityType: "suppliers", entityId: "sup-1", operation: "delete" },
+      { changeId: "pu-3", entityType: "users", entityId: "u-1", operation: "upsert", payload: { id: "u-1" } },
+    ]);
+    expect(purRes.status).toBe(200);
+    expect(purRes.json.acceptedChangeIds).toEqual(["pu-1"]);
+    expect(purRes.json.rejectedChanges.map((r: any) => r.changeId)).toEqual(["pu-2", "pu-3"]);
+
+    // Admin succeeds on valid delete, but auditLogs delete remains blocked even for admin
+    const adminRes = await postDelta("valid-admin-jwt", [
+      { changeId: "ad-1", entityType: "suppliers", entityId: "sup-1", operation: "delete" },
+      { changeId: "ad-2", entityType: "auditLogs", entityId: "al-1", operation: "delete" },
+    ]);
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.json.acceptedChangeIds).toEqual(["ad-1"]);
+    expect(adminRes.json.rejectedChanges[0].changeId).toBe("ad-2");
+    expect(adminRes.json.rejectedChanges[0].reason).toBe("operation-not-allowed");
+  });
+
+  it("15. handles mixed accepted/conflicted/rejected batches, blocks untimestamped overwrites, and keeps 1:1 registry/API/SQL allowlist parity", async () => {
+    harness.setAtomicRpcsEnabled(false);
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      vouchers: [{ id: "v-existing", amount: 888, _updatedAt: 5000 }],
+      deletedEntities: { vouchers: { "v-deleted": 6000 } },
+      _syncMeta: { revision: 5, resetEpoch: 2, oldestDeltaRevision: 1, recentIdempotencyKeys: [] },
+    });
+
+    // Mixed batch: 1 new valid voucher + 1 untimestamped stale overwrite + 1 tombstone resurrection + 1 unauthorized user edit
+    const mixed = await harness.invokeHandler({
+      method: "POST",
+      url: "/api/sync",
+      headers: { authorization: "Bearer valid-accountant-jwt", "x-device-id": "dev-mix" },
+      body: {
+        mode: "delta",
+        deviceId: "dev-mix",
+        clientResetEpoch: 2,
+        baseRevision: "3",
+        changes: [
+          {
+            changeId: "mix-ok-1",
+            entityType: "vouchers",
+            entityId: "v-new",
+            operation: "upsert",
+            payload: { id: "v-new", amount: 300, _updatedAt: 7000 },
+          },
+          {
+            changeId: "mix-untimestamped-1",
+            entityType: "vouchers",
+            entityId: "v-existing",
+            operation: "upsert",
+            payload: { id: "v-existing", amount: 1 },
+          },
+          {
+            changeId: "mix-tombstone-1",
+            entityType: "vouchers",
+            entityId: "v-deleted",
+            operation: "upsert",
+            payload: { id: "v-deleted", amount: 50, _updatedAt: 4000 },
+          },
+          {
+            changeId: "mix-unauth-1",
+            entityType: "users",
+            entityId: "u-hack",
+            operation: "upsert",
+            payload: { id: "u-hack", role: "super_admin" },
+          },
+        ],
+      },
+    });
+    expect(mixed.status).toBe(200);
+    expect(mixed.json.acceptedChangeIds).toEqual(["mix-ok-1"]);
+    expect(mixed.json.conflicts.map((c: any) => c.changeId).sort()).toEqual([
+      "mix-tombstone-1",
+      "mix-untimestamped-1",
+    ]);
+    expect(mixed.json.rejectedChanges.map((r: any) => r.changeId)).toEqual(["mix-unauth-1"]);
+    // Server preserves 888 and does NOT resurrect v-deleted
+    const vouchers = harness.rows.get("global_erp_state")!.state.vouchers;
+    expect(vouchers.find((v: any) => v.id === "v-existing")?.amount).toBe(888);
+    expect(vouchers.find((v: any) => v.id === "v-new")?.amount).toBe(300);
+    expect(vouchers.find((v: any) => v.id === "v-deleted")).toBeUndefined();
+
+    // 1:1 parity across syncSchemaRegistry.ts, api/sync.ts, and SQL migration
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { SYNC_COLLECTION_REGISTRY } = await import("./syncSchemaRegistry");
+    const apiSyncSource = fs.readFileSync(path.resolve("api/sync.ts"), "utf8");
+    const sqlSource = fs.readFileSync(
+      path.resolve("supabase/migrations/20261220030000_atomic_incremental_sync_rpcs.sql"),
+      "utf8",
+    );
+    expect(SYNC_COLLECTION_REGISTRY.customVoucherCategories).toBeDefined();
+    for (const key of Object.keys(SYNC_COLLECTION_REGISTRY)) {
+      expect(apiSyncSource).toContain(key);
+      expect(sqlSource).toContain(`'${key}'`);
+    }
+    expect(sqlSource).toContain("SET search_path = pg_catalog, public");
+    expect(sqlSource).toContain("REVOKE ALL ON FUNCTION public.apply_erp_sync_deltas");
+    expect(sqlSource).toContain("GRANT EXECUTE ON FUNCTION public.apply_erp_sync_deltas");
+    expect(sqlSource).toContain("v_admin_only_entities");
+    expect(sqlSource).not.toContain("current_user_has_any_permission");
   });
 });

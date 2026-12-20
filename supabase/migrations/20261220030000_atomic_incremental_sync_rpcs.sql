@@ -212,7 +212,11 @@ SET search_path = pg_catalog, public
 AS $function$
 DECLARE
   v_user_id uuid := auth.uid();
+  v_profile_found boolean := false;
+  v_is_active boolean := false;
   v_is_admin boolean := false;
+  v_permissions jsonb := '{}'::jsonb;
+  v_auth_error text := NULL;
   v_now timestamptz := now();
   v_now_iso text := to_char(v_now AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
   v_server_ts numeric := floor(extract(epoch FROM v_now) * 1000);
@@ -264,6 +268,12 @@ DECLARE
   v_protected_masters text[] := ARRAY[
     'accounts', 'treasuries', 'suppliers', 'employees', 'users', 'permissionTiers', 'userPermissions'
   ];
+  v_admin_only_entities text[] := ARRAY[
+    'users', 'userPermissions', 'permissionTiers',
+    'deletedPermissionTierIds', 'deletedUsernames',
+    'production_golive_reset_2026_12_06', 'pre_dec4_cleanup_2026_12_04',
+    'treasuryCleanupEpoch', 'treasuryCleanupAt'
+  ];
   v_allowed_maps text[] := ARRAY[
     'userPermissions', 'extendedInventoryItems', 'deletedWarehouseIds', 'deletedInventoryItemIds'
   ];
@@ -298,14 +308,36 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'delta-batch-too-large');
   END IF;
 
-  -- Check admin role directly inside PostgreSQL (never trust client flags).
-  -- Reads optional `is_active` safely via `to_jsonb(p)` because legacy schemas omit it.
-  SELECT EXISTS (
-    SELECT 1 FROM public.profiles AS p
-    WHERE p.id = v_user_id
-      AND COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true) = true
-      AND lower(btrim(COALESCE(p.role, ''))) IN ('admin', 'super_admin', 'owner', 'general_manager', 'manager')
-  ) INTO v_is_admin;
+  -- Load actor role & explicit permissions directly from `public.profiles`.
+  -- Strictly aligned with live `public.is_admin()`: ONLY `admin`, `super_admin`, or
+  -- `permissions.super_admin_full_access = true` count as administrators.
+  -- Ordinary `manager`, `owner`, and `general_manager` are NOT treated as administrators.
+  -- Reads optional `is_active` and `permissions` safely via `to_jsonb(p)`.
+  SELECT
+    true,
+    COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true),
+    COALESCE(
+      lower(btrim(COALESCE(p.role, ''))) IN ('admin', 'super_admin')
+      OR COALESCE((to_jsonb(p) -> 'permissions' ->> 'super_admin_full_access')::boolean, false) = true,
+      false
+    ),
+    CASE
+      WHEN jsonb_typeof(to_jsonb(p) -> 'permissions') = 'object'
+      THEN to_jsonb(p) -> 'permissions'
+      ELSE '{}'::jsonb
+    END
+  INTO v_profile_found, v_is_active, v_is_admin, v_permissions
+  FROM public.profiles AS p
+  WHERE p.id = v_user_id;
+
+  IF NOT v_profile_found OR NOT v_is_active THEN
+    RAISE EXCEPTION 'AUTH_PROFILE_INACTIVE' USING ERRCODE = '42501';
+  END IF;
+
+  -- Do NOT treat non-admins as admins under any circumstance
+  IF NOT v_is_active THEN
+    v_is_admin := false;
+  END IF;
 
   -- Lock global_erp_state row for the duration of this transaction (atomic CAS + delta log)
   SELECT true, state, updated_at
@@ -367,6 +399,7 @@ BEGIN
     v_entity_id := btrim(COALESCE(v_change ->> 'entityId', ''));
     v_op := btrim(COALESCE(v_change ->> 'operation', ''));
     v_payload := v_change -> 'payload';
+    v_auth_error := NULL;
 
     IF v_change_id = '' THEN
       v_rejected := v_rejected || jsonb_build_object('changeId', '', 'reason', 'missing-change-id');
@@ -401,8 +434,113 @@ BEGIN
       CONTINUE;
     END IF;
 
-    IF v_op = 'delete' AND v_entity_type = ANY(v_protected_masters) AND NOT v_is_admin THEN
-      v_rejected := v_rejected || jsonb_build_object('changeId', v_change_id, 'reason', 'admin-required-for-master-deletion');
+    -- Strict server-side authorization on BOTH upsert/set AND delete operations.
+    -- Evaluates explicit permission keys directly from `public.profiles` with no manager shortcut.
+    IF NOT v_is_admin THEN
+      IF v_entity_type = ANY(v_admin_only_entities) THEN
+        v_auth_error := 'admin-required-for-identity-or-security-change';
+      ELSIF v_op = 'delete' AND (
+        v_entity_type = ANY(v_protected_masters)
+        OR v_entity_type IN ('journalEntries', 'deletedJournalEntries')
+      ) THEN
+        v_auth_error := 'admin-required-for-master-deletion';
+      ELSIF v_entity_type = 'deletedEmployeeIds' THEN
+        v_auth_error := 'admin-required-for-master-deletion';
+      ELSIF v_entity_type = 'employees' THEN
+        IF NOT (
+          COALESCE(v_permissions ->> 'hr', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'hr_manage_payroll_loans', 'false') = 'true'
+        ) THEN
+          v_auth_error := 'permission-required:hr';
+        END IF;
+      ELSIF v_entity_type = 'attendance' THEN
+        IF NOT (
+          COALESCE(v_permissions ->> 'hr', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'hr_view_attendance', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'hr_manage_payroll_loans', 'false') = 'true'
+        ) THEN
+          v_auth_error := 'permission-required:hr';
+        END IF;
+      ELSIF v_entity_type IN ('loans', 'payrolls') THEN
+        IF NOT (
+          COALESCE(v_permissions ->> 'hr', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'hr_manage_payroll_loans', 'false') = 'true'
+        ) THEN
+          v_auth_error := 'permission-required:hr_manage_payroll_loans';
+        END IF;
+      ELSIF v_entity_type = 'accounts' THEN
+        IF NOT (
+          COALESCE(v_permissions ->> 'accounting', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'accounting_post_journal', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'accounting_lock_period', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'journal_approval', 'false') = 'true'
+        ) THEN
+          v_auth_error := 'permission-required:accounting';
+        END IF;
+      ELSIF v_entity_type = 'treasuries' THEN
+        IF NOT (
+          COALESCE(v_permissions ->> 'treasury', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'treasury_open_close', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'treasury_transfer_reconcile', 'false') = 'true'
+        ) THEN
+          v_auth_error := 'permission-required:treasury';
+        END IF;
+      ELSIF v_entity_type = 'suppliers' THEN
+        IF NOT (
+          COALESCE(v_permissions ->> 'purchasing', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'purchasing_add_invoice', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'purchasing_returns', 'false') = 'true'
+        ) THEN
+          v_auth_error := 'permission-required:purchasing';
+        END IF;
+      ELSIF v_entity_type IN ('vouchers', 'customVoucherCategories', 'treasuryTransactions', 'employeeCustodies') THEN
+        IF v_op = 'delete' THEN
+          IF NOT (
+            COALESCE(v_permissions ->> 'treasury_transfer_reconcile', 'false') = 'true'
+            OR COALESCE(v_permissions ->> 'expense_approval', 'false') = 'true'
+            OR COALESCE(v_permissions ->> 'revenue_approval', 'false') = 'true'
+          ) THEN
+            v_auth_error := 'permission-required:treasury-approval';
+          END IF;
+        ELSIF NOT (
+          COALESCE(v_permissions ->> 'treasury', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'treasury_open_close', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'treasury_transfer_reconcile', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'accounting', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'accounting_post_journal', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'expense_approval', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'revenue_approval', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'mall_garden_finance', 'false') = 'true'
+        ) THEN
+          v_auth_error := 'permission-required:treasury-or-accounting';
+        END IF;
+      ELSIF v_entity_type IN ('journalEntries', 'deletedJournalEntries') THEN
+        IF NOT (
+          COALESCE(v_permissions ->> 'accounting', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'accounting_post_journal', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'journal_approval', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'treasury', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'treasury_open_close', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'treasury_transfer_reconcile', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'mall_garden_finance', 'false') = 'true'
+        ) THEN
+          v_auth_error := 'permission-required:accounting';
+        END IF;
+      ELSIF v_entity_type IN ('mallShops', 'mallPayments', 'mallGardenRevenues', 'mallGardenExpenses', 'mallTerminatedContractsArchive') THEN
+        IF NOT (
+          COALESCE(v_permissions ->> 'mall_manage_shops', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'mall_garden_finance', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'treasury', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'treasury_open_close', 'false') = 'true'
+          OR COALESCE(v_permissions ->> 'accounting', 'false') = 'true'
+        ) THEN
+          v_auth_error := 'permission-required:mall';
+        END IF;
+      END IF;
+    END IF;
+
+    IF v_auth_error IS NOT NULL THEN
+      v_rejected := v_rejected || jsonb_build_object('changeId', v_change_id, 'reason', v_auth_error);
       CONTINUE;
     END IF;
 

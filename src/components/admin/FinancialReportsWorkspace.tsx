@@ -108,6 +108,8 @@ export function TreasuryMovementsReportView({
         allTransactions: allCombinedTransactions,
         startLimitMs: periodBounds.startLimitMs,
         endLimitMs: periodBounds.endLimitMs,
+        convertAmount: (amount, fromCurr, toCurr) =>
+          erpStore.convertAmountBetweenCurrencies(amount, fromCurr, toCurr),
       }),
     );
   }, [treasuries, selectedTreasuryId, allCombinedTransactions, periodBounds]);
