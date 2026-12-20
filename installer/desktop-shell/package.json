@@ -31,11 +31,11 @@
     "extraResources": [
       {
         "from": "../../dist",
-        "to": "dist"
-      },
-      {
-        "from": "../../public",
-        "to": "public"
+        "to": "dist",
+        "filter": [
+          "**/*",
+          "!server/**"
+        ]
       },
       {
         "from": "../run-local-server.mjs",
@@ -83,6 +83,7 @@
     },
     "portable": {
       "artifactName": "Restocash-ERP-Portable-${version}.${ext}"
-    }
+    },
+    "compression": "maximum"
   }
 }

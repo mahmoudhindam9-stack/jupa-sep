@@ -1149,7 +1149,7 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     const { SYNC_COLLECTION_REGISTRY } = await import("./syncSchemaRegistry");
     const apiSyncSource = fs.readFileSync(path.resolve("api/sync.ts"), "utf8");
     const sqlSource = fs.readFileSync(
-      path.resolve("supabase/migrations/20261220030000_atomic_incremental_sync_rpcs.sql"),
+      path.resolve("supabase/migrations/20261220171058_atomic_incremental_sync_rpcs.sql"),
       "utf8",
     );
     expect(SYNC_COLLECTION_REGISTRY.customVoucherCategories).toBeDefined();

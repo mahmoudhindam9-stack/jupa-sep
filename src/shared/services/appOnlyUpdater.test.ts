@@ -696,7 +696,7 @@ describe("Centralized App-Only Updater & HMAC Manifest Security", () => {
       "utf8",
     );
     const migrationSrc = fs.readFileSync(
-      path.resolve("supabase/migrations/20261220030000_atomic_incremental_sync_rpcs.sql"),
+      path.resolve("supabase/migrations/20261220171058_atomic_incremental_sync_rpcs.sql"),
       "utf8",
     );
     const mainCjsSrc = fs.readFileSync(

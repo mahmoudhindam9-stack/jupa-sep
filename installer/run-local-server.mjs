@@ -940,11 +940,10 @@ async function applyPackagedAppUpdateBundle(latestRelease, targetVersion) {
     if (
       !fs.existsSync(stagedIndexPath) ||
       !fs.statSync(stagedIndexPath).isFile() ||
-      !fs.existsSync(stagedPublic) ||
-      !fs.statSync(stagedPublic).isDirectory() ||
-      !fs.existsSync(stagedPackagePath)
+      !fs.existsSync(stagedPackagePath) ||
+      (fs.existsSync(stagedPublic) && !fs.statSync(stagedPublic).isDirectory())
     ) {
-      throw new Error("App update ZIP is missing dist/index.html, public/, or package.json.");
+      throw new Error("App update ZIP is missing dist/index.html or package.json, or contains an invalid public entry.");
     }
 
     const stagedPackage = JSON.parse(fs.readFileSync(stagedPackagePath, "utf8"));
@@ -962,7 +961,9 @@ async function applyPackagedAppUpdateBundle(latestRelease, targetVersion) {
       lastUpdateStatus = "installing_app_bundle";
       // Copy assets before switching index.html so the running app never points
       // at files that have not yet arrived. Old hashed assets may remain harmlessly.
-      copyDirectoryContents(stagedPublic, PUBLIC_DIR);
+      if (fs.existsSync(stagedPublic)) {
+        copyDirectoryContents(stagedPublic, PUBLIC_DIR);
+      }
       copyDirectoryContents(stagedDist, DIST_DIR, ["index.html", "build-meta.json"]);
       fs.copyFileSync(stagedIndexPath, indexPath);
 

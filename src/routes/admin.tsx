@@ -27,7 +27,6 @@ import {
   ShieldCheck,
   Trees,
   ChevronDown,
-  GraduationCap,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { authService } from "@/features/auth/services/authService";
@@ -195,12 +194,6 @@ const nav = [
     label: "خيارات المطور والنسخ الاحتياطي",
     icon: Settings,
     permissionKeys: ["page_developer", "system_backup_update", "developer_options", "branch_mgmt"],
-  },
-  {
-    to: "/admin/training",
-    label: "التدريب",
-    icon: GraduationCap,
-    permissionKeys: ["page_training"],
   },
 ];
 
