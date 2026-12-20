@@ -853,7 +853,10 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.employeeCustodies) ? incoming.employeeCustodies : [],
           new Set(),
           (c: any) => new Date(c?.updated_at || c?.settled_at || c?.created_at || 0).getTime() || 0,
-          { preferLocalOnTie, deletedTimestamps: mergedDeletedEntities.employeeCustodies },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.employeeCustodies,
+          },
         );
 
     const mergedReservations = isAuthoritativeResetOverride
@@ -925,7 +928,10 @@ export function applyIncomingErpPayload(
           Array.isArray(incoming.loans) ? incoming.loans : [],
           new Set(),
           undefined,
-          { preferLocalOnTie },
+          {
+            preferLocalOnTie,
+            deletedTimestamps: mergedDeletedEntities.loans,
+          },
         );
 
     const mergedPayrolls = isAuthoritativeResetOverride
@@ -1921,6 +1927,9 @@ const FINANCIAL_SYNC_KEYS = new Set<string>([
   "treasuries",
   "treasuryTransactions",
   "vouchers",
+  "employeeCustodies",
+  "loans",
+  "payrolls",
   "journalEntries",
   "deletedJournalEntries",
   "suppliers",
@@ -1959,6 +1968,11 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
   isApplyingRemoteState = true;
   try {
     const state = erpStore.getState() as any;
+    // Keep a newer local financial edit when its matching outbox item is still waiting
+    // for Vercel acknowledgement. A later remote revision is still allowed to win.
+    const pendingLocalEntityKeys = new Set(
+      getOutboxChanges().map((item) => `${item.entityType}::${item.entityId}`),
+    );
     const warehousePatch: Record<string, any> = {};
     let warehouseBase: ReturnType<typeof localWarehouseStore.getSyncSnapshot> | null = null;
     let localOrders: any[] | null = null;
@@ -2141,8 +2155,9 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         });
       } else if (payload && typeof payload === "object") {
         const existingDelTs = Number(colDeleted[entityId] || 0);
-        const incomingTs = Number(payload.updated_at_ms || payload._updatedAt || 0);
-        if (existingDelTs > 0 && incomingTs > 0 && incomingTs <= existingDelTs) {
+        const payloadTs = extractRecordTimestamp(payload);
+        const incomingTs = payloadTs || Date.parse(String(chg.timestamp || "")) || 0;
+        if (existingDelTs > 0 && (!incomingTs || incomingTs <= existingDelTs)) {
           continue;
         }
         const safePayload =
@@ -2164,7 +2179,17 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
           return recId === entityId;
         });
         if (idx >= 0) {
-          list[idx] = { ...list[idx], ...safePayload };
+          const existing = list[idx];
+          const existingTs = extractRecordTimestamp(existing);
+          const safePayloadTs =
+            extractRecordTimestamp(safePayload) || Date.parse(String(chg.timestamp || "")) || 0;
+          const hasPendingLocalEdit = pendingLocalEntityKeys.has(`${entityType}::${entityId}`);
+          const keepLocal =
+            existingTs > safePayloadTs ||
+            (existingTs === safePayloadTs && hasPendingLocalEdit);
+          list[idx] = keepLocal
+            ? { ...safePayload, ...existing }
+            : { ...existing, ...safePayload };
         } else {
           list.push(safePayload);
         }
