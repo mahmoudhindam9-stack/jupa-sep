@@ -855,9 +855,9 @@ function LoginPage() {
     localStorage.setItem("remember_me", rememberMe ? "true" : "false");
     let hostedAuthUnavailable = false;
 
-    const persistRememberedCredentials = () => {
+    const persistRememberedCredentials = (canonicalUsername = username.trim()) => {
       if (rememberMe) {
-        localStorage.setItem("restocash_saved_username", username.trim());
+        localStorage.setItem("restocash_saved_username", canonicalUsername);
         localStorage.removeItem("restocash_saved_password");
       } else {
         localStorage.removeItem("restocash_saved_username");
@@ -952,7 +952,7 @@ function LoginPage() {
         }
         sessionStorage.setItem("restocash_auth_user", activeEmail);
         sessionStorage.setItem("restocash_user_role", activeRole);
-        persistRememberedCredentials();
+        persistRememberedCredentials(activeUsername);
         const statePermissions = erpStore.getState().userPermissions;
         const hasExplicitMap = (p: any): p is Record<string, boolean> =>
           Boolean(p && typeof p === "object" && Object.keys(p).length > 0);
@@ -1131,7 +1131,7 @@ function LoginPage() {
           }
           sessionStorage.setItem("restocash_auth_user", activeEmail);
           sessionStorage.setItem("restocash_user_role", activeRole);
-          persistRememberedCredentials();
+          persistRememberedCredentials(activeUsername);
           const mergedPerms =
             (hasAnyEnabledPermission(existingLocal?.permissions) ? existingLocal?.permissions : null) ||
             (hasAnyEnabledPermission(profile.permissions) ? profile.permissions : null);
