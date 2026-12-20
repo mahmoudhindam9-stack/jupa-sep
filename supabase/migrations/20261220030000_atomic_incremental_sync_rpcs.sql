@@ -298,12 +298,13 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'delta-batch-too-large');
   END IF;
 
-  -- Check admin role directly inside PostgreSQL (never trust client flags)
+  -- Check admin role directly inside PostgreSQL (never trust client flags).
+  -- Reads optional `is_active` safely via `to_jsonb(p)` because legacy schemas omit it.
   SELECT EXISTS (
-    SELECT 1 FROM public.profiles
-    WHERE id = v_user_id
-      AND COALESCE(is_active, true) = true
-      AND lower(btrim(COALESCE(role, ''))) IN ('admin', 'super_admin', 'owner', 'general_manager', 'manager')
+    SELECT 1 FROM public.profiles AS p
+    WHERE p.id = v_user_id
+      AND COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true) = true
+      AND lower(btrim(COALESCE(p.role, ''))) IN ('admin', 'super_admin', 'owner', 'general_manager', 'manager')
   ) INTO v_is_admin;
 
   -- Lock global_erp_state row for the duration of this transaction (atomic CAS + delta log)
@@ -497,8 +498,8 @@ BEGIN
               NULLIF(v_item ->> '_updatedAt', '')::numeric,
               0
             );
-            -- Enforce record-level conflict safety: never let an older payload clobber a newer record
-            IF p_base_revision IS NOT NULL AND p_base_revision < v_cloud_rev AND v_existing_ts > 0 AND v_incoming_ts > 0 AND v_incoming_ts < v_existing_ts THEN
+            -- Enforce record-level conflict safety: never let an older or untimestamped payload from a stale revision clobber a newer record
+            IF p_base_revision IS NOT NULL AND p_base_revision < v_cloud_rev AND v_existing_ts > 0 AND (v_incoming_ts = 0 OR v_incoming_ts < v_existing_ts) THEN
               v_conflicts := v_conflicts || jsonb_build_object(
                 'changeId', v_change_id, 'entityType', v_entity_type, 'entityId', v_entity_id, 'reason', 'record-newer-on-server'
               );

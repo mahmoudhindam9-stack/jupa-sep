@@ -29,7 +29,7 @@ concurrency:
 jobs:
   publish-app-only:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -47,8 +47,18 @@ jobs:
             npm install --no-audit --no-fund
           fi
 
-      - name: Run TypeScript check
-        run: npm run typecheck
+      - name: Validate offline shell, desktop updater, and build tooling syntax
+        run: |
+          node --check installer/run-local-server.mjs
+          node --check public/sw.js
+          node --check scripts/build-complete.js
+          node --check scripts/publish-app-only-update.mjs
+          ! grep -q "/api/check-update" installer/launch-windows.ps1
+          ! grep -q "/api/check-update" installer/launch-linux.sh
+          ! grep -q "git reset --hard" installer/run-local-server.mjs
+
+      - name: Verify production data-retention safeguards
+        run: npm run verify:data-retention
 
       - name: Run sync, updater, and accounting integrity tests
         run: >-
@@ -58,13 +68,23 @@ jobs:
           src/shared/services/voucherCategoryAndContract.test.ts
           src/shared/services/centralSyncAndAccountingAudit.test.ts
           src/shared/services/desktopSyncAndUpdate.test.ts
+          src/shared/services/appSyncConflictSafety.test.ts
           src/shared/services/productionGoLiveReset.test.ts
+          src/shared/services/mallContractAndAccountSearch.test.ts
+          src/shared/services/employeeCustody.test.ts
+          src/shared/services/financialGuards.test.ts
+          src/shared/services/tableOrdersStoreOfflineQueue.test.ts
+          src/shared/services/vercelBrowserUpdate.test.ts
 
-      - name: Verify data retention safeguards
-        run: npm run verify:data-retention
-
-      - name: Build frontend-only bundle
+      - name: Build frontend-only bundle (generates TanStack route tree and offline manifest)
         run: npm run build
+
+      - name: Verify offline precache manifest generated
+        run: |
+          node -e 'const fs=require("node:fs");const p="dist/offline-precache.json";if(!fs.existsSync(p))throw new Error("offline-precache.json was not generated");const m=JSON.parse(fs.readFileSync(p,"utf8"));if(!Array.isArray(m.assets)||!m.assets.some(x=>x.endsWith(".js"))||!m.assets.some(x=>x.endsWith(".css")))throw new Error("Offline app bundle manifest is incomplete");console.log("Offline precache assets:",m.assets.length)'
+
+      - name: TypeScript typecheck (after route tree generation)
+        run: npm run typecheck
 
       - name: Generate SHA-256 app-only manifest
         run: node scripts/publish-app-only-update.mjs
@@ -79,18 +99,31 @@ jobs:
             dist/offline-precache.json
           retention-days: 30
 
+      - name: Verify required publishing configuration exists (without exposing values)
+        env:
+          VERCEL_UPDATE_ENDPOINT: ${{ vars.VERCEL_UPDATE_ENDPOINT }}
+          APP_UPDATE_SIGNING_SECRET_SET: ${{ secrets.APP_UPDATE_SIGNING_SECRET != '' }}
+        run: |
+          MISSING=0
+          if [ -z "${VERCEL_UPDATE_ENDPOINT}" ]; then
+            echo "::error::Missing GitHub Actions repository variable: VERCEL_UPDATE_ENDPOINT (expected https://jupa-sep.vercel.app/api/update/publish)"
+            MISSING=1
+          elif [ "${VERCEL_UPDATE_ENDPOINT}" != "https://jupa-sep.vercel.app/api/update/publish" ]; then
+            echo "::error::VERCEL_UPDATE_ENDPOINT must point to https://jupa-sep.vercel.app/api/update/publish"
+            MISSING=1
+          fi
+          if [ "${APP_UPDATE_SIGNING_SECRET_SET}" != "true" ]; then
+            echo "::error::Missing GitHub Actions repository secret: APP_UPDATE_SIGNING_SECRET (configure a rotated secret matching Vercel)"
+            MISSING=1
+          fi
+          if [ "${MISSING}" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Publishing configuration verified (endpoint matches jupa-sep production; signing secret is configured)."
+
       - name: Publish signed frontend-only update to Vercel central gateway
-        if: env.VERCEL_UPDATE_ENDPOINT != '' && env.APP_UPDATE_SIGNING_SECRET != ''
         env:
           VERCEL_UPDATE_ENDPOINT: ${{ vars.VERCEL_UPDATE_ENDPOINT }}
           APP_UPDATE_SIGNING_SECRET: ${{ secrets.APP_UPDATE_SIGNING_SECRET }}
           UPDATE_CHANNEL: stable
         run: node scripts/publish-app-only-update.mjs --publish
-
-      - name: Warn if central update variable or secret is not yet configured
-        if: env.VERCEL_UPDATE_ENDPOINT == '' || env.APP_UPDATE_SIGNING_SECRET == ''
-        env:
-          VERCEL_UPDATE_ENDPOINT: ${{ vars.VERCEL_UPDATE_ENDPOINT }}
-          APP_UPDATE_SIGNING_SECRET: ${{ secrets.APP_UPDATE_SIGNING_SECRET }}
-        run: |
-          echo "::warning::Set GitHub Actions variable VERCEL_UPDATE_ENDPOINT=https://jupa-sep.vercel.app/api/update/publish and secret APP_UPDATE_SIGNING_SECRET to publish automatically."

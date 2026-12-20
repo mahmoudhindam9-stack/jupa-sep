@@ -1465,41 +1465,46 @@ export async function pushGlobalErpStateToSupabase(
     );
     payload._updatedAt = nextStateUpdatedAt;
 
-    // Preferred path: centralized Vercel sync API gateway (/api/sync)
-    if (session.access_token) {
+    // Centralized Vercel sync API gateway (/api/sync): NEVER fall back to direct
+    // device-to-Supabase writes when the gateway URL is configured.
+    const centralGatewayUrl = resolveCentralSyncGatewayUrl();
+    if (centralGatewayUrl) {
+      if (!session.access_token) {
+        return { ok: false, conflict: false, reason: "missing-session-token" };
+      }
       const gatewayResult = await pushViaCentralSyncGateway({
         accessToken: session.access_token,
         baseRevision: remoteGlobalRowExists ? lastRemoteGlobalUpdatedAt || null : null,
         clientResetEpoch: Number(payload.productionResetEpoch || 0),
         state: payload,
       });
-      if (!gatewayResult.gatewayUnavailable) {
-        if (gatewayResult.ok) {
-          lastRemoteGlobalUpdatedAt = String(gatewayResult.updatedAt || gatewayResult.serverTime || new Date().toISOString());
-          lastRemoteGlobalStateUpdatedAt = nextStateUpdatedAt;
-          remoteGlobalRowExists = true;
-          hasConfirmedRemoteSnapshot = true;
-          lastPushedGlobalFingerprint = fingerprint;
-          const currentFingerprint = computePayloadFingerprint(buildCompactErpPayload());
-          hasLocalUnsyncedMutation = currentFingerprint !== fingerprint;
-          if (hasLocalUnsyncedMutation) {
-            setPendingOfflineChanges(true);
-          }
-          return { ok: true, conflict: false };
+      if (gatewayResult.ok) {
+        lastRemoteGlobalUpdatedAt = String(gatewayResult.updatedAt || gatewayResult.serverTime || new Date().toISOString());
+        lastRemoteGlobalStateUpdatedAt = nextStateUpdatedAt;
+        remoteGlobalRowExists = true;
+        hasConfirmedRemoteSnapshot = true;
+        lastPushedGlobalFingerprint = fingerprint;
+        const currentFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+        hasLocalUnsyncedMutation = currentFingerprint !== fingerprint;
+        if (hasLocalUnsyncedMutation) {
+          setPendingOfflineChanges(true);
         }
-        // If server rejected due to a newer reset epoch, immediately hydrate authoritative cloud state
-        if (gatewayResult.reason === "stale-reset-epoch" && gatewayResult.state) {
-          applyIncomingErpPayload(gatewayResult.state);
-          lastRemoteGlobalUpdatedAt = String(gatewayResult.updatedAt || "");
-          remoteGlobalRowExists = true;
-          hasConfirmedRemoteSnapshot = true;
-        }
-        return {
-          ok: false,
-          conflict: Boolean(gatewayResult.conflict),
-          reason: gatewayResult.reason || gatewayResult.error || "central-gateway-push-failed",
-        };
+        return { ok: true, conflict: false };
       }
+      // If server rejected due to a newer reset epoch, immediately hydrate authoritative cloud state
+      if (gatewayResult.reason === "stale-reset-epoch" && gatewayResult.state) {
+        applyIncomingErpPayload(gatewayResult.state);
+        lastRemoteGlobalUpdatedAt = String(gatewayResult.updatedAt || "");
+        remoteGlobalRowExists = true;
+        hasConfirmedRemoteSnapshot = true;
+      }
+      return {
+        ok: false,
+        conflict: Boolean(gatewayResult.conflict),
+        reason: gatewayResult.gatewayUnavailable
+          ? "central-gateway-unavailable"
+          : gatewayResult.reason || gatewayResult.error || "central-gateway-push-failed",
+      };
     }
 
     const priorRevisionMs = lastRemoteGlobalUpdatedAt
@@ -1600,12 +1605,23 @@ export async function pullGlobalErpStateFromSupabase(
   options?: { force?: boolean },
 ): Promise<GlobalPullResult> {
   try {
-    // Preferred path: centralized Vercel sync API gateway (/api/sync)
-    try {
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      if (session?.access_token) {
+    // Centralized Vercel sync API gateway (/api/sync): NEVER fall back to direct
+    // device-to-Supabase reads when the gateway URL is configured.
+    const centralGatewayUrl = resolveCentralSyncGatewayUrl();
+    if (centralGatewayUrl) {
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (!session?.access_token) {
+          return {
+            ok: false,
+            applied: false,
+            exists: false,
+            updatedAt: null,
+            reason: "missing-session",
+          };
+        }
         const localEpoch = Number((erpStore.getState() as any)?.productionResetEpoch || 0);
         const gatewayPull = await pullViaCentralSyncGateway({
           accessToken: session.access_token,
@@ -1615,57 +1631,72 @@ export async function pullGlobalErpStateFromSupabase(
               : null,
           sinceEpoch: localEpoch,
         });
-        if (!gatewayPull.gatewayUnavailable) {
-          if (!gatewayPull.ok) {
-            hasConfirmedRemoteSnapshot = false;
-            remoteGlobalRowExists = null;
-            return {
-              ok: false,
-              applied: false,
-              exists: false,
-              updatedAt: null,
-              reason: gatewayPull.error || "central-gateway-read-failed",
-            };
-          }
-          if (!gatewayPull.exists) {
-            remoteGlobalRowExists = false;
-            lastRemoteGlobalUpdatedAt = "";
-            hasConfirmedRemoteSnapshot = true;
-            return { ok: true, applied: false, exists: false, updatedAt: null };
-          }
-          if (gatewayPull.upToDate) {
-            return {
-              ok: true,
-              applied: false,
-              exists: true,
-              updatedAt: gatewayPull.updatedAt || lastRemoteGlobalUpdatedAt,
-            };
-          }
-          if (gatewayPull.state && typeof gatewayPull.state === "object") {
-            const revision = gatewayPull.updatedAt ? String(gatewayPull.updatedAt) : "";
-            const parsedStateUpdatedAt = Number(gatewayPull.state?._updatedAt);
-            lastRemoteGlobalStateUpdatedAt =
-              Number.isFinite(parsedStateUpdatedAt) && parsedStateUpdatedAt > 0
-                ? parsedStateUpdatedAt
-                : 0;
-            const applied = applyIncomingErpPayload(gatewayPull.state);
-            remoteGlobalRowExists = true;
-            lastRemoteGlobalUpdatedAt = revision;
-            hasConfirmedRemoteSnapshot = true;
-            if (applied && !hasLocalUnsyncedMutation) {
-              lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
-            }
-            return {
-              ok: true,
-              applied,
-              exists: true,
-              updatedAt: revision || null,
-            };
-          }
+        if (!gatewayPull.ok || gatewayPull.gatewayUnavailable) {
+          hasConfirmedRemoteSnapshot = false;
+          remoteGlobalRowExists = null;
+          return {
+            ok: false,
+            applied: false,
+            exists: false,
+            updatedAt: null,
+            reason: gatewayPull.gatewayUnavailable
+              ? "central-gateway-unavailable"
+              : gatewayPull.error || "central-gateway-read-failed",
+          };
         }
+        if (!gatewayPull.exists) {
+          remoteGlobalRowExists = false;
+          lastRemoteGlobalUpdatedAt = "";
+          hasConfirmedRemoteSnapshot = true;
+          return { ok: true, applied: false, exists: false, updatedAt: null };
+        }
+        if (gatewayPull.upToDate) {
+          return {
+            ok: true,
+            applied: false,
+            exists: true,
+            updatedAt: gatewayPull.updatedAt || lastRemoteGlobalUpdatedAt,
+          };
+        }
+        if (gatewayPull.state && typeof gatewayPull.state === "object") {
+          const revision = gatewayPull.updatedAt ? String(gatewayPull.updatedAt) : "";
+          const parsedStateUpdatedAt = Number(gatewayPull.state?._updatedAt);
+          lastRemoteGlobalStateUpdatedAt =
+            Number.isFinite(parsedStateUpdatedAt) && parsedStateUpdatedAt > 0
+              ? parsedStateUpdatedAt
+              : 0;
+          const applied = applyIncomingErpPayload(gatewayPull.state);
+          remoteGlobalRowExists = true;
+          lastRemoteGlobalUpdatedAt = revision;
+          hasConfirmedRemoteSnapshot = true;
+          if (applied && !hasLocalUnsyncedMutation) {
+            lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+          }
+          return {
+            ok: true,
+            applied,
+            exists: true,
+            updatedAt: revision || null,
+          };
+        }
+        return {
+          ok: false,
+          applied: false,
+          exists: true,
+          updatedAt: null,
+          reason: "central-gateway-empty-state",
+        };
+      } catch (err: any) {
+        hasConfirmedRemoteSnapshot = false;
+        remoteGlobalRowExists = null;
+        return {
+          ok: false,
+          applied: false,
+          exists: false,
+          updatedAt: null,
+          reason: String(err?.message || "central-gateway-unavailable"),
+        };
       }
-    } catch {
-      // Fall through to direct revision-guarded Supabase read when gateway is unavailable
     }
 
     // The metadata shortcut is valid only after this client has confirmed a full cloud read.
@@ -3269,6 +3300,14 @@ export function createAppSync(queryClient: QueryClient) {
           return;
         }
         void syncNowWithCloud();
+      })
+      // Lightweight app-only update notification forwarded to the lifecycle updater
+      .on("broadcast", { event: "app_update_available" }, ({ payload }) => {
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("restocash-app-update-available", { detail: payload || {} }),
+          );
+        }
       })
       // Backward compatibility for older peers sending `erp_sync` (never re-broadcasts!)
       .on("broadcast", { event: "erp_sync" }, ({ payload }) => {

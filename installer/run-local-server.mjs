@@ -239,6 +239,49 @@ function readLocalVersion() {
   return String(pkg?.version || "0.0.0").trim();
 }
 
+function readDesktopRuntimeInfo() {
+  const isPortable =
+    process.env.RESTOCASH_IS_PORTABLE === "1" ||
+    Boolean(String(process.env.PORTABLE_EXECUTABLE_FILE || "").trim());
+  let electronRuntimeVersion = String(process.env.RESTOCASH_ELECTRON_VERSION || "").trim();
+  if (!electronRuntimeVersion) {
+    const candidates = [
+      path.join(BASE_APP_DIR, "installer", "desktop-shell", "package.json"),
+      path.join(ROOT_DIR, "installer", "desktop-shell", "package.json"),
+    ];
+    for (const candidate of candidates) {
+      try {
+        if (!fs.existsSync(candidate)) continue;
+        const desktopPkg = JSON.parse(fs.readFileSync(candidate, "utf8"));
+        const raw =
+          desktopPkg?.devDependencies?.electron ||
+          desktopPkg?.dependencies?.electron ||
+          "";
+        if (raw) {
+          electronRuntimeVersion = String(raw).trim().replace(/^[\^~>=<]+/, "");
+          break;
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+  const runtimeKind =
+    IS_PACKAGED && process.platform === "win32"
+      ? isPortable
+        ? "windows-portable-exe"
+        : "windows-setup-exe"
+      : process.platform === "linux"
+        ? "linux-desktop"
+        : "desktop-local";
+  return {
+    isPortable,
+    electronRuntimeVersion: electronRuntimeVersion || null,
+    runtimeKind,
+    platform: process.platform,
+  };
+}
+
 function getInitialBuildId() {
   try {
     const metaFile = path.join(DIST_DIR, "build-meta.json");
@@ -1661,6 +1704,7 @@ function handleHttpRequest(req, res) {
   if (urlPath === "/api/health") {
     const activeAppDir = resolveActiveDistDir();
     const installedOverlayManifest = readOverlayManifest();
+    const runtimeInfo = readDesktopRuntimeInfo();
     res.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
@@ -1671,6 +1715,10 @@ function handleHttpRequest(req, res) {
         app: "Restocash ERP",
         mode: IS_PACKAGED ? "windows-exe" : "offline-desktop",
         packaged: IS_PACKAGED,
+        isPortable: runtimeInfo.isPortable,
+        runtimeKind: runtimeInfo.runtimeKind,
+        platform: runtimeInfo.platform,
+        electronRuntimeVersion: runtimeInfo.electronRuntimeVersion,
         port: PORT,
         version: readLocalVersion(),
         appUpdateVersion: installedOverlayManifest?.version || readLocalVersion(),

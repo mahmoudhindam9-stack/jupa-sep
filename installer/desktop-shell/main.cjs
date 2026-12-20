@@ -114,6 +114,8 @@ function spawnLocalServerProcess() {
     RESTOCASH_PORT: String(PORT),
     RESTOCASH_PARENT_PID: String(process.pid),
     RESTOCASH_EXECUTABLE_PATH: process.execPath,
+    RESTOCASH_ELECTRON_VERSION: String(process.versions?.electron || ""),
+    RESTOCASH_IS_PORTABLE: process.env.PORTABLE_EXECUTABLE_FILE ? "1" : "0",
   };
 
   const child = spawn(process.execPath, [SERVER_SCRIPT], {

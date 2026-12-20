@@ -679,3 +679,356 @@ export function subscribeToAppUpdateNotifications(params: {
     clearInterval(timer);
   };
 }
+
+export const APP_UPDATE_REALTIME_EVENT = "restocash-app-update-available";
+
+export interface UpdateRuntimeEnvironment {
+  kind:
+    | "vercel-web"
+    | "desktop-installed"
+    | "desktop-portable"
+    | "desktop-linux"
+    | "dev-preview";
+  isDesktopLocal: boolean;
+  isPortable: boolean;
+  applySupported: boolean;
+  currentVersion: string;
+  currentBuildId: string;
+  currentRuntimeVersion?: string;
+  pendingHealthCheck: boolean;
+  portableNote?: string;
+}
+
+function isPreviewOrTestHostname(hostname: string): boolean {
+  const host = String(hostname || "").toLowerCase();
+  return (
+    host.includes("ais-dev-") ||
+    host.includes("ais-pre-") ||
+    host.endsWith(".run.app") ||
+    host.endsWith(".webcontainer.io")
+  );
+}
+
+/**
+ * Probes the current runtime environment so the updater behaves accurately on:
+ * - Hosted Vercel website (`vercel-web`)
+ * - Installed Windows EXE (`desktop-installed`)
+ * - Portable Windows EXE (`desktop-portable`, with clear runtime limitations note)
+ * - Linux desktop installation (`desktop-linux`)
+ * - AI Studio / preview sandboxes (`dev-preview`, no automatic checks or reloads)
+ */
+export async function detectUpdateRuntimeEnvironment(params?: {
+  fallbackVersion?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<UpdateRuntimeEnvironment> {
+  const fallbackVersion = String(params?.fallbackVersion || "0.0.0").trim();
+  if (typeof window === "undefined") {
+    return {
+      kind: "dev-preview",
+      isDesktopLocal: false,
+      isPortable: false,
+      applySupported: false,
+      currentVersion: fallbackVersion,
+      currentBuildId: "",
+      pendingHealthCheck: false,
+    };
+  }
+
+  const host = String(window.location?.hostname || "").toLowerCase();
+  if (isPreviewOrTestHostname(host)) {
+    return {
+      kind: "dev-preview",
+      isDesktopLocal: false,
+      isPortable: false,
+      applySupported: false,
+      currentVersion: fallbackVersion,
+      currentBuildId: "",
+      pendingHealthCheck: false,
+    };
+  }
+
+  if (host === "jupa-sep.vercel.app" || host.endsWith(".jupa-sep.vercel.app")) {
+    let buildId = "";
+    let version = fallbackVersion;
+    const fetchFn = params?.fetchImpl || fetch;
+    try {
+      const metaResp = await fetchFn("/build-meta.json", { cache: "no-store" });
+      if (metaResp.ok) {
+        const meta = (await metaResp.json()) as any;
+        if (meta?.buildId) buildId = String(meta.buildId);
+        if (meta?.version) version = String(meta.version);
+      }
+    } catch {
+      // ignore
+    }
+    return {
+      kind: "vercel-web",
+      isDesktopLocal: false,
+      isPortable: false,
+      applySupported: false,
+      currentVersion: version,
+      currentBuildId: buildId,
+      pendingHealthCheck: false,
+    };
+  }
+
+  // Local desktop servers (Installed Windows EXE, Portable Windows EXE, Linux desktop)
+  if (host === "127.0.0.1" || host === "localhost") {
+    const fetchFn = params?.fetchImpl || fetch;
+    try {
+      const resp = await fetchFn("/api/health", { cache: "no-store" });
+      if (resp.ok) {
+        const health = (await resp.json()) as any;
+        if (health?.ok && health?.app === "Restocash ERP") {
+          const isPortable = Boolean(health.isPortable);
+          const runtimeKind = String(health.runtimeKind || "");
+          const kind = isPortable
+            ? "desktop-portable"
+            : runtimeKind === "linux-desktop" || health.platform === "linux"
+              ? "desktop-linux"
+              : "desktop-installed";
+          return {
+            kind,
+            isDesktopLocal: true,
+            isPortable,
+            applySupported: true,
+            currentVersion: String(health.appUpdateVersion || health.version || fallbackVersion),
+            currentBuildId: String(health.buildId || ""),
+            currentRuntimeVersion: health.electronRuntimeVersion
+              ? String(health.electronRuntimeVersion)
+              : undefined,
+            pendingHealthCheck: Boolean(health.pendingHealthCheck),
+            portableNote: isPortable
+              ? "تحديثات الواجهة تُحفظ خارج ملف Portable EXE في مجلد البيانات الدائم (~/.restocash-erp-data/app-updates/)؛ ولا يتطلب تنزيل EXE كامل إلا عند تحديث محرك Electron أو الملفات التنفيذية."
+              : undefined,
+          };
+        }
+      }
+    } catch {
+      // Not a managed desktop server (e.g. plain Vite dev server)
+    }
+  }
+
+  return {
+    kind: "dev-preview",
+    isDesktopLocal: false,
+    isPortable: false,
+    applySupported: false,
+    currentVersion: fallbackVersion,
+    currentBuildId: "",
+    pendingHealthCheck: false,
+  };
+}
+
+/**
+ * Connects automatic frontend-only updates into the live application startup
+ * lifecycle for hosted Vercel web, installed Windows EXE, portable Windows EXE,
+ * and Linux desktop installations.
+ *
+ * - Confirms pending overlay health immediately on desktop boot (clearing auto-rollback).
+ * - Listens to Supabase Realtime `app_update_available` broadcasts forwarded from
+ *   the existing `restocash-live-sync` channel (`APP_UPDATE_REALTIME_EVENT`).
+ * - Falls back to reliable periodic polling against `/api/update/manifest`.
+ * - Never polls GitHub directly, never force-reloads over active work, and never
+ *   modifies local business data, outbox entries, or Electron runtime binaries.
+ */
+export function startAppOnlyUpdateLifecycle(options: {
+  fallbackVersion: string;
+  getPendingOutboxCount: () => number;
+  hasActiveFinancialTransaction?: () => boolean;
+  hasUnsavedDraft?: () => boolean;
+  pollIntervalMs?: number;
+  initialDelayMs?: number;
+  onNotify?: (info: {
+    status: UpdateLifecycleStatus;
+    version?: string | null;
+    message: string;
+    requiresFullInstaller?: boolean;
+    portableNote?: string;
+    applyNow?: () => void;
+    reloadNow?: () => void;
+  }) => void;
+  fetchImpl?: typeof fetch;
+}): () => void {
+  if (typeof window === "undefined") return () => {};
+  const fetchFn = options.fetchImpl || fetch;
+  const pollIntervalMs = Math.max(60_000, options.pollIntervalMs ?? 10 * 60 * 1000);
+  const initialDelayMs = Math.max(0, options.initialDelayMs ?? 6_000);
+
+  let disposed = false;
+  let inFlight = false;
+  let envInfo: UpdateRuntimeEnvironment | null = null;
+  let lastNotifiedBuildId = "";
+  let deferredCheckNeeded = false;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let initTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const defaultActiveTxCheck = () => {
+    try {
+      if (typeof document === "undefined") return false;
+      return Boolean(document.querySelector('[data-active-financial-tx="true"], [role="dialog"] form'));
+    } catch {
+      return false;
+    }
+  };
+
+  const evaluateSafety = (): SafeApplyContext => ({
+    isOnline: typeof navigator === "undefined" ? true : navigator.onLine !== false,
+    pendingOutboxCount: Math.max(0, Number(options.getPendingOutboxCount?.() || 0)),
+    hasActiveFinancialTransaction: Boolean(
+      options.hasActiveFinancialTransaction
+        ? options.hasActiveFinancialTransaction()
+        : defaultActiveTxCheck(),
+    ),
+    hasUnsavedDraft: Boolean(options.hasUnsavedDraft?.()),
+  });
+
+  const runUpdateCheck = async (reason: string) => {
+    if (disposed || inFlight) return;
+    if (!envInfo) {
+      envInfo = await detectUpdateRuntimeEnvironment({
+        fallbackVersion: options.fallbackVersion,
+        fetchImpl: fetchFn,
+      });
+    }
+    if (disposed || envInfo.kind === "dev-preview") return;
+
+    // On desktop boot, confirm health of any freshly applied overlay immediately
+    if (envInfo.isDesktopLocal && envInfo.pendingHealthCheck) {
+      const confirmed = await confirmLocalAppUpdateHealth(
+        "/api/app-update/confirm-health",
+        fetchFn,
+      );
+      if (confirmed) {
+        envInfo.pendingHealthCheck = false;
+      }
+    }
+
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      deferredCheckNeeded = true;
+      return;
+    }
+
+    inFlight = true;
+    try {
+      const result = await checkCentralUpdateManifest({
+        currentVersion: envInfo.currentVersion,
+        currentBuildId: envInfo.currentBuildId,
+        currentRuntimeVersion: envInfo.currentRuntimeVersion,
+        fetchImpl: fetchFn,
+      });
+      if (disposed || !result.ok || !result.updateAvailable || !result.manifest) return;
+
+      const manifest = result.manifest;
+
+      if (result.requiresFullInstaller) {
+        if (lastNotifiedBuildId !== manifest.buildId) {
+          lastNotifiedBuildId = manifest.buildId;
+          options.onNotify?.({
+            status: "full-installer-required",
+            version: manifest.version,
+            requiresFullInstaller: true,
+            portableNote: envInfo.portableNote,
+            message:
+              result.fullInstallerReason ||
+              `الإصدار ${manifest.version} يتطلب تحميل مثبت سطح المكتب الكامل لأن التحديث التلقائي يقتصر على ملفات الواجهة فقط.`,
+          });
+        }
+        return;
+      }
+
+      // Desktop runtimes (Installed Windows EXE, Portable EXE, Linux desktop)
+      if (envInfo.applySupported) {
+        const safetyContext = evaluateSafety();
+        const safe = isSafeToApplyUpdate(safetyContext);
+        if (!safe.safe) {
+          deferredCheckNeeded = true;
+          emitUpdateStatus("deferred", {
+            version: manifest.version,
+            buildId: manifest.buildId,
+            message: `${reason}:${safe.reason}`,
+          });
+          return;
+        }
+        deferredCheckNeeded = false;
+        const applied = await stageAndApplyAppOnlyUpdate({
+          manifest,
+          currentRuntimeVersion: envInfo.currentRuntimeVersion,
+          safetyContext,
+          fetchImpl: fetchFn,
+        });
+        if (applied.ok && applied.applied) {
+          envInfo.currentVersion = manifest.version;
+          envInfo.currentBuildId = manifest.buildId;
+          lastNotifiedBuildId = manifest.buildId;
+          options.onNotify?.({
+            status: "updated",
+            version: manifest.version,
+            portableNote: envInfo.portableNote,
+            message: `تم تنزيل وتثبيت تحديث الواجهة v${manifest.version} بأمان دون إعادة تحميل ملف EXE أو المساس ببياناتك المحلية. أعد تحميل الصفحة عند الانتهاء من عملك لتفعيله.`,
+            reloadNow: () => {
+              if (typeof window !== "undefined") window.location.reload();
+            },
+          });
+        }
+        return;
+      }
+
+      // Hosted Vercel website: notify cleanly without interrupting active transactions
+      if (lastNotifiedBuildId !== manifest.buildId) {
+        lastNotifiedBuildId = manifest.buildId;
+        const safe = isSafeToApplyUpdate(evaluateSafety());
+        options.onNotify?.({
+          status: safe.safe ? "available" : "deferred",
+          version: manifest.version,
+          message: `يتوفر تحديث جديد للواجهة (v${manifest.version}). يمكنك إعادة التحميل عندما تكون جاهزاً دون فقدان أي بيانات.`,
+          reloadNow: () => {
+            if (typeof window !== "undefined") window.location.reload();
+          },
+        });
+      }
+    } finally {
+      inFlight = false;
+    }
+  };
+
+  const onRealtimeBroadcast = (event: Event) => {
+    const detail = (event as CustomEvent)?.detail;
+    const notifiedBuildId = String(detail?.buildId || "").trim();
+    if (envInfo && notifiedBuildId && notifiedBuildId === envInfo.currentBuildId) return;
+    void runUpdateCheck("realtime");
+  };
+
+  const onOnline = () => {
+    if (deferredCheckNeeded || !lastNotifiedBuildId) {
+      void runUpdateCheck("online");
+    }
+  };
+
+  const onSyncIdle = () => {
+    if (deferredCheckNeeded && Number(options.getPendingOutboxCount?.() || 0) === 0) {
+      void runUpdateCheck("sync-idle");
+    }
+  };
+
+  window.addEventListener(APP_UPDATE_REALTIME_EVENT, onRealtimeBroadcast);
+  window.addEventListener("online", onOnline);
+  window.addEventListener("restocash-sync-status-changed", onSyncIdle);
+
+  initTimer = setTimeout(() => {
+    void runUpdateCheck("startup");
+  }, initialDelayMs);
+
+  pollTimer = setInterval(() => {
+    void runUpdateCheck("poll");
+  }, pollIntervalMs);
+
+  return () => {
+    disposed = true;
+    if (initTimer !== null) clearTimeout(initTimer);
+    if (pollTimer !== null) clearInterval(pollTimer);
+    window.removeEventListener(APP_UPDATE_REALTIME_EVENT, onRealtimeBroadcast);
+    window.removeEventListener("online", onOnline);
+    window.removeEventListener("restocash-sync-status-changed", onSyncIdle);
+  };
+}

@@ -9,10 +9,14 @@ import {
 } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { Toaster } from "@/components/ui/sonner";
+import { toast } from "sonner";
 import { Chatbot } from "@/components/Chatbot";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { translator } from "../shared/services/translationService";
 import { createAppSync } from "../shared/services/appSync";
+import { getOutboxCount } from "../shared/services/centralSyncClient";
+import { startAppOnlyUpdateLifecycle } from "../shared/services/appOnlyUpdater";
+import { CURRENT_VERSION } from "../shared/config/version";
 import { studioService } from "@/features/developer-studio/services/studioService";
 import { sanitizeStudioDomEditsMap } from "@/features/developer-studio/models/studio.types";
 import { setupVisualPermissionsRuntime } from "../shared/services/visualPermissionsEngine";
@@ -692,12 +696,38 @@ function RootComponent() {
 
     const stopAppSync = createAppSync(queryClient);
     const stopVisualPerms = setupVisualPermissionsRuntime();
+    const stopAppOnlyUpdater = startAppOnlyUpdateLifecycle({
+      fallbackVersion: CURRENT_VERSION,
+      getPendingOutboxCount: () => getOutboxCount(),
+      onNotify: (info) => {
+        if (info.status === "full-installer-required") {
+          toast.warning(info.message, {
+            description: info.portableNote,
+            duration: 12000,
+          });
+          return;
+        }
+        if (info.status === "updated" || info.status === "available") {
+          toast.info(info.message, {
+            description: info.portableNote,
+            duration: 15000,
+            action: info.reloadNow
+              ? {
+                  label: "تحديث الآن",
+                  onClick: info.reloadNow,
+                }
+              : undefined,
+          });
+        }
+      },
+    });
     return () => {
       studioObserver?.disconnect();
       window.removeEventListener("studio_published_updated", publishedHandler);
       window.removeEventListener("studio_legacy_edits_updated", legacyEditsUpdatedHandler);
       window.removeEventListener("storage", storageHandler);
       window.removeEventListener("popstate", routeChangeHandler);
+      stopAppOnlyUpdater?.();
       stopVisualPerms?.();
       stopAppSync?.();
     };

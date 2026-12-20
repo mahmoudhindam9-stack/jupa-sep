@@ -5,14 +5,17 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  APP_UPDATE_REALTIME_EVENT,
   checkCentralUpdateManifest,
   compareSemver,
   computeChangedAssets,
   computeSha256Hex,
+  detectUpdateRuntimeEnvironment,
   getUpdateStatusSnapshot,
   isSafeToApplyUpdate,
   isVersionCompatible,
   stageAndApplyAppOnlyUpdate,
+  startAppOnlyUpdateLifecycle,
   subscribeToAppUpdateNotifications,
   subscribeUpdateStatus,
   verifyAssetHash,
@@ -682,6 +685,169 @@ describe("Centralized App-Only Updater & HMAC Manifest Security", () => {
       expect(uploadedBundle?.[1].bytes.byteLength).toBe(3 * 1024 * 1024);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("10. confirms RootComponent invokes startAppOnlyUpdateLifecycle, appSync forwards Realtime broadcasts with NO direct Supabase fallback, workflow builds before typecheck and fails closed, and SQL migration is strictly additive and schema-safe", () => {
+    const rootSrc = fs.readFileSync(path.resolve("src/routes/__root.tsx"), "utf8");
+    const appSyncSrc = fs.readFileSync(path.resolve("src/shared/services/appSync.ts"), "utf8");
+    const workflowSrc = fs.readFileSync(
+      path.resolve(".github/workflows/publish-app-only-update.yml"),
+      "utf8",
+    );
+    const migrationSrc = fs.readFileSync(
+      path.resolve("supabase/migrations/20261220030000_atomic_incremental_sync_rpcs.sql"),
+      "utf8",
+    );
+    const mainCjsSrc = fs.readFileSync(
+      path.resolve("installer/desktop-shell/main.cjs"),
+      "utf8",
+    );
+    const localServerSrc = fs.readFileSync(
+      path.resolve("installer/run-local-server.mjs"),
+      "utf8",
+    );
+
+    // 1. Real lifecycle wiring in app startup
+    expect(rootSrc).toContain("startAppOnlyUpdateLifecycle(");
+    expect(rootSrc).toContain("stopAppOnlyUpdater?.()");
+    expect(appSyncSrc).toContain(`event: "app_update_available"`);
+    expect(appSyncSrc).toContain(APP_UPDATE_REALTIME_EVENT);
+
+    // 2. No direct Supabase fallback when central gateway is configured
+    expect(appSyncSrc).not.toContain("Fall through to direct revision-guarded Supabase read");
+    expect(appSyncSrc).toContain("central-gateway-unavailable");
+
+    // 3. Desktop runtime metadata exposed for installed, portable, and Linux builds
+    expect(mainCjsSrc).toContain("RESTOCASH_ELECTRON_VERSION");
+    expect(mainCjsSrc).toContain("RESTOCASH_IS_PORTABLE");
+    expect(localServerSrc).toContain("electronRuntimeVersion: runtimeInfo.electronRuntimeVersion");
+    expect(localServerSrc).toContain("isPortable: runtimeInfo.isPortable");
+
+    // 4. Workflow runs build BEFORE typecheck and fails closed when config is missing
+    const buildIdx = workflowSrc.indexOf("run: npm run build");
+    const typecheckIdx = workflowSrc.indexOf("run: npm run typecheck");
+    expect(buildIdx).toBeGreaterThan(-1);
+    expect(typecheckIdx).toBeGreaterThan(buildIdx);
+    expect(workflowSrc).toContain("exit 1");
+    expect(workflowSrc).toContain("https://jupa-sep.vercel.app/api/update/publish");
+    expect(workflowSrc).not.toContain("::warning::Set GitHub Actions variable");
+
+    // 5. SQL migration safety: additive only, resilient optional is_active, strict grants
+    expect(migrationSrc).not.toMatch(/\b(DROP\s+TABLE|TRUNCATE\s+TABLE|DELETE\s+FROM|ALTER\s+TABLE)\b/i);
+    expect(migrationSrc).toContain("to_jsonb(p) ->> 'is_active'");
+    expect(migrationSrc).toContain("REVOKE ALL ON FUNCTION public.apply_erp_sync_deltas");
+    expect(migrationSrc).toContain("GRANT EXECUTE ON FUNCTION public.apply_erp_sync_deltas");
+  });
+
+  it("11. runs startAppOnlyUpdateLifecycle on desktop runtime: confirms health, defers when outbox pending, then applies frontend-only update on Realtime event", async () => {
+    const origLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...origLocation, hostname: "127.0.0.1", reload: vi.fn() },
+    });
+
+    try {
+      const indexHtml = "<html>overlay-v2</html>";
+      const indexHash = sha256(indexHtml);
+      const manifestV2 = makeManifest({
+        version: "1.4.2",
+        buildId: "1.4.2-live",
+        electronRuntimeVersion: "35.0.0",
+        assets: [
+          {
+            path: "index.html",
+            sha256: indexHash,
+            size: indexHtml.length,
+            url: "https://mock-storage.supabase.co/storage/v1/object/public/app-updates/index.html",
+          },
+        ],
+      });
+
+      const calls: string[] = [];
+      const mockFetch = vi.fn(async (input: any, init?: any) => {
+        const urlStr = typeof input === "string" ? input : String(input?.url || input);
+        calls.push(`${String(init?.method || "GET")} ${urlStr}`);
+        if (urlStr === "/api/health") {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              app: "Restocash ERP",
+              isPortable: true,
+              runtimeKind: "windows-portable-exe",
+              platform: "win32",
+              electronRuntimeVersion: "35.0.0",
+              version: "1.4.1",
+              appUpdateVersion: "1.4.1",
+              buildId: "1.4.1-old",
+              pendingHealthCheck: true,
+            }),
+            { status: 200 },
+          );
+        }
+        if (urlStr === "/api/app-update/confirm-health") {
+          return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        }
+        if (urlStr.startsWith("https://jupa-sep.vercel.app/api/update/manifest")) {
+          return new Response(
+            JSON.stringify({
+              ok: true,
+              updateAvailable: true,
+              compatible: true,
+              requiresFullInstaller: false,
+              manifest: manifestV2,
+            }),
+            { status: 200 },
+          );
+        }
+        if (urlStr.startsWith("https://mock-storage.supabase.co/")) {
+          return new Response(indexHtml, { status: 200 });
+        }
+        if (urlStr === "/api/app-update/apply") {
+          return new Response(JSON.stringify({ ok: true, version: "1.4.2" }), { status: 200 });
+        }
+        return new Response("Not Found", { status: 404 });
+      });
+
+      // Verify portable runtime detection carries a clear explanation
+      const detected = await detectUpdateRuntimeEnvironment({
+        fallbackVersion: "1.4.1",
+        fetchImpl: mockFetch as any,
+      });
+      expect(detected.kind).toBe("desktop-portable");
+      expect(detected.isPortable).toBe(true);
+      expect(detected.portableNote).toContain("Portable EXE");
+
+      let pendingOutbox = 2; // Start with unsynced offline changes -> must defer!
+      const notifications: any[] = [];
+      const stop = startAppOnlyUpdateLifecycle({
+        fallbackVersion: "1.4.1",
+        getPendingOutboxCount: () => pendingOutbox,
+        initialDelayMs: 0,
+        fetchImpl: mockFetch as any,
+        onNotify: (info) => notifications.push(info),
+      });
+
+      await new Promise((r) => setTimeout(r, 40));
+      // Must confirm health on boot AND MUST NOT apply while outbox has 2 items
+      expect(calls).toContain("POST /api/app-update/confirm-health");
+      expect(calls.some((c) => c.includes("/api/app-update/apply"))).toBe(false);
+
+      // Flush outbox and simulate Realtime sync-idle -> now safely downloads & applies!
+      pendingOutbox = 0;
+      window.dispatchEvent(new CustomEvent("restocash-sync-status-changed"));
+      await new Promise((r) => setTimeout(r, 50));
+      stop();
+
+      expect(calls.some((c) => c === "POST /api/app-update/apply")).toBe(true);
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0].status).toBe("updated");
+      expect(notifications[0].portableNote).toContain("Portable EXE");
+    } finally {
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        value: origLocation,
+      });
     }
   });
 });
