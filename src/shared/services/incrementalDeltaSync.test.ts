@@ -1305,4 +1305,176 @@ describe("treasury cleanup epoch monotonic delta safety", () => {
     expect(migration).not.toContain("DROP TRIGGER");
     expect(migration).not.toContain("DROP FUNCTION");
   });
+
+describe("financial record timestamp conflict safety", () => {
+  let harness: ReturnType<typeof createInMemoryGatewayHarness>;
+
+  beforeEach(() => {
+    localStorage.clear();
+    erpStore.state = erpStore.getDefaultState();
+    resetCloudSyncCaches();
+    clearEntityHashBaseline();
+    clearOutboxChanges();
+    resetSyncMetrics();
+    process.env.SUPABASE_URL = "https://myqtvbfibvgxkqwxvuru.supabase.co";
+    process.env.SUPABASE_ANON_KEY = "test-anon-key";
+    setCentralSyncGatewayOverrideForTesting("https://jupa-sep.vercel.app/api/sync");
+    harness = createInMemoryGatewayHarness();
+  });
+
+  afterEach(() => {
+    harness.restore();
+    setCentralSyncGatewayOverrideForTesting(null);
+  });
+
+  it("rejects a voucher with an older ISO updated_at even when the device revision is current", async () => {
+    harness.seedGlobal({
+      productionResetEpoch: 0,
+      _syncMeta: {
+        revision: 10,
+        resetEpoch: 0,
+        oldestDeltaRevision: 1,
+        recentIdempotencyKeys: [],
+      },
+      vouchers: [
+        {
+          id: "voucher-current",
+          amount: 900,
+          description: "Cloud newer version",
+          created_at: "2026-12-20T15:00:00.000Z",
+          updated_at: "2026-12-20T18:00:00.000Z",
+        },
+      ],
+    });
+
+    const response = await harness.invokeHandler({
+      method: "POST",
+      url: "/api/sync",
+      headers: {
+        authorization: "Bearer valid-admin-jwt",
+        "content-type": "application/json",
+      },
+      body: {
+        mode: "delta",
+        deviceId: "dev-stale-financial",
+        clientResetEpoch: 0,
+        baseRevision: 10,
+        changes: [
+          {
+            changeId: "chg-voucher-older-iso",
+            deviceId: "dev-stale-financial",
+            entityType: "vouchers",
+            entityId: "voucher-current",
+            operation: "upsert",
+            payload: {
+              id: "voucher-current",
+              amount: 700,
+              description: "Old local version",
+              created_at: "2026-12-20T15:00:00.000Z",
+              updated_at: "2026-12-20T17:00:00.000Z",
+            },
+            timestamp: "2026-12-20T17:00:00.000Z",
+          },
+        ],
+      },
+    });
+
+    expect(response.status).toBe(409);
+    expect(response.json.conflicts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entityType: "vouchers",
+          entityId: "voucher-current",
+          reason: "record-newer-on-server",
+        }),
+      ]),
+    );
+    expect(harness.rows.get("global_erp_state")?.state.vouchers[0]).toMatchObject({
+      amount: 900,
+      description: "Cloud newer version",
+      updated_at: "2026-12-20T18:00:00.000Z",
+    });
+  });
+
+  it("rejects an untimestamped legacy custody overwrite when the server has a timestamped record", async () => {
+    harness.seedGlobal({
+      productionResetEpoch: 0,
+      _syncMeta: {
+        revision: 4,
+        resetEpoch: 0,
+        oldestDeltaRevision: 1,
+        recentIdempotencyKeys: [],
+      },
+      employeeCustodies: [
+        {
+          id: "custody-current",
+          employee_id: "emp-1",
+          amount: 250,
+          updated_at: "2026-12-20T18:15:00.000Z",
+        },
+      ],
+    });
+
+    const response = await harness.invokeHandler({
+      method: "POST",
+      url: "/api/sync",
+      headers: {
+        authorization: "Bearer valid-admin-jwt",
+        "content-type": "application/json",
+      },
+      body: {
+        mode: "delta",
+        deviceId: "dev-legacy-financial",
+        clientResetEpoch: 0,
+        baseRevision: 4,
+        changes: [
+          {
+            changeId: "chg-custody-no-timestamp",
+            deviceId: "dev-legacy-financial",
+            entityType: "employeeCustodies",
+            entityId: "custody-current",
+            operation: "upsert",
+            payload: {
+              id: "custody-current",
+              employee_id: "emp-1",
+              amount: 150,
+            },
+            timestamp: "2026-12-20T18:20:00.000Z",
+          },
+        ],
+      },
+    });
+
+    expect(response.status).toBe(409);
+    expect(response.json.conflicts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entityType: "employeeCustodies",
+          entityId: "custody-current",
+          reason: "record-newer-on-server",
+        }),
+      ]),
+    );
+    expect(harness.rows.get("global_erp_state")?.state.employeeCustodies[0].amount).toBe(250);
+  });
+
+  it("keeps the treasury cleanup UUID writer and adds ISO timestamp parsing to the latest SQL migration", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const migration = fs.readFileSync(
+      path.resolve("supabase/migrations/20261220200000_financial_delta_record_timestamp_guard.sql"),
+      "utf8",
+    );
+
+    expect(migration).toContain("v_cloud_cleanup_epoch");
+    expect(migration).toContain("v_user_id uuid := auth.uid()");
+    expect(migration).toContain("NULLIF(v_payload ->> 'updated_at', '')::timestamptz");
+    expect(migration).toContain("NULLIF(v_item ->> 'updated_at', '')::timestamptz");
+    expect(migration).toContain("v_incoming_ts <= 0");
+    expect(migration).toContain("v_incoming_ts < v_existing_ts");
+    expect(migration).not.toContain("DROP TRIGGER");
+    expect(migration).not.toContain("DROP FUNCTION");
+  });
+});
+
 });
