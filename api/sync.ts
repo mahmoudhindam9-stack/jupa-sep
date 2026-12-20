@@ -191,6 +191,10 @@ interface SyncRequestBody {
   clientResetEpoch?: number;
   state?: Record<string, any>;
   changes?: IncomingDeltaChange[];
+  rpcName?: string;
+  rpcArgs?: Record<string, any>;
+  userId?: string;
+  email?: string;
 }
 
 function getEnv(name: string): string {
@@ -960,6 +964,50 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const reqUrl = new URL(req.url || "/api/sync", "https://jupa-sep.vercel.app");
     const mode = String(reqUrl.searchParams.get("mode") || "").trim().toLowerCase();
 
+    // User/profile reads are also proxied through Vercel. Supabase RLS still
+    // evaluates the caller's original Bearer JWT; the client never queries PostgREST.
+    if (mode === "profile" || mode === "profiles") {
+      const userId = String(reqUrl.searchParams.get("userId") || "").trim();
+      if (mode === "profile" && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+        sendJson(res, 400, { ok: false, error: "invalid-profile-user-id", serverTime });
+        return;
+      }
+      const profileQuery = new URLSearchParams({
+        select: "*",
+        order: "created_at.asc",
+      });
+      if (mode === "profile") {
+        profileQuery.set("id", `eq.${userId}`);
+        profileQuery.set("limit", "1");
+      }
+      try {
+        const profileResp = await fetch(`${supabaseUrl}/rest/v1/profiles?${profileQuery.toString()}`, {
+          method: "GET",
+          headers: buildSupabaseHeaders(anonKey, bearer),
+        });
+        const profileText = await profileResp.text().catch(() => "");
+        if (!profileResp.ok) {
+          console.error("[SyncGateway] Profile read failed:", profileText.slice(0, 240));
+          sendJson(res, 502, {
+            ok: false,
+            error: `PROFILE_READ_${profileResp.status}`,
+            serverTime,
+          });
+          return;
+        }
+        const rows = profileText ? JSON.parse(profileText) : [];
+        sendJson(res, 200, {
+          ok: true,
+          data: Array.isArray(rows) ? rows : [],
+          serverTime,
+        });
+      } catch (error: any) {
+        console.error("[SyncGateway] Profile read exception:", error?.message || error);
+        sendJson(res, 502, { ok: false, error: "profile-read-failed", serverTime });
+      }
+      return;
+    }
+
     // 1. Lightweight revision check (< 300 bytes from Supabase)
     if (mode === "check") {
       const sinceRevRaw = reqUrl.searchParams.get("sinceRevision");
@@ -1292,6 +1340,82 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       ok: false,
       error: err?.message === "PAYLOAD_TOO_LARGE" ? "payload-too-large" : "invalid-json",
     });
+    return;
+  }
+
+  // Managed-user RPCs are allow-listed and executed by Vercel using the
+  // caller's JWT. The database functions retain their existing authorization/RLS rules.
+  if (body.mode === "user_rpc") {
+    const allowedUserRpcs = new Set([
+      "upsert_managed_user_profile",
+      "create_managed_user_account",
+      "update_managed_user_password",
+      "delete_managed_user",
+      "complete_own_password_reset",
+    ]);
+    const rpcName = String(body.rpcName || "").trim();
+    const rpcArgs =
+      body.rpcArgs && typeof body.rpcArgs === "object" && !Array.isArray(body.rpcArgs)
+        ? body.rpcArgs
+        : null;
+    if (!allowedUserRpcs.has(rpcName) || !rpcArgs) {
+      sendJson(res, 400, { ok: false, error: "managed-user-rpc-not-allowed", serverTime });
+      return;
+    }
+    const rpcResult = await callSupabaseRpc(supabaseUrl, anonKey, bearer, rpcName, rpcArgs);
+    if (!rpcResult.ok) {
+      const status = rpcResult.status === 401 || rpcResult.status === 403 ? rpcResult.status : 502;
+      console.error("[SyncGateway] Managed-user RPC failed:", rpcName, rpcResult.error);
+      sendJson(res, status, {
+        ok: false,
+        error: rpcResult.error || `MANAGED_USER_RPC_${rpcName}_FAILED`,
+        serverTime,
+      });
+      return;
+    }
+    sendJson(res, 200, { ok: true, data: rpcResult.data, serverTime });
+    return;
+  }
+
+  // Profile email changes use the same authenticated PostgREST/RLS request, but
+  // the browser sends it only to Vercel rather than contacting Supabase directly.
+  if (body.mode === "profile_email") {
+    const userId = String(body.userId || "").trim();
+    const email = String(body.email || "").trim().toLowerCase();
+    if (
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId) ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ) {
+      sendJson(res, 400, { ok: false, error: "invalid-profile-email-update", serverTime });
+      return;
+    }
+    try {
+      const profileQuery = new URLSearchParams({
+        id: `eq.${userId}`,
+        select: "id,email,updated_at",
+      });
+      const profileResp = await fetch(`${supabaseUrl}/rest/v1/profiles?${profileQuery.toString()}`, {
+        method: "PATCH",
+        headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=representation" }),
+        body: JSON.stringify({ email, updated_at: serverTime }),
+      });
+      const profileText = await profileResp.text().catch(() => "");
+      if (!profileResp.ok) {
+        console.error("[SyncGateway] Profile email update failed:", profileText.slice(0, 240));
+        sendJson(res, 502, { ok: false, error: `PROFILE_EMAIL_UPDATE_${profileResp.status}`, serverTime });
+        return;
+      }
+      const rows = profileText ? JSON.parse(profileText) : [];
+      const updatedProfile = Array.isArray(rows) ? rows[0] || null : null;
+      if (!updatedProfile?.id) {
+        sendJson(res, 409, { ok: false, error: "profile-email-update-not-confirmed", serverTime });
+        return;
+      }
+      sendJson(res, 200, { ok: true, data: updatedProfile, serverTime });
+    } catch (error: any) {
+      console.error("[SyncGateway] Profile email update exception:", error?.message || error);
+      sendJson(res, 502, { ok: false, error: "profile-email-update-failed", serverTime });
+    }
     return;
   }
 
