@@ -1395,11 +1395,69 @@ export function consolidateFirstAdminUsers(
   }
 
   const firstAdminMatches = users.filter((u) => isFirstAdminAliasUser(u));
-  if (firstAdminMatches.length <= 1) {
+  if (firstAdminMatches.length === 0) {
+    return { users, keptAdmin: null, removedAdmins: [] };
+  }
+
+  const buildCanonicalAdmin = (
+    source: SystemUser,
+    overrides: Partial<SystemUser> = {},
+  ): SystemUser => {
+    const mergedPermissions: UserPermission = {
+      ...ROOT_DEFAULT_ADMIN.permissions,
+      ...(source.permissions || {}),
+      ...(overrides.permissions || {}),
+    };
+    mergedPermissions.super_admin_full_access = true;
+    mergedPermissions.users_roles = true;
+    mergedPermissions.system_manage_users = true;
+
     return {
-      users,
-      keptAdmin: firstAdminMatches[0] || null,
-      removedAdmins: [],
+      ...source,
+      ...overrides,
+      username: "admin",
+      full_name: PRIMARY_ADMIN_NAME_AR,
+      full_name_en: String(
+        overrides.full_name_en || (source as any).full_name_en || PRIMARY_ADMIN_NAME_EN,
+      ).trim(),
+      employee_code: String(source.employee_code || overrides.employee_code || "1000").trim() || "1000",
+      role: "super_admin",
+      permissions: mergedPermissions,
+    };
+  };
+
+  // A single legacy alias is still the same first-admin account. Canonicalize it
+  // immediately instead of returning early and allowing each device to keep a
+  // different username. Return the old row as a migration marker when anything
+  // changed so ERPStore can migrate its active session and deleted-name tombstones.
+  if (firstAdminMatches.length === 1) {
+    const source = firstAdminMatches[0];
+    const keptAdmin = buildCanonicalAdmin(source);
+    const sourcePermissions = source.permissions || {};
+    const requiredPermissionKeys: Array<keyof UserPermission> = [
+      "super_admin_full_access",
+      "users_roles",
+      "system_manage_users",
+    ];
+    const needsPermissionRepair = requiredPermissionKeys.some(
+      (key) => sourcePermissions[key] !== true,
+    );
+    const changed =
+      normalizeIdentityText(source.username) !== "admin" ||
+      source.full_name !== PRIMARY_ADMIN_NAME_AR ||
+      String((source as any).full_name_en || "").trim() !==
+        String((keptAdmin as any).full_name_en || "").trim() ||
+      normalizeIdentityText(source.role) !== "super_admin" ||
+      needsPermissionRepair;
+
+    if (!changed) {
+      return { users, keptAdmin: source, removedAdmins: [] };
+    }
+
+    return {
+      users: users.map((u) => (u === source ? keptAdmin : u)),
+      keptAdmin,
+      removedAdmins: [source],
     };
   }
 
@@ -1409,13 +1467,17 @@ export function consolidateFirstAdminUsers(
     const isRealUuid = UUID_VALUE_REGEX.test(id);
     const isSeedId = id === "u-admin" || id === "u-owner-mahmoud" || id.startsWith("u-");
     const email = normalizeIdentityText(u.email);
+    const username = normalizeIdentityText(u.username);
     const hasPassword = Boolean(String(u.password || "").trim());
     const hasCustomPassword =
       hasPassword &&
       String(u.password).trim() !== DEFAULT_COMPLIANT_ADMIN_PASSWORD &&
       String(u.password).trim() !== "Admin@123";
 
-    if (options?.preferredUserId && id === options.preferredUserId) score += 1000;
+    // Prefer an explicitly authenticated identity, then the canonical login name.
+    // Never let the display name (Mahmoud Hendam) override the login username.
+    if (options?.preferredUserId && id === options.preferredUserId) score += 2000;
+    if (username === "admin") score += 1000;
     if (isMahmoudHendamName(u.full_name)) score += 500;
     if (isRealUuid) score += 200;
     else if (!isSeedId) score += 100;
@@ -1435,11 +1497,10 @@ export function consolidateFirstAdminUsers(
   });
 
   const winner = ranked[0];
-  const removedAdmins = ranked.slice(1);
-  const removedIds = new Set(removedAdmins.map((u) => String(u.id || "")));
+  const duplicateAdmins = ranked.slice(1);
 
   const mergedPermissions: UserPermission = { ...ROOT_DEFAULT_ADMIN.permissions };
-  for (const alias of [...removedAdmins].reverse()) {
+  for (const alias of [...duplicateAdmins].reverse()) {
     Object.assign(mergedPermissions, alias.permissions || {});
   }
   Object.assign(mergedPermissions, winner.permissions || {});
@@ -1447,8 +1508,9 @@ export function consolidateFirstAdminUsers(
   mergedPermissions.users_roles = true;
   mergedPermissions.system_manage_users = true;
 
-  // Prefer the newest real password across merged aliases so offline sign-in keeps working seamlessly
-  const passwordCandidates = [winner, ...removedAdmins]
+  // Keep the canonical account's existing password whenever present. Legacy alias
+  // passwords are only a fallback for an older record which has no cached password.
+  const fallbackPasswordCandidates = duplicateAdmins
     .filter((u) => Boolean(String(u.password || "").trim()))
     .sort((a, b) => {
       const aDefault = String(a.password).trim() === DEFAULT_COMPLIANT_ADMIN_PASSWORD;
@@ -1456,18 +1518,14 @@ export function consolidateFirstAdminUsers(
       if (aDefault !== bDefault) return aDefault ? 1 : -1;
       return userRecordTimestamp(b) - userRecordTimestamp(a);
     });
-  const bestPassword =
-    passwordCandidates[0]?.password !== undefined
-      ? String(passwordCandidates[0].password).trim()
-      : winner.password;
+  const bestPassword = String(winner.password || "").trim() ||
+    String(fallbackPasswordCandidates[0]?.password || "").trim();
 
+  // Preserve the email belonging to the selected canonical/Auth identity. Changing
+  // this email while consolidating usernames can disconnect an existing Supabase Auth session.
   const realEmail =
-    ranked.find((u) => normalizeIdentityText(u.email) === PRIMARY_ADMIN_EMAIL)?.email ||
-    ranked.find((u) => {
-      const e = normalizeIdentityText(u.email);
-      return Boolean(e) && !FIRST_ADMIN_EXACT_EMAILS.has(e);
-    })?.email ||
     winner.email ||
+    ranked.find((u) => Boolean(String(u.email || "").trim()))?.email ||
     PRIMARY_ADMIN_EMAIL;
 
   const realPhone =
@@ -1475,41 +1533,35 @@ export function consolidateFirstAdminUsers(
     winner.phone ||
     "";
 
-  const bestId =
-    ranked.find((u) => UUID_VALUE_REGEX.test(String(u.id || "").trim()))?.id ||
-    winner.id;
+  const winnerId = String(winner.id || "").trim();
+  const bestId = UUID_VALUE_REGEX.test(winnerId)
+    ? winner.id
+    : ranked.find((u) => UUID_VALUE_REGEX.test(String(u.id || "").trim()))?.id || winner.id;
 
-  const keptUsername = String(winner.username || "admin")
-    .trim()
-    .toLowerCase();
-
-  const keptAdmin: SystemUser = {
-    ...winner,
+  const keptAdmin = buildCanonicalAdmin(winner, {
     id: bestId,
-    username: keptUsername,
-    full_name: PRIMARY_ADMIN_NAME_AR,
-    full_name_en: String((winner as any).full_name_en || PRIMARY_ADMIN_NAME_EN).trim(),
     email: String(realEmail).trim().toLowerCase(),
     phone: String(realPhone).trim(),
-    employee_code: String(winner.employee_code || "1000").trim() || "1000",
-    role: "super_admin",
     permissions: mergedPermissions,
     ...(bestPassword ? { password: bestPassword } : {}),
     password_changed_at:
-      passwordCandidates[0]?.password_changed_at || winner.password_changed_at,
+      winner.password_changed_at ||
+      fallbackPasswordCandidates[0]?.password_changed_at ||
+      winner.password_changed_at,
     updated_at:
       ranked
         .map((u) => String(u.updated_at || ""))
         .filter(Boolean)
         .sort()
-        .pop() || new Date().toISOString(),
-  };
+        .pop() || winner.updated_at,
+  });
 
-  let insertedKept = false;
+  const firstAdminSet = new Set(firstAdminMatches);
   const nextUsers: SystemUser[] = [];
+  let insertedKept = false;
   for (const u of users) {
-    if (isFirstAdminAliasUser(u)) {
-      if (!insertedKept && !removedIds.has(String(u.id || ""))) {
+    if (firstAdminSet.has(u)) {
+      if (u === winner && !insertedKept) {
         nextUsers.push(keptAdmin);
         insertedKept = true;
       }
@@ -1519,6 +1571,16 @@ export function consolidateFirstAdminUsers(
   }
   if (!insertedKept) {
     nextUsers.unshift(keptAdmin);
+  }
+
+  // Retire duplicate aliases and, when the winner itself had a legacy username or
+  // email, let existing session/tombstone migration code move it to the canonical row.
+  const removedAdmins = [...duplicateAdmins];
+  const winnerIdentityChanged =
+    normalizeIdentityText(winner.username) !== "admin" ||
+    normalizeIdentityText(winner.email) !== normalizeIdentityText(keptAdmin.email);
+  if (winnerIdentityChanged) {
+    removedAdmins.push(winner);
   }
 
   return { users: nextUsers, keptAdmin, removedAdmins };

@@ -113,14 +113,46 @@ describe("offline Users directory login", () => {
     const result = consolidateFirstAdminUsers(users);
     expect(result.removedAdmins).toHaveLength(2);
     expect(result.keptAdmin?.full_name).toBe(PRIMARY_ADMIN_NAME_AR);
-    expect(result.keptAdmin?.username).toBe("mahmoud.hendam");
-    expect(result.keptAdmin?.email).toBe(PRIMARY_ADMIN_EMAIL);
+    expect(result.keptAdmin?.username).toBe("admin");
+    expect(result.keptAdmin?.email).toBe("admin@restocash.com");
     expect(result.keptAdmin?.phone).toBe("01000000161");
-    expect(result.keptAdmin?.password).toBe("MahmoudStrong@2026");
+    expect(result.keptAdmin?.password).toBe("Admin@12345");
     expect(result.users).toHaveLength(3);
+    expect(result.users.filter((u) => u.username === "admin")).toHaveLength(1);
+    expect(result.users.some((u) => u.username === "mahmoud.admin" || u.username === "mahmoud.hendam")).toBe(false);
     expect(result.users.some((u) => u.username === "branch_manager")).toBe(true);
     expect(result.users.some((u) => u.username === "offline.user")).toBe(true);
-    expect(verifyOfflineUserPassword(result.keptAdmin, "MahmoudStrong@2026")).toBe(true);
+    expect(verifyOfflineUserPassword(result.keptAdmin, "Admin@12345")).toBe(true);
+  });
+
+  it("renames a single legacy first-admin record to admin without changing its ID, email, or password", () => {
+    const legacyAdmin: SystemUser = {
+      id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      username: "mahmoud.hendam",
+      full_name: "محمود هندام",
+      email: PRIMARY_ADMIN_EMAIL,
+      phone: "00201000000161",
+      role: "super_admin",
+      password: "CurrentAdmin@2468",
+      permissions: {
+        super_admin_full_access: true,
+        users_roles: true,
+        system_manage_users: true,
+      },
+      created_at: "2026-12-01T00:00:00.000Z",
+    };
+
+    const result = consolidateFirstAdminUsers([legacyAdmin]);
+
+    expect(result.users).toHaveLength(1);
+    expect(result.keptAdmin?.username).toBe("admin");
+    expect(result.keptAdmin?.full_name).toBe(PRIMARY_ADMIN_NAME_AR);
+    expect(result.keptAdmin?.role).toBe("super_admin");
+    expect(result.keptAdmin?.id).toBe(legacyAdmin.id);
+    expect(result.keptAdmin?.email).toBe(legacyAdmin.email);
+    expect(result.keptAdmin?.password).toBe("CurrentAdmin@2468");
+    expect(result.removedAdmins.map((u) => u.username)).toEqual(["mahmoud.hendam"]);
+    expect(verifyOfflineUserPassword(result.keptAdmin, "CurrentAdmin@2468")).toBe(true);
   });
 
   it("does not assign the default admin password to unrelated Users-page records lacking a cached password", () => {
@@ -169,14 +201,14 @@ describe("offline Users directory login", () => {
       sessionStorage.setItem("restocash_auth_user", "admin@restocash.com");
 
       const { keptAdmin, removedAdmins } = erpStore.consolidateFirstAdminAccount();
-      expect(keptAdmin?.username).toBe("mahmoud.hendam");
-      expect(removedAdmins.map((u) => u.username)).toEqual(["admin"]);
-      expect(erpStore.state.currentUser).toBe("mahmoud.hendam");
-      expect(localStorage.getItem("restocash_auth_user")).toBe("mahmoudhindam9@gmail.com");
-      expect(sessionStorage.getItem("restocash_auth_user")).toBe("mahmoudhindam9@gmail.com");
+      expect(keptAdmin?.username).toBe("admin");
+      expect(removedAdmins.map((u) => u.username)).toEqual(["mahmoud.hendam"]);
+      expect(erpStore.state.currentUser).toBe("admin");
+      expect(localStorage.getItem("restocash_auth_user")).toBe("admin@restocash.com");
+      expect(sessionStorage.getItem("restocash_auth_user")).toBe("admin@restocash.com");
       const deleted = JSON.parse(localStorage.getItem("restocash_deleted_usernames_v1") || "[]");
-      expect(deleted).toContain("admin");
-      expect(deleted).not.toContain("mahmoud.hendam");
+      expect(deleted).toContain("mahmoud.hendam");
+      expect(deleted).not.toContain("admin");
     } finally {
       erpStore.state.users = originalUsers;
       erpStore.state.currentUser = originalCurrent;
