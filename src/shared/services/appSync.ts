@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { normalizeManagedDigits } from "@/features/auth/services/managedUserValidation";
 import { consolidateFirstAdminUsers } from "./erpDefaults";
 import {
   erpStore,
@@ -110,7 +111,7 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
         email,
-        password: String(localUser.password),
+        password: normalizeManagedDigits(String(localUser.password)),
       });
       if (error || !data?.session?.user?.id) continue;
       if (!sessionMatchesActiveLocalUser(data.session, localUser)) {
