@@ -1204,3 +1204,33 @@ describe("apply_erp_sync_deltas UUID persistence regression", () => {
     expect(migration).toContain("SECURITY DEFINER");
   });
 });
+
+
+describe("treasury cleanup epoch monotonic delta safety", () => {
+  it("never lowers the cleanup epoch or timestamp when replaying an old offline delta", async () => {
+    const { mergeMonotonicSyncScalar } = await import("./syncSchemaRegistry");
+    expect(mergeMonotonicSyncScalar("treasuryCleanupEpoch", 1797617509985, 0)).toBe(1797617509985);
+    expect(mergeMonotonicSyncScalar("treasuryCleanupEpoch", 1797617509985, 1797617509986)).toBe(1797617509986);
+    expect(mergeMonotonicSyncScalar("treasuryCleanupAt", "2026-12-18T18:11:50.050721+00:00", null))
+      .toBe("2026-12-18T18:11:50.050721+00:00");
+    expect(mergeMonotonicSyncScalar("treasuryCleanupAt", "2026-12-18T18:11:50.050721+00:00", "2026-12-17T10:00:00.000Z"))
+      .toBe("2026-12-18T18:11:50.050721+00:00");
+    expect(mergeMonotonicSyncScalar("treasuryCleanupAt", "2026-12-18T18:11:50.050721+00:00", "2026-12-19T10:00:00.000Z"))
+      .toBe("2026-12-19T10:00:00.000Z");
+  });
+
+  it("server SQL acknowledges stale cleanup markers without changing the live financial guard", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const migration = fs.readFileSync(
+      path.resolve("supabase/migrations/20261220191241_preserve_treasury_cleanup_epoch_in_deltas.sql"),
+      "utf8",
+    );
+    expect(migration).toContain("v_cloud_cleanup_epoch");
+    expect(migration).toContain("v_duplicate_ids := v_duplicate_ids || to_jsonb(v_change_id)");
+    expect(migration).toContain("v_incoming_cleanup_at <= v_cloud_cleanup_at");
+    expect(migration).toContain("v_user_id uuid := auth.uid()");
+    expect(migration).not.toContain("DROP TRIGGER");
+    expect(migration).not.toContain("DROP FUNCTION");
+  });
+});
