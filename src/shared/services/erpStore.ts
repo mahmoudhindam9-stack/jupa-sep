@@ -8921,9 +8921,10 @@ export class ERPStore {
     const numAmount = Number(amount) || 0;
     const loanCurr = String(currency || emp?.currency || "USD").toUpperCase();
     const empCurr = String(emp?.currency || loanCurr).toUpperCase();
+    const nowIso = new Date().toISOString();
     const deductionFreq: "daily" | "monthly" =
       options?.deduction_frequency || (emp?.salary_period === "daily" ? "daily" : "monthly");
-    const todayIso = new Date().toISOString().split("T")[0];
+    const todayIso = nowIso.slice(0, 10);
     const startDate = String(options?.deduction_start_date || todayIso).slice(0, 10);
     const repDays =
       deductionFreq === "daily"
@@ -8963,6 +8964,9 @@ export class ERPStore {
       status: "active" as const,
       notes: notes || "",
       treasury_id: treasuryId || "",
+      created_at: nowIso,
+      updated_at: nowIso,
+      updated_by: this.state.currentUser || "admin",
     };
     this.state.loans.push(loan);
 
