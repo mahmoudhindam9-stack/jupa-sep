@@ -1,5 +1,12 @@
 import { supabase } from "@/integrations/supabase/client";
 import { createClient } from "@supabase/supabase-js";
+import { resolveCentralSyncGatewayUrl } from "@/shared/services/centralSyncClient";
+import {
+  invokeCentralManagedUserRpc,
+  readCentralProfile,
+  readCentralProfiles,
+  updateCentralProfileEmail,
+} from "./centralSyncUserApi";
 import { Profile } from "@/shared/types";
 import {
   DEFAULT_NEW_USER_PASSWORD,
@@ -131,6 +138,9 @@ export const authService = {
 
   async getProfile(userId: string): Promise<Profile | null> {
     if (!userId?.trim()) throw new Error("User id is required.");
+    if (resolveCentralSyncGatewayUrl()) {
+      return (await readCentralProfile(userId)) as Profile | null;
+    }
     const { data, error } = await supabase
       .from("profiles")
       .select("*")
@@ -141,6 +151,9 @@ export const authService = {
   },
 
   async getUsers(): Promise<Profile[]> {
+    if (resolveCentralSyncGatewayUrl()) {
+      return (await readCentralProfiles()) as Profile[];
+    }
     const { data, error } = await supabase.from("profiles").select("*").order("created_at");
     if (error) throw error;
     return (data ?? []) as Profile[];
@@ -155,14 +168,27 @@ export const authService = {
     validateManagedProfilePayload(profile);
     const rpcPermissions = sanitizePermissionsForSupabaseRpc(profile.permissions || {});
 
-    const { data, error } = await (supabase as any).rpc("upsert_managed_user_profile", {
+    let data: any;
+    let error: any = null;
+    const rpcArgs = {
       p_user_id: profile.id,
       p_username: normalizeManagedUsername(profile.username ?? ""),
       p_full_name: String(profile.full_name || "").trim(),
       p_phone: String(profile.phone || "").trim(),
       p_role: String(profile.role).trim().toLowerCase(),
       p_permissions: rpcPermissions,
-    });
+    };
+    if (resolveCentralSyncGatewayUrl()) {
+      try {
+        data = await invokeCentralManagedUserRpc("upsert_managed_user_profile", rpcArgs);
+      } catch (cause: any) {
+        error = cause;
+      }
+    } else {
+      const result = await (supabase as any).rpc("upsert_managed_user_profile", rpcArgs);
+      data = result.data;
+      error = result.error;
+    }
 
     if (error) {
       throw new Error(userValidationErrorMessage(error), { cause: error });
@@ -172,12 +198,17 @@ export const authService = {
     }
     if (profile.email && !isDefaultPlaceholderEmail(profile.email)) {
       try {
-        await supabase
-          .from("profiles")
-          .update({ email: normalizeEmail(profile.email) } as any)
-          .eq("id", profile.id);
-      } catch {
-        // Ignore non-fatal email column sync error if schema doesn't expose email update
+        if (resolveCentralSyncGatewayUrl()) {
+          await updateCentralProfileEmail(profile.id, normalizeEmail(profile.email));
+        } else {
+          await supabase
+            .from("profiles")
+            .update({ email: normalizeEmail(profile.email) } as any)
+            .eq("id", profile.id);
+        }
+      } catch (error) {
+        // Preserve the confirmed profile RPC result; email sync is best-effort as before.
+        console.warn("[AuthService] Optional profile email sync failed:", error);
       }
     }
     invalidateAuthSessionCache("managed_profile_updated");
@@ -218,18 +249,28 @@ export const authService = {
 
     // Prefer the atomic server-side RPC which creates auth.users + auth.identities + public.profiles
     // even when GoTrue public signups are disabled.
-    const { data: rpcProfile, error: rpcError } = await (supabase as any).rpc(
-      "create_managed_user_account",
-      {
-        p_email: validated.email,
-        p_password: validated.password,
-        p_username: validated.username,
-        p_full_name: validated.fullName,
-        p_phone: validated.phone,
-        p_role: validated.role,
-        p_permissions: rpcPermissions,
-      },
-    );
+    let rpcProfile: any = null;
+    let rpcError: any = null;
+    const rpcArgs = {
+      p_email: validated.email,
+      p_password: validated.password,
+      p_username: validated.username,
+      p_full_name: validated.fullName,
+      p_phone: validated.phone,
+      p_role: validated.role,
+      p_permissions: rpcPermissions,
+    };
+    if (resolveCentralSyncGatewayUrl()) {
+      try {
+        rpcProfile = await invokeCentralManagedUserRpc("create_managed_user_account", rpcArgs);
+      } catch (cause: any) {
+        rpcError = cause;
+      }
+    } else {
+      const result = await (supabase as any).rpc("create_managed_user_account", rpcArgs);
+      rpcProfile = result.data;
+      rpcError = result.error;
+    }
 
     if (!rpcError && rpcProfile && typeof rpcProfile === "object" && rpcProfile.id) {
       return {
@@ -249,6 +290,12 @@ export const authService = {
       rpcError?.code === "42883" ||
       rpcError?.code === "PGRST202" ||
       errMsg.includes("create_managed_user_account");
+
+    // In desktop/production mode, never fall back to a direct Supabase Auth/profile
+    // creation path. The Vercel gateway is the only client-to-database route.
+    if (rpcError && resolveCentralSyncGatewayUrl()) {
+      throw new Error(userValidationErrorMessage(rpcError), { cause: rpcError });
+    }
 
     if (rpcError && !isMissingFunction) {
       throw new Error(userValidationErrorMessage(rpcError), { cause: rpcError });
@@ -290,10 +337,20 @@ export const authService = {
       throw new Error("كلمة المرور يجب ألا تقل عن 8 أحرف.");
     }
 
-    const { data, error } = await (supabase as any).rpc("update_managed_user_password", {
-      p_user_id: userId,
-      p_new_password: normalizedPassword,
-    });
+    let data: any;
+    let error: any = null;
+    const rpcArgs = { p_user_id: userId, p_new_password: normalizedPassword };
+    if (resolveCentralSyncGatewayUrl()) {
+      try {
+        data = await invokeCentralManagedUserRpc("update_managed_user_password", rpcArgs);
+      } catch (cause: any) {
+        error = cause;
+      }
+    } else {
+      const result = await (supabase as any).rpc("update_managed_user_password", rpcArgs);
+      data = result.data;
+      error = result.error;
+    }
 
     if (error) {
       throw new Error(userValidationErrorMessage(error), { cause: error });
@@ -329,13 +386,26 @@ export const authService = {
     // 1. Try server-side RPC first if available (with email if supported, then fallback to 1-arg)
     if (normalizedEmail) {
       try {
-        const { data: rpcDoneWithEmail, error: rpcEmailErr } = await (supabase as any).rpc(
-          "complete_own_password_reset",
-          {
-            p_new_password: normalizedPassword,
-            p_new_email: normalizedEmail,
-          },
-        );
+        let rpcDoneWithEmail: any;
+        let rpcEmailErr: any = null;
+        const rpcArgs = {
+          p_new_password: normalizedPassword,
+          p_new_email: normalizedEmail,
+        };
+        if (resolveCentralSyncGatewayUrl()) {
+          try {
+            rpcDoneWithEmail = await invokeCentralManagedUserRpc(
+              "complete_own_password_reset",
+              rpcArgs,
+            );
+          } catch (cause: any) {
+            rpcEmailErr = cause;
+          }
+        } else {
+          const result = await (supabase as any).rpc("complete_own_password_reset", rpcArgs);
+          rpcDoneWithEmail = result.data;
+          rpcEmailErr = result.error;
+        }
         if (!rpcEmailErr && rpcDoneWithEmail === true) {
           updatedInCloud = true;
         }
@@ -346,12 +416,20 @@ export const authService = {
 
     if (!updatedInCloud) {
       try {
-        const { data: rpcDone, error: rpcErr } = await (supabase as any).rpc(
-          "complete_own_password_reset",
-          {
-            p_new_password: normalizedPassword,
-          },
-        );
+        let rpcDone: any;
+        let rpcErr: any = null;
+        const rpcArgs = { p_new_password: normalizedPassword };
+        if (resolveCentralSyncGatewayUrl()) {
+          try {
+            rpcDone = await invokeCentralManagedUserRpc("complete_own_password_reset", rpcArgs);
+          } catch (cause: any) {
+            rpcErr = cause;
+          }
+        } else {
+          const result = await (supabase as any).rpc("complete_own_password_reset", rpcArgs);
+          rpcDone = result.data;
+          rpcErr = result.error;
+        }
         if (!rpcErr && rpcDone === true) {
           updatedInCloud = true;
         }
@@ -401,10 +479,14 @@ export const authService = {
           data: { session },
         } = await supabase.auth.getSession();
         if (session?.user?.id) {
-          await supabase
-            .from("profiles")
-            .update({ email: normalizedEmail, updated_at: nowIso } as any)
-            .eq("id", session.user.id);
+          if (resolveCentralSyncGatewayUrl()) {
+            await updateCentralProfileEmail(session.user.id, normalizedEmail);
+          } else {
+            await supabase
+              .from("profiles")
+              .update({ email: normalizedEmail, updated_at: nowIso } as any)
+              .eq("id", session.user.id);
+          }
         }
       } catch {
         // ignore if RLS blocks direct update; RPC / queueUserChange handles it
@@ -437,9 +519,20 @@ export const authService = {
 
   async deleteUser(id: string): Promise<void> {
     if (!id?.trim()) throw new Error("User id is required.");
-    const { data, error } = await (supabase as any).rpc("delete_managed_user", {
-      target_user_id: id,
-    });
+    let data: any;
+    let error: any = null;
+    const rpcArgs = { target_user_id: id };
+    if (resolveCentralSyncGatewayUrl()) {
+      try {
+        data = await invokeCentralManagedUserRpc("delete_managed_user", rpcArgs);
+      } catch (cause: any) {
+        error = cause;
+      }
+    } else {
+      const result = await (supabase as any).rpc("delete_managed_user", rpcArgs);
+      data = result.data;
+      error = result.error;
+    }
     if (error) throw new Error(userValidationErrorMessage(error), { cause: error });
     if (data !== true) throw new Error("لم يؤكد Supabase حذف الحساب؛ لم يتم اعتماد العملية.");
     invalidateAuthSessionCache("managed_user_deleted");
