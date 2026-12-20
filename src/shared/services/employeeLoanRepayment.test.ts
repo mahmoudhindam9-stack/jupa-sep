@@ -56,6 +56,61 @@ describe("employee loan repayment allocation", () => {
     }
   });
 
+  it("keeps each scheduled installment linked to its own advance in a mixed-currency payroll", () => {
+    const originalState = erpStore.state;
+    try {
+      erpStore.state = erpStore.getDefaultState();
+      erpStore.state.employees = [
+        {
+          id: "employee-1",
+          name: "موظف اختبار",
+          salary: 1000,
+          currency: "USD",
+          salary_period: "monthly",
+          status: "active",
+        },
+      ] as any;
+      erpStore.state.attendance = [];
+      erpStore.state.loans = [
+        {
+          id: "loan-usd",
+          employee_id: "employee-1",
+          amount: 120,
+          paid_amount: 0,
+          currency: "USD",
+          date: "2026-12-01",
+          repayment_months: 3,
+          status: "active",
+        },
+        {
+          id: "loan-ssp",
+          employee_id: "employee-1",
+          amount: 3000,
+          paid_amount: 0,
+          currency: "SSP",
+          exchange_rate: 1000,
+          date: "2026-12-02",
+          repayment_months: 3,
+          status: "active",
+        },
+      ] as any;
+
+      erpStore.generatePayroll("2026-12");
+
+      const payroll = erpStore.state.payrolls.find(
+        (record: any) => record.employee_id === "employee-1" && record.month === "2026-12",
+      ) as any;
+      expect(payroll.loan_deduction).toBe(41);
+      expect(payroll.loan_deduction_allocations).toEqual([
+        { loan_id: "loan-usd", amount: 40, currency: "USD" },
+        { loan_id: "loan-ssp", amount: 1000, currency: "SSP" },
+      ]);
+    } finally {
+      erpStore.state = originalState;
+      erpStore.notify();
+    }
+  });
+
   it("caps repayments at the original loan amount and stamps the loan record", () => {
     const originalState = erpStore.state;
     try {
