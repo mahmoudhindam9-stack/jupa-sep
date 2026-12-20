@@ -129,6 +129,7 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
 
 import {
   ARRAY_COLLECTION_ID_FIELDS,
+  acknowledgeOutboxChangeIds,
   MAP_SYNC_KEYS,
   SCALAR_SYNC_KEYS,
   STRING_SET_SYNC_KEYS,
@@ -2760,7 +2761,45 @@ async function performCloudSync(options?: { manual?: boolean }) {
             if (Number.isFinite(Number(pushRes.revision))) {
               pushRevision = Math.max(pushRevision, Number(pushRes.revision));
             }
-            if (
+            if (Array.isArray(pushRes.conflicts) && pushRes.conflicts.length > 0) {
+              // A partial commit can contain stale record conflicts even when some other
+              // changes were accepted. Hydrate the central row before acknowledging them.
+              const conflictBootstrap = await bootstrapViaCentralSyncGateway({
+                accessToken: session.access_token,
+              });
+              if (!conflictBootstrap.ok || !conflictBootstrap.state) {
+                pushFailed = { conflict: true, reason: "conflict-bootstrap-failed" };
+                break;
+              }
+              const appliedConflictSnapshot = applyIncomingErpPayload(conflictBootstrap.state);
+              if (!appliedConflictSnapshot) {
+                pushFailed = { conflict: true, reason: "conflict-snapshot-not-applied" };
+                break;
+              }
+              const conflictedIds = pushRes.conflicts
+                .map((conflict) => String(conflict.changeId || ""))
+                .filter(Boolean);
+              acknowledgeOutboxChangeIds(conflictedIds);
+              markSnapshotBaselineSynced(buildCompactErpPayload());
+              remoteGlobalRowExists = true;
+              hasConfirmedRemoteSnapshot = true;
+              lastRemoteGlobalUpdatedAt = String(conflictBootstrap.updatedAt || "");
+              lastRemoteGlobalStateUpdatedAt = Number(
+                (conflictBootstrap.state as any)?._updatedAt || 0,
+              );
+              pushRevision = Math.max(
+                pushRevision,
+                Number(conflictBootstrap.revision || pushRevision),
+              );
+              saveServerSyncMetadata({
+                revision: pushRevision,
+                cursor: pushRevision,
+                bootstrapped: true,
+                updatedAt: conflictBootstrap.updatedAt || null,
+                resetEpoch: Number(conflictBootstrap.resetEpoch || currentEpoch),
+              });
+              didPullDelta = true;
+            } else if (
               acceptedCount === 0 &&
               (!pushRes.duplicateChangeIds || pushRes.duplicateChangeIds.length === 0)
             ) {
@@ -2778,7 +2817,8 @@ async function performCloudSync(options?: { manual?: boolean }) {
                 didPullDelta = true;
               }
             } else if (pushRes.conflict) {
-              // Refresh remote deltas after conflict without overwriting newer server records
+              // Pull notifications first, then fetch authoritative global state. A stale
+              // record can conflict even when this device's cursor is already current.
               const refreshDelta = await pullDeltasViaCentralSyncGateway({
                 accessToken: session.access_token,
                 cursor: getServerSyncMetadata().cursor,
@@ -2790,13 +2830,44 @@ async function performCloudSync(options?: { manual?: boolean }) {
                   applyIncomingDeltaChanges(remoteOnly);
                   didPullDelta = true;
                 }
-                if (Number.isFinite(Number(refreshDelta.nextCursor))) {
+              }
+
+              const conflictBootstrap = await bootstrapViaCentralSyncGateway({
+                accessToken: session.access_token,
+              });
+              if (conflictBootstrap.ok && conflictBootstrap.state) {
+                const appliedConflictSnapshot = applyIncomingErpPayload(conflictBootstrap.state);
+                if (appliedConflictSnapshot) {
+                  const confirmedIds = [
+                    ...(pushRes.acceptedChangeIds || []),
+                    ...(pushRes.duplicateChangeIds || []),
+                    ...(pushRes.conflicts || []).map((conflict) => String(conflict.changeId || "")),
+                  ].filter(Boolean);
+                  acknowledgeOutboxChangeIds(confirmedIds);
+                  markSnapshotBaselineSynced(buildCompactErpPayload());
+                  remoteGlobalRowExists = true;
+                  hasConfirmedRemoteSnapshot = true;
+                  lastRemoteGlobalUpdatedAt = String(conflictBootstrap.updatedAt || "");
+                  lastRemoteGlobalStateUpdatedAt = Number(
+                    (conflictBootstrap.state as any)?._updatedAt || 0,
+                  );
+                  pushRevision = Math.max(
+                    pushRevision,
+                    Number(conflictBootstrap.revision || pushRevision),
+                  );
                   saveServerSyncMetadata({
-                    cursor: Number(refreshDelta.nextCursor),
-                    revision: Number(refreshDelta.revision || pushRevision),
+                    revision: pushRevision,
+                    cursor: pushRevision,
+                    bootstrapped: true,
+                    updatedAt: conflictBootstrap.updatedAt || null,
+                    resetEpoch: Number(conflictBootstrap.resetEpoch || currentEpoch),
                   });
+                  didPullDelta = true;
+                  continue;
                 }
               }
+              pushFailed = { conflict: true, reason: "conflict-bootstrap-failed" };
+              break;
             }
             pushFailed = { conflict: pushRes.conflict, reason: pushRes.reason || pushRes.error };
             break;
