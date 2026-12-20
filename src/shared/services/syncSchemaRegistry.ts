@@ -446,6 +446,35 @@ export function getSyncCollectionSpec(entityType: string): SyncCollectionSpec | 
   return SYNC_COLLECTION_REGISTRY[entityType];
 }
 
+/**
+ * Merge protected treasury cleanup markers monotonically across devices.
+ * A stale or missing value must never roll back the cleanup boundary already
+ * applied to this device. The server independently enforces the same rule.
+ */
+export function mergeMonotonicSyncScalar(
+  entityType: string,
+  currentValue: unknown,
+  incomingValue: unknown,
+): unknown {
+  if (entityType === "treasuryCleanupEpoch") {
+    const current = Number(currentValue ?? 0);
+    const incoming = Number(incomingValue ?? 0);
+    const currentSafe = Number.isFinite(current) ? current : 0;
+    return Number.isFinite(incoming) ? Math.max(currentSafe, incoming) : currentSafe;
+  }
+
+  if (entityType === "treasuryCleanupAt") {
+    if (typeof incomingValue !== "string" || !incomingValue.trim()) return currentValue ?? null;
+    const incomingMs = Date.parse(incomingValue);
+    if (!Number.isFinite(incomingMs)) return currentValue ?? null;
+    if (typeof currentValue !== "string" || !currentValue.trim()) return incomingValue;
+    const currentMs = Date.parse(currentValue);
+    return !Number.isFinite(currentMs) || incomingMs > currentMs ? incomingValue : currentValue;
+  }
+
+  return incomingValue;
+}
+
 export function isRegisteredSyncEntity(entityType: string): boolean {
   return getSyncCollectionSpec(entityType) !== null;
 }
