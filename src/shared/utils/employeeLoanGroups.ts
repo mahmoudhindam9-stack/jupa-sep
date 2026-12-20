@@ -50,9 +50,15 @@ export function groupEmployeeLoans(
   const grouped = new Map<string, EmployeeLoanGroup & { currencyMap: Map<string, EmployeeLoanCurrencyTotals> }>();
 
   for (const loan of loans || []) {
-    if (!loan || !loan.employee_id || !loan.id) continue;
-    const employeeId = String(loan.employee_id);
-    const employee = employeesById.get(employeeId);
+    if (!loan || !loan.id) continue;
+    const linkedEmployeeId = String(loan.employee_id || "").trim();
+    const fallbackEmployeeName = String((loan as any).employee_name || "").trim();
+    const employeeId =
+      linkedEmployeeId ||
+      (fallbackEmployeeName
+        ? `unlinked:${fallbackEmployeeName.toLowerCase()}`
+        : `unlinked:${loan.id}`);
+    const employee = linkedEmployeeId ? employeesById.get(linkedEmployeeId) : undefined;
     const salaryCurrency = String(
       employee?.currency || loan.salary_currency || loan.currency || "USD",
     ).toUpperCase();
@@ -65,7 +71,7 @@ export function groupEmployeeLoans(
     if (!group) {
       group = {
         employeeId,
-        employeeName: String(employee?.name || "موظف محذوف"),
+        employeeName: String(employee?.name || fallbackEmployeeName || "موظف محذوف"),
         salaryCurrency,
         loans: [],
         currencyTotals: [],
