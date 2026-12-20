@@ -22,7 +22,7 @@ import {
   setCentralSyncGatewayOverrideForTesting,
   type SyncDeltaChange,
 } from "./centralSyncClient";
-import { applyIncomingDeltaChanges, resetCloudSyncCaches } from "./appSync";
+import { applyIncomingDeltaChanges, applyIncomingErpPayload, resetCloudSyncCaches } from "./appSync";
 import { erpStore } from "./erpStore";
 
 interface MockRow {
@@ -1308,6 +1308,40 @@ describe("treasury cleanup epoch monotonic delta safety", () => {
     expect(migration).not.toContain("DROP TRIGGER");
     expect(migration).not.toContain("DROP FUNCTION");
   });
+
+describe("targeted server-wins conflict snapshot merge", () => {
+  it("prefers the server only for conflicted IDs when local and remote record timestamps tie", () => {
+    const originalState = erpStore.state;
+    try {
+      erpStore.state = erpStore.getDefaultState();
+      const tiedTimestamp = "2026-12-20T18:00:00.000Z";
+      erpStore.state._updatedAt = Date.now() + 60_000;
+      erpStore.state.vouchers = [
+        { id: "voucher-conflicted", amount: 100, updated_at: tiedTimestamp },
+        { id: "voucher-unconflicted", amount: 200, updated_at: tiedTimestamp },
+      ] as any;
+
+      const applied = applyIncomingErpPayload(
+        {
+          _updatedAt: Date.now(),
+          productionResetEpoch: Number(erpStore.state.productionResetEpoch || 0),
+          vouchers: [
+            { id: "voucher-conflicted", amount: 90, updated_at: tiedTimestamp },
+            { id: "voucher-unconflicted", amount: 210, updated_at: tiedTimestamp },
+          ],
+        },
+        { forceRemoteEntityIds: { vouchers: ["voucher-conflicted"] } },
+      );
+
+      expect(applied).toBe(true);
+      expect(erpStore.state.vouchers.find((item: any) => item.id === "voucher-conflicted")?.amount).toBe(90);
+      expect(erpStore.state.vouchers.find((item: any) => item.id === "voucher-unconflicted")?.amount).toBe(200);
+    } finally {
+      erpStore.state = originalState;
+      erpStore.notify();
+    }
+  });
+});
 
 describe("financial record timestamp conflict safety", () => {
   let harness: ReturnType<typeof createInMemoryGatewayHarness>;
