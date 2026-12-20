@@ -1488,8 +1488,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const rejectedCount = Array.isArray(rpcData.rejectedChanges)
         ? rpcData.rejectedChanges.length
         : 0;
-      const isConflict =
-        Boolean(rpcData.conflict) || (conflictCount > 0 && acceptedCount === 0 && duplicateCount === 0);
+      // Any record-level conflict requires the client to hydrate the current authoritative
+      // snapshot before it can acknowledge the stale local outbox item.
+      const isConflict = Boolean(rpcData.conflict) || conflictCount > 0;
       const isAllRejected =
         acceptedCount === 0 && duplicateCount === 0 && conflictCount === 0 && rejectedCount > 0;
       const status = isConflict ? 409 : isAllRejected ? 403 : rpcData.ok ? 200 : 400;
@@ -1835,8 +1836,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         return;
       }
 
-      sendJson(res, 200, {
-        ok: true,
+      sendJson(res, conflicts.length > 0 ? 409 : 200, {
+        ok: conflicts.length === 0,
+        conflict: conflicts.length > 0,
+        reason: conflicts.length > 0 ? "record-level-conflict" : undefined,
         serverTime,
         updatedAt: String(updatedRows[0].updated_at || serverTime),
         revision: finalRevision,
