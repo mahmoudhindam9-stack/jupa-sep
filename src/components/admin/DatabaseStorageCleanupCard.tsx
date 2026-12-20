@@ -11,6 +11,7 @@ import {
   generateReclaimSpaceSql,
   inspectDatabaseUsage,
 } from "@/shared/services/databaseMaintenanceService";
+import { AccountingAuditAndLaunchCard } from "./AccountingAuditAndLaunchCard";
 
 export function DatabaseStorageCleanupCard() {
   const { toast } = useToast();
@@ -259,7 +260,7 @@ export function DatabaseStorageCleanupCard() {
           </p>
         </CardContent>
       </Card>
-
+      <AccountingAuditAndLaunchCard />
     </>
   );
 }

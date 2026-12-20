@@ -98,7 +98,8 @@ describe("Bidirectional Multi-Device Sync & Deletion Tombstones", () => {
     expect(erpStore.state.treasuries.some((t) => t.id === created.id)).toBe(true);
 
     applyIncomingErpPayload(outboundToDb);
-    expect(erpStore.state.treasuries.some((t) => t.id === created.id)).toBe(false);
+    expect(erpStore.state.treasuries.some((t) => t.id === created.id && !t.deleted)).toBe(false);
+    expect(erpStore.getTreasuries().some((t) => t.id === created.id)).toBe(false);
     expect((erpStore.state as any).deletedEntities?.treasuries?.[created.id]).toBeGreaterThan(0);
   });
 

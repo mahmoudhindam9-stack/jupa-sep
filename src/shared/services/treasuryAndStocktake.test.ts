@@ -27,7 +27,10 @@ describe("Direct Treasury Deposit/Withdrawal with Optional Contra Account & Real
     erpStore.depositToTreasury(trId, 1500, "EGP", "تمويل نقدي من الشريك", "tester", "301000");
 
     const afterDepositTr = erpStore.getState().treasuries.find((t) => t.id === trId)!;
-    expect(afterDepositTr.balance).toBe(startBalance + 1500);
+    const egpRate = erpStore.getExchangeRate("EGP");
+    const expectedDepositDelta =
+      afterDepositTr.currency === "EGP" ? 1500 : Number((1500 / egpRate).toFixed(2));
+    expect(afterDepositTr.balance).toBe(Number((startBalance + expectedDepositDelta).toFixed(2)));
 
     const depositTx = erpStore.getState().treasuryTransactions[0] as any;
     expect(depositTx.type).toBe("deposit");
@@ -44,7 +47,9 @@ describe("Direct Treasury Deposit/Withdrawal with Optional Contra Account & Real
     erpStore.withdrawFromTreasury(trId, 400, "EGP", "سحب مصروف صيانة فوري", "tester", "504000");
 
     const afterWithdrawTr = erpStore.getState().treasuries.find((t) => t.id === trId)!;
-    expect(afterWithdrawTr.balance).toBe(startBalance + 1100);
+    const expectedNetDelta =
+      afterWithdrawTr.currency === "EGP" ? 1100 : Number((1100 / egpRate).toFixed(2));
+    expect(afterWithdrawTr.balance).toBe(Number((startBalance + expectedNetDelta).toFixed(2)));
 
     const withdrawTx = erpStore.getState().treasuryTransactions[0] as any;
     expect(withdrawTx.type).toBe("withdrawal");

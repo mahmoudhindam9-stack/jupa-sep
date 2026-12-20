@@ -31,7 +31,7 @@
       "destination": "https://myqtvbfibvgxkqwxvuru.supabase.co/graphql/v1/:path*"
     },
     {
-      "source": "/(.*)",
+      "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ],

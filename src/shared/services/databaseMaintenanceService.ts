@@ -430,5 +430,5 @@ export function generateReclaimSpaceSql(_options: {
     "  (SELECT pg_size_pretty(pg_total_relation_size('public.orders'))) AS orders_size,",
     "  (SELECT pg_size_pretty(pg_total_relation_size('public.inventory_transactions'))) AS inventory_transactions_size,",
     "  (SELECT pg_size_pretty(pg_total_relation_size('public.shift_audit_logs'))) AS shift_audit_logs_size;",
-  ].join("\\n");
+  ].join("\n");
 }

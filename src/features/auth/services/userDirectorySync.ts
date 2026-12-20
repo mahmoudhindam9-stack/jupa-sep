@@ -48,9 +48,11 @@ export function removeDeletedUsername(username: string): void {
 }
 
 let lastPushedUsersDirectoryFingerprint = "";
+let lastLocalUsersDirectoryFingerprint = "";
 
 export function resetUsersDirectoryPushCache(): void {
   lastPushedUsersDirectoryFingerprint = "";
+  lastLocalUsersDirectoryFingerprint = "";
 }
 
 type UsersDirectorySnapshot = {
@@ -106,6 +108,39 @@ export async function pushUsersDirectorySnapshotToSupabase(
   options?: { force?: boolean },
 ): Promise<boolean> {
   try {
+    const localStateForCheck = erpStore.getState();
+    const localFingerprint = JSON.stringify({
+      users: (customUsers || erpStore.getUsers()).map((u: any) => ({
+        id: u?.id,
+        username: u?.username,
+        role: u?.role,
+        full_name: u?.full_name,
+        email: u?.email,
+        phone: u?.phone,
+        employee_code: u?.employee_code,
+        permission_tier_id: u?.permission_tier_id,
+        permissions: u?.permissions,
+        must_change_password: u?.must_change_password,
+        password_changed_at: u?.password_changed_at,
+        updated_at: u?.updated_at,
+      })),
+      userPermissions: customPermissions || localStateForCheck.userPermissions || {},
+      permissionTiers: erpStore.getPermissionTiers(),
+      deletedPermissionTierIds: (localStateForCheck as any).deletedPermissionTierIds || [],
+      deletedUsernames: readDeletedUsernames(),
+      employees: localStateForCheck.employees || [],
+      deletedEmployeeIds: (localStateForCheck as any).deletedEmployeeIds || [],
+      productionResetEpoch: Number((localStateForCheck as any).productionResetEpoch || 0),
+    });
+    // Avoid reading the full `users_directory_v1` JSONB row when nothing changed locally.
+    if (
+      !options?.force &&
+      lastLocalUsersDirectoryFingerprint &&
+      localFingerprint === lastLocalUsersDirectoryFingerprint
+    ) {
+      return true;
+    }
+
     // Read first. A failed read is NOT evidence that the directory is empty.
     const currentRowResult = await (supabase as any)
       .from("erp_store_state")
@@ -249,6 +284,7 @@ export async function pushUsersDirectorySnapshotToSupabase(
 
     const fingerprint = JSON.stringify(coreSnapshotPayload);
     if (!options?.force && fingerprint === lastPushedUsersDirectoryFingerprint) {
+      lastLocalUsersDirectoryFingerprint = localFingerprint;
       return true;
     }
 
@@ -292,6 +328,7 @@ export async function pushUsersDirectorySnapshotToSupabase(
     }
 
     lastPushedUsersDirectoryFingerprint = fingerprint;
+    lastLocalUsersDirectoryFingerprint = localFingerprint;
     if (typeof window !== "undefined") {
       window.dispatchEvent(
         new CustomEvent("restocash-users-directory-broadcast", { detail: snapshotMetadata }),
@@ -1423,7 +1460,7 @@ export function startUserSync(): () => void {
       return;
     }
     const now = Date.now();
-    if (!force && now - lastAutoSyncAt < 60_000 && readQueue().length === 0) {
+    if (!force && now - lastAutoSyncAt < 300_000 && readQueue().length === 0) {
       return;
     }
     lastAutoSyncAt = now;

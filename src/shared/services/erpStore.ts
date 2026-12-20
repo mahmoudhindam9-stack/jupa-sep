@@ -1197,14 +1197,19 @@ export class ERPStore {
     return {
       branches: DEFAULT_BRANCHES,
       currentBranchId: "branch-1",
-      treasuries: DEFAULT_TREASURIES,
-      suppliers: DEFAULT_SUPPLIERS,
+      treasuries: DEFAULT_TREASURIES.map((t) => ({
+        ...t,
+        containers: Array.isArray((t as any).containers)
+          ? (t as any).containers.map((c: any) => ({ ...c }))
+          : (t as any).containers,
+      })),
+      suppliers: DEFAULT_SUPPLIERS.map((s) => ({ ...s })),
       purchaseOrders: [],
       treasuryTransactions: [],
       vouchers: [],
       employeeCustodies: [],
       reservations: [],
-      accounts: DEFAULT_ACCOUNTS,
+      accounts: DEFAULT_ACCOUNTS.map((a) => ({ ...a })),
       journalEntries: [],
       auditLogs: [],
       inventoryExpiry: DEFAULT_EXPIRY_SEED,
@@ -3161,33 +3166,50 @@ export class ERPStore {
       (this.state.treasuryTransactions[0] as any).created_by = createdBy;
     }
 
-    const srcCode = src.account_code || (src.type === "bank" ? "13020140" : "13010100");
-    const dstCode = dst.account_code || (dst.type === "bank" ? "13020140" : "13010100");
+    const srcCode = this.resolveTreasuryAccountCode(src, currency);
+    const dstCode = this.resolveTreasuryAccountCode(dst, currency);
     const rate = this.getExchangeRate(currency);
 
-    this.addJournalEntry(
-      `مناقلة نقدية بين الخزائن: من ${src.name_ar} إلى ${dst.name_ar}`,
-      [
-        {
-          account_code: dstCode,
-          debit: amt,
-          credit: 0,
-          currency,
-          rate,
-          description: inNote,
-        },
-        {
-          account_code: srcCode,
-          debit: 0,
-          credit: amt,
-          currency,
-          rate,
-          description: outNote,
-        },
-      ],
-      ref,
-      currency,
-    );
+    const prevSrcBal = src.balance;
+    const prevDstBal = dst.balance;
+    const prevTxCount = this.state.treasuryTransactions.length;
+
+    try {
+      this.addJournalEntry(
+        `مناقلة نقدية بين الخزائن: من ${src.name_ar} إلى ${dst.name_ar}`,
+        [
+          {
+            account_code: dstCode,
+            debit: amt,
+            credit: 0,
+            currency,
+            rate,
+            description: inNote,
+          },
+          {
+            account_code: srcCode,
+            debit: 0,
+            credit: amt,
+            currency,
+            rate,
+            description: outNote,
+          },
+        ],
+        ref,
+        currency,
+      );
+    } catch (err) {
+      // Roll back treasury mutations if double-entry posting fails
+      src.balance = prevSrcBal;
+      src.available_balance = prevSrcBal;
+      dst.balance = prevDstBal;
+      dst.available_balance = prevDstBal;
+      if (this.state.treasuryTransactions.length > prevTxCount) {
+        this.state.treasuryTransactions.splice(0, this.state.treasuryTransactions.length - prevTxCount);
+      }
+      this.saveState();
+      throw err;
+    }
     this.saveState();
     this.notify();
   }
@@ -3267,17 +3289,32 @@ export class ERPStore {
       }
     }
 
-    const sourceAccountCode = source.account_code || (source.type === "bank" ? "13020140" : "13010100");
-    const targetAccountCode = target.account_code || (target.type === "bank" ? "13020140" : "13010100");
-    this.addJournalEntry(
-      `تحويل عملة بين الخزائن: ${source.name_ar} إلى ${target.name_ar} (${fromCurrency} / ${toCurrency})`,
-      [
-        { account_code: targetAccountCode, debit: targetAmount, credit: 0, currency: toCurrency, rate: targetUnitsPerUsd, description: targetNote },
-        { account_code: sourceAccountCode, debit: 0, credit: amount, currency: fromCurrency, rate: sourceUnitsPerUsd, description: sourceNote },
-      ],
-      reference,
-      fromCurrency,
-    );
+    const sourceAccountCode = this.resolveTreasuryAccountCode(source, fromCurrency);
+    const targetAccountCode = this.resolveTreasuryAccountCode(target, toCurrency);
+    const prevSourceBal = source.balance;
+    const prevTargetBal = target.balance;
+    const prevTxCount = this.state.treasuryTransactions.length;
+    try {
+      this.addJournalEntry(
+        `تحويل عملة بين الخزائن: ${source.name_ar} إلى ${target.name_ar} (${fromCurrency} / ${toCurrency})`,
+        [
+          { account_code: targetAccountCode, debit: targetAmount, credit: 0, currency: toCurrency, rate: targetUnitsPerUsd, description: targetNote },
+          { account_code: sourceAccountCode, debit: 0, credit: amount, currency: fromCurrency, rate: sourceUnitsPerUsd, description: sourceNote },
+        ],
+        reference,
+        fromCurrency,
+      );
+    } catch (err) {
+      source.balance = prevSourceBal;
+      source.available_balance = prevSourceBal;
+      target.balance = prevTargetBal;
+      target.available_balance = prevTargetBal;
+      if (this.state.treasuryTransactions.length > prevTxCount) {
+        this.state.treasuryTransactions.splice(0, this.state.treasuryTransactions.length - prevTxCount);
+      }
+      this.saveState();
+      throw err;
+    }
     this.recalculateAccountBalances();
     this.saveState();
     this.notify();
@@ -3428,10 +3465,24 @@ export class ERPStore {
     );
     this.notify();
   }
+  resolveTreasuryAccountCode(tr: any, currency?: string): string {
+    if (tr?.account_code && String(tr.account_code).trim()) {
+      return String(tr.account_code).trim();
+    }
+    const curr = String(currency || tr?.currency || "USD").toUpperCase().trim();
+    if (tr?.type === "bank") {
+      return this.state.accounts?.some((a) => a.code === "13040100") ? "13040100" : "13020140";
+    }
+    if (curr === "SSP" && this.state.accounts?.some((a) => a.code === "13010110")) {
+      return "13010110";
+    }
+    if (this.state.accounts?.some((a) => a.code === "13010100")) {
+      return "13010100";
+    }
+    return tr?.branch_id === "branch-2" ? "101001" : "101000";
+  }
   postReconciliationJournal(recon, tr) {
-    const treasuryAccountCode =
-      tr.account_code ||
-      (tr.type === "bank" ? "102000" : tr.branch_id === "branch-2" ? "101001" : "101000");
+    const treasuryAccountCode = this.resolveTreasuryAccountCode(tr);
     const diff = recon.difference;
     const curr = tr.currency === "MULTI" ? "USD" : tr.currency || "USD";
     const rate = this.getExchangeRate(curr);
@@ -3510,27 +3561,50 @@ export class ERPStore {
         return;
       }
     }
-    const beforeBal = tr.balance;
-    const isInflow = type === "deposit" || type === "sales" || type === "transfer_in";
-    if (isInflow) {
-      tr.balance += amount;
-      tr.available_balance = tr.balance;
-      if (containerId && tr.containers) {
-        const cnt = tr.containers.find((c) => c.id === containerId);
-        if (cnt) cnt.balance += amount;
-      }
-    } else {
-      tr.balance -= amount;
-      tr.available_balance = tr.balance;
-      if (containerId && tr.containers) {
-        const cnt = tr.containers.find((c) => c.id === containerId);
-        if (cnt) cnt.balance -= amount;
-      }
+    const numericAmount = Number(amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      throw new Error("قيمة الحركة المالية يجب أن تكون رقماً صحيحاً أكبر من الصفر.");
     }
-    const txCurr = currency || (tr.currency === "MULTI" ? "USD" : tr.currency) || "USD";
+    const beforeBal = Number(tr.balance || 0);
+    const beforeAvailable = Number(tr.available_balance ?? beforeBal);
+    const trCurr = String(tr.currency || "USD").toUpperCase().trim() || "USD";
+    const txCurr = String(currency || (trCurr === "MULTI" ? "USD" : trCurr) || "USD")
+      .toUpperCase()
+      .trim() || "USD";
+    const deltaInTrCurr =
+      trCurr === "MULTI"
+        ? txCurr === "USD"
+          ? numericAmount
+          : this.convertAmountBetweenCurrencies(numericAmount, txCurr, "USD")
+        : txCurr === trCurr
+          ? numericAmount
+          : Number(this.convertAmountBetweenCurrencies(numericAmount, txCurr, trCurr).toFixed(2));
+    const isInflow = type === "deposit" || type === "sales" || type === "transfer_in";
+    const isOutflow =
+      type === "withdrawal" || type === "purchase" || type === "expense" || type === "transfer_out";
+    if (!isInflow && !isOutflow) {
+      throw new Error(`نوع حركة الخزينة غير معروف: ${String(type)}`);
+    }
+    const matchedContainer = containerId && tr.containers
+      ? tr.containers.find((c) => c.id === containerId)
+      : undefined;
+    const beforeContainerBal = matchedContainer ? Number(matchedContainer.balance || 0) : 0;
+    if (isInflow) {
+      tr.balance = Number((beforeBal + deltaInTrCurr).toFixed(2));
+      tr.available_balance = tr.balance;
+      if (matchedContainer) matchedContainer.balance = Number((beforeContainerBal + numericAmount).toFixed(2));
+    } else {
+      tr.balance = Number((beforeBal - deltaInTrCurr).toFixed(2));
+      tr.available_balance = tr.balance;
+      if (matchedContainer) matchedContainer.balance = Number((beforeContainerBal - numericAmount).toFixed(2));
+    }
     const normalizedDenoms = hasAnyDenominations(cashDenominations)
       ? normalizeDenominationCounts(cashDenominations)
       : undefined;
+    const prevDenomsSnapshot =
+      normalizedDenoms && (tr as any).denominations
+        ? JSON.parse(JSON.stringify((tr as any).denominations))
+        : undefined;
     if (normalizedDenoms) {
       this.applyTreasuryDenominationDelta(
         treasuryId,
@@ -3540,6 +3614,7 @@ export class ERPStore {
       );
     }
     const txNowIso = /* @__PURE__ */ new Date().toISOString();
+    const prevUpdatedAt = (tr as any).updated_at;
     (tr as any).updated_at = txNowIso;
     const cleanContraCode = contraAccountCode ? String(contraAccountCode).trim() : "";
     const tx: any = {
@@ -3547,7 +3622,7 @@ export class ERPStore {
       branch_id: this.state.currentBranchId,
       treasury_id: treasuryId,
       type,
-      amount,
+      amount: numericAmount,
       currency: txCurr,
       payment_method: paymentMethod || "cash",
       note,
@@ -3557,28 +3632,36 @@ export class ERPStore {
       created_at: txNowIso,
     };
     this.state.treasuryTransactions.unshift(tx);
+    if (!skipJournal) {
+      try {
+        this.postTreasuryJournal(tx, tr);
+      } catch (err) {
+        // Atomic rollback: if double-entry GL posting fails, never leave treasury mutated
+        tr.balance = beforeBal;
+        tr.available_balance = beforeAvailable;
+        (tr as any).updated_at = prevUpdatedAt;
+        if (matchedContainer) matchedContainer.balance = beforeContainerBal;
+        if (prevDenomsSnapshot) (tr as any).denominations = prevDenomsSnapshot;
+        const idx = this.state.treasuryTransactions.indexOf(tx);
+        if (idx >= 0) this.state.treasuryTransactions.splice(idx, 1);
+        this.saveState();
+        throw err;
+      }
+    }
     this.saveState();
     this.logAction(
       this.state.currentUser,
       "حركة مالية على الخزينة",
-      `تم إجراء حركة ${type} بقيمة ${amount} ${tx.currency} على خزينة ${tr.name_ar}${cleanContraCode ? ` (حساب مقابل: ${cleanContraCode})` : ""}${normalizedDenoms ? ` [فئات: ${formatDenominationsSummaryAr(normalizedDenoms)}]` : ""}`,
+      `تم إجراء حركة ${type} بقيمة ${numericAmount} ${tx.currency} على خزينة ${tr.name_ar}${cleanContraCode ? ` (حساب مقابل: ${cleanContraCode})` : ""}${normalizedDenoms ? ` [فئات: ${formatDenominationsSummaryAr(normalizedDenoms)}]` : ""}`,
       "TRANSACTION",
       `balance: ${beforeBal}`,
       `balance: ${tr.balance}`,
     );
-    if (!skipJournal) {
-      this.postTreasuryJournal(tx, tr);
-    }
     this.notify();
   }
   postTreasuryJournal(tx, tr) {
-    let debitAccount =
-      tr.account_code ||
-      (this.state.currentBranchId === "branch-2"
-        ? "101001"
-        : tr.type === "bank"
-          ? "102000"
-          : "101000");
+    const curr = tx.currency || (tr.currency === "MULTI" ? "USD" : tr.currency) || "USD";
+    const debitAccount = this.resolveTreasuryAccountCode(tr, curr);
     const chosenContra = String((tx as any).contra_account_code || "").trim();
     let creditAccount = chosenContra || "301000";
     if (!chosenContra) {
@@ -3587,7 +3670,6 @@ export class ERPStore {
       else if (tx.type === "purchase") creditAccount = "103000";
       else if (tx.type === "transfer_in" || tx.type === "transfer_out") creditAccount = "110199";
     }
-    const curr = tx.currency || (tr.currency === "MULTI" ? "USD" : tr.currency) || "USD";
     const rate = this.getExchangeRate(curr);
     const lines = [];
     if (tx.type === "deposit" || tx.type === "sales" || tx.type === "transfer_in") {
@@ -4130,31 +4212,34 @@ export class ERPStore {
     });
 
     if (this.state.treasuries && this.state.treasuries.length > 0) {
+      const explicitTreasuryCodes = new Map<string, string>();
+      this.state.treasuries.forEach((candidate) => {
+        if (!candidate.deleted && candidate.account_code) {
+          explicitTreasuryCodes.set(String(candidate.account_code).trim(), candidate.id);
+        }
+      });
+
       this.state.treasuries.forEach((tr) => {
         const opening = Number(tr.opening_balance || 0);
         const matchedCode = String(tr.account_code || "").trim();
-        const trCurr = String(tr.currency || "USD").toUpperCase();
-        const linkedAccount = this.state.accounts?.find(
-          (a) => a.code && String(a.code).trim() === matchedCode,
-        );
+        const trCurr = String(tr.currency || "USD").toUpperCase().trim() || "USD";
+        const trRate = trCurr === "USD" || trCurr === "MULTI" ? 1 : this.getExchangeRate(trCurr);
 
-        // Real-time calculation of treasury balance directly from General Ledger Journal Entries
-        // Filter strictly by the treasury's currency when single-currency to prevent mixing USD and SSP
-        let totalDebit = 0;
-        let totalCredit = 0;
+        // Real-time calculation of treasury balance directly from General Ledger Journal Entries.
+        // Always track exact per-currency balances AND convert foreign-currency entries using their
+        // recorded exchange rate so deposits/receipts in any currency never disappear or get overstated.
+        const nativeByCurr: Record<string, number> = {};
+        let totalNetInUsd = 0;
+        let totalNetInTrCurr = 0;
 
         (this.state.journalEntries || []).forEach((je) => {
           (je.lines || []).forEach((line) => {
             const lineAccCode = String(line.account_code || "").trim();
-            const lineCurr = String(line.currency || je.currency || "USD").toUpperCase();
-            if (trCurr !== "MULTI" && lineCurr !== trCurr) {
-              return;
-            }
             let isMatch = false;
 
             if (matchedCode && lineAccCode === matchedCode) {
               isMatch = true;
-            } else {
+            } else if (!explicitTreasuryCodes.has(lineAccCode)) {
               const resolved = this.resolveTreasuryForAccount(
                 lineAccCode,
                 line.currency || je.currency,
@@ -4165,33 +4250,51 @@ export class ERPStore {
               }
             }
 
-            if (isMatch) {
-              totalDebit += Number(line.debit || 0);
-              totalCredit += Number(line.credit || 0);
+            if (!isMatch) return;
+
+            const lineCurr = String(line.currency || je.currency || "USD")
+              .toUpperCase()
+              .trim() || "USD";
+            const lineRate =
+              line.rate && Number(line.rate) > 0 && !(Number(line.rate) === 1 && lineCurr !== "USD")
+                ? Number(line.rate)
+                : this.getExchangeRate(lineCurr);
+            const delta = Number(line.debit || 0) - Number(line.credit || 0);
+            if (Math.abs(delta) < 0.000001) return;
+
+            nativeByCurr[lineCurr] = Number(nativeByCurr[lineCurr] || 0) + delta;
+            const deltaUsd = lineCurr === "USD" ? delta : delta / (lineRate > 0 ? lineRate : 1);
+            totalNetInUsd += deltaUsd;
+
+            if (trCurr !== "MULTI") {
+              if (lineCurr === trCurr) {
+                totalNetInTrCurr += delta;
+              } else {
+                totalNetInTrCurr += trCurr === "USD" ? deltaUsd : deltaUsd * (trRate > 0 ? trRate : 1);
+              }
             }
           });
         });
 
-        const glCalculatedBalance = opening + (totalDebit - totalCredit);
+        const cleanedNative: Record<string, number> = {};
+        Object.entries(nativeByCurr).forEach(([currKey, val]) => {
+          const rounded = Number(Number(val || 0).toFixed(2));
+          if (Math.abs(rounded) > 0.0001) {
+            cleanedNative[currKey] = rounded;
+          }
+        });
+        (tr as any).currency_balances = cleanedNative;
+        const openingUsd =
+          trCurr === "USD" || trCurr === "MULTI"
+            ? opening
+            : opening / (trRate > 0 ? trRate : 1);
+        (tr as any).balance_usd = Number((openingUsd + totalNetInUsd).toFixed(2));
 
-        // General Ledger account balance (in the treasury's native currency) is the source of truth
-        let finalBalance = glCalculatedBalance;
-        if (trCurr !== "MULTI" && matchedCode && currencyBalanceMap[matchedCode]) {
-          const nativeAccBal = currencyBalanceMap[matchedCode][trCurr];
-          if (nativeAccBal !== undefined && (nativeAccBal !== 0 || glCalculatedBalance === 0)) {
-            finalBalance = Number(nativeAccBal.toFixed(2));
-          }
-        } else if (matchedCode && balanceMap[matchedCode] !== undefined && trCurr === "MULTI") {
-          const accBal = balanceMap[matchedCode];
-          if (accBal !== 0 || glCalculatedBalance === 0) {
-            finalBalance = accBal;
-          }
-        } else if (linkedAccount && linkedAccount.currency_balances?.[trCurr] !== undefined && trCurr !== "MULTI") {
-          const nativeBal = Number(linkedAccount.currency_balances[trCurr] || 0);
-          if (nativeBal !== 0 || glCalculatedBalance === 0) {
-            finalBalance = nativeBal;
-          }
-        }
+        // Preserve opening_balance always and keep treasury balance strictly aligned with GL double-entry
+        const finalBalance =
+          trCurr === "MULTI"
+            ? Number((opening + totalNetInUsd).toFixed(2))
+            : Number((opening + totalNetInTrCurr).toFixed(2));
 
         tr.balance = finalBalance;
         tr.available_balance = finalBalance;
@@ -4335,6 +4438,11 @@ export class ERPStore {
       code.startsWith("1020");
 
     const acc = this.state.accounts?.find((a) => a.code === code);
+    // CRITICAL: Never route liability, equity, revenue, or expense accounts to a cashbox/treasury
+    // even if the journal line description mentions words like "خزينة" or "بنك".
+    if (acc && acc.type !== "asset") {
+      return void 0;
+    }
     const isCashOrBankAcc = acc
       ? acc.type === "asset" &&
         (acc.sub_type === "cash" ||
@@ -4344,14 +4452,8 @@ export class ERPStore {
           acc.name_ar.includes("بنك"))
       : false;
 
-    // Do NOT resolve non-cash/bank accounts (expenses, revenues, payables, receivables, etc.) to treasuries
-    if (
-      !isCashOrBankCode &&
-      !isCashOrBankAcc &&
-      !note.includes("خزين") &&
-      !note.includes("صندوق") &&
-      !note.includes("بنك")
-    ) {
+    // Only cash/bank asset accounts may resolve to a treasury; never infer from free-text descriptions.
+    if (!isCashOrBankCode && !isCashOrBankAcc) {
       return void 0;
     }
 
@@ -6188,12 +6290,11 @@ export class ERPStore {
     if (!fromT || !toT) return;
     const curr = currency || fromT.currency || "USD";
     const rate = this.getExchangeRate(curr);
-    const fromAcc =
-      fromT.type === "bank" ? "102000" : fromT.branch_id === "branch-2" ? "101001" : "101000";
+    const fromAcc = this.resolveTreasuryAccountCode(fromT, curr);
+    const toAcc = this.resolveTreasuryAccountCode(toT, curr);
     const lines = [
       {
-        account_code:
-          toT.type === "bank" ? "102000" : toT.branch_id === "branch-2" ? "101001" : "101000",
+        account_code: toAcc,
         debit: amount,
         credit: 0,
         currency: curr,
@@ -6218,9 +6319,10 @@ export class ERPStore {
     const tr = this.state.treasuries.find((t) => t.id === treasuryId);
     const curr = currency || tr?.currency || "USD";
     const rate = this.getExchangeRate(curr);
+    const trAcc = tr ? this.resolveTreasuryAccountCode(tr, curr) : (branchId === "branch-2" ? "101001" : "101000");
     const lines = [
       {
-        account_code: branchId === "branch-2" ? "101001" : "101000",
+        account_code: trAcc,
         debit: amount,
         credit: 0,
         currency: curr,
@@ -15101,7 +15203,10 @@ export class ERPStore {
           // Legacy fallback (tests / manually edited shift totals without wallet movements)
           const pb = activeShift.payment_breakdown || { cash: 0, card: 0, wallet: 0 };
           const rawSum = (Number(pb.cash) || 0) + (Number(pb.card) || 0) + (Number(pb.wallet) || 0);
-          const cashAcc = linkedRestTreasury?.account_code || "101000";
+          const cashAcc = this.resolveTreasuryAccountCode(
+            linkedRestTreasury || (this.state.treasuries || []).find((t) => !t.deleted),
+            shiftCurrency,
+          );
 
           if (rawSum > 0 && netSales > 0) {
             const ratio = netSales / rawSum;

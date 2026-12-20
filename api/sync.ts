@@ -1,0 +1,1556 @@
+/**
+ * Centralized Multi-Device Incremental Delta Synchronization API Gateway
+ * (Vercel Serverless Function)
+ *
+ * Project: jupa-sep (https://jupa-sep.vercel.app)
+ * Single persistent database: Supabase (myqtvbfibvgxkqwxvuru)
+ *
+ * Endpoints (single unified route):
+ * - GET  /api/sync?mode=check&sinceRevision=<n>&sinceEpoch=<e>
+ *        Lightweight JSON-path metadata projection (< 300 bytes from Supabase).
+ * - GET  /api/sync?mode=delta&cursor=<n>&limit=<pageSize>&sinceEpoch=<e>
+ *        Paginated incremental change feed after the caller's cursor.
+ * - GET  /api/sync?mode=bootstrap
+ *        Explicit one-time bootstrap download for new/empty EXE installations only.
+ * - POST /api/sync { mode: "delta", deviceId, clientResetEpoch, baseRevision, changes[] }
+ *        Whitelist-validated, idempotent, atomic incremental delta write.
+ *        Never echoes the full ERP state back.
+ * - Legacy GET / POST without `mode` remain supported strictly for backward
+ *   compatibility (empty-cloud seed or older clients checking `sinceRevision`).
+ *
+ * Security & Governance:
+ * - Authenticates every request via Supabase Auth Bearer JWT (RLS stays enforced).
+ * - Strict server-side entity whitelist & field sanitization (strips credentials from `users`).
+ * - Admin RBAC required for protected master-data deletions & `productionResetEpoch` advances.
+ * - Absent/missing local records are never treated as deletions.
+ * - Quiet production logging: only logs errors, auth rejections, and security events.
+ */
+
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+const GLOBAL_ROW_ID = "global_erp_state";
+const DELTA_LOG_ROW_ID = "erp_sync_delta_log";
+const MAX_IDEMPOTENCY_KEYS = 200;
+const MAX_DELTA_LOG_ENTRIES = 500;
+const MAX_DELTA_BATCH_SIZE = 250;
+const MAX_BODY_BYTES = 12 * 1024 * 1024; // 12 MB safety ceiling
+
+const PROTECTED_MASTER_COLLECTIONS = new Set<string>([
+  "accounts",
+  "treasuries",
+  "suppliers",
+  "employees",
+  "users",
+]);
+const ADMIN_ROLES = new Set(["admin", "super_admin", "owner", "general_manager", "manager"]);
+
+const ARRAY_COLLECTION_ID_FIELDS: Record<string, string> = {
+  accounts: "code",
+  treasuries: "id",
+  treasuryTransactions: "id",
+  employees: "id",
+  users: "id",
+  permissionTiers: "id",
+  attendance: "id",
+  loans: "id",
+  payrolls: "id",
+  restaurantShifts: "id",
+  restaurantRefundRecords: "id",
+  restaurantOperationalTreasuries: "id",
+  parkShifts: "id",
+  parkTicketTransactions: "id",
+  parkTicketItems: "id",
+  parkCustomers: "id",
+  parkOperationalTreasuries: "id",
+  parkGames: "id",
+  vouchers: "id",
+  employeeCustodies: "id",
+  reservations: "id",
+  gateScanLogs: "id",
+  journalEntries: "id",
+  deletedJournalEntries: "id",
+  suppliers: "id",
+  purchaseOrders: "id",
+  inventoryDocuments: "id",
+  reconciliations: "id",
+  mallShops: "id",
+  mallPayments: "id",
+  mallGardenRevenues: "id",
+  mallGardenExpenses: "id",
+  mallTerminatedContractsArchive: "id",
+  orders: "id",
+  sales_invoices: "id",
+  salesInvoices: "id",
+  purchaseInvoices: "id",
+  inventoryItems: "id",
+  menuRecipes: "id",
+  auditLogs: "id",
+  localTables: "id",
+  localOrders: "id",
+  warehouses: "id",
+  warehouseInventory: "id",
+  warehouseInventoryItems: "id",
+  warehouseTransfers: "id",
+  warehouseTransactions: "id",
+};
+
+const MAP_SYNC_KEYS = new Set<string>([
+  "userPermissions",
+  "extendedInventoryItems",
+  "deletedWarehouseIds",
+  "deletedInventoryItemIds",
+]);
+
+const SCALAR_SYNC_KEYS = new Set<string>([
+  "restaurantActiveShift",
+  "parkActiveShift",
+  "ordersClearedBeforeTs",
+  "treasuryCleanupEpoch",
+  "treasuryCleanupAt",
+  "production_golive_reset_2026_12_06",
+  "pre_dec4_cleanup_2026_12_04",
+]);
+
+const STRING_SET_SYNC_KEYS = new Set<string>([
+  "cancelledOrderIds",
+  "paidCashierIds",
+  "deletedEmployeeIds",
+  "deletedPermissionTierIds",
+  "deletedUsernames",
+]);
+
+const SYNC_ENTITY_WHITELIST = new Set<string>([
+  ...Object.keys(ARRAY_COLLECTION_ID_FIELDS),
+  ...MAP_SYNC_KEYS,
+  ...SCALAR_SYNC_KEYS,
+  ...STRING_SET_SYNC_KEYS,
+]);
+
+const VALID_OPERATIONS = new Set<string>(["upsert", "delete", "set"]);
+
+interface SyncMeta {
+  revision: number;
+  serverTime: string;
+  lastDeviceId: string;
+  lastUserId: string;
+  resetEpoch: number;
+  oldestDeltaRevision: number;
+  recentIdempotencyKeys: string[];
+}
+
+interface IncomingDeltaChange {
+  changeId?: string;
+  deviceId?: string;
+  entityType?: string;
+  entityId?: string;
+  operation?: string;
+  payload?: any;
+  timestamp?: string;
+}
+
+interface DeltaLogEntry {
+  revision: number;
+  changeId: string;
+  deviceId: string;
+  entityType: string;
+  entityId: string;
+  operation: "upsert" | "delete" | "set";
+  payload?: any;
+  timestamp: string;
+}
+
+interface DeltaLogState {
+  oldestRevision: number;
+  latestRevision: number;
+  resetEpoch: number;
+  recentChangeIds: string[];
+  entries: DeltaLogEntry[];
+}
+
+interface SyncRequestBody {
+  mode?: string;
+  deviceId?: string;
+  idempotencyKey?: string;
+  baseRevision?: string | null;
+  clientResetEpoch?: number;
+  state?: Record<string, any>;
+  changes?: IncomingDeltaChange[];
+}
+
+function getEnv(name: string): string {
+  return String(process.env[name] || "").trim();
+}
+
+function getSupabaseConfig(): { url: string; anonKey: string } {
+  const url = (getEnv("SUPABASE_URL") || getEnv("VITE_SUPABASE_URL")).replace(/\/+$/, "");
+  const anonKey =
+    getEnv("SUPABASE_ANON_KEY") ||
+    getEnv("VITE_SUPABASE_ANON_KEY") ||
+    getEnv("VITE_SUPABASE_PUBLISHABLE_KEY");
+  return { url, anonKey };
+}
+
+function isAllowedOrigin(origin: string, host: string): boolean {
+  if (!origin) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.host === host) return true;
+    const hostname = parsed.hostname.toLowerCase();
+    if (hostname === "jupa-sep.vercel.app" || hostname.endsWith(".jupa-sep.vercel.app")) {
+      return true;
+    }
+    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname.endsWith(".local")) {
+      return true;
+    }
+    if (hostname.startsWith("192.168.") || hostname.startsWith("10.")) {
+      return true;
+    }
+    if (/^172\.(1[6-9]|2\d|3[01])\./.test(hostname)) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function setCorsHeaders(req: IncomingMessage, res: ServerResponse): boolean {
+  const origin = String(req.headers.origin || "").trim();
+  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "").trim();
+  if (origin && !isAllowedOrigin(origin, host)) {
+    return false;
+  }
+  if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Authorization, Content-Type, X-Device-Id, X-Idempotency-Key",
+  );
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  return true;
+}
+
+function sendJson(res: ServerResponse, status: number, payload: Record<string, any>) {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(JSON.stringify(payload));
+}
+
+function extractBearerToken(req: IncomingMessage): string {
+  const auth = String(req.headers.authorization || "").trim();
+  if (!auth.toLowerCase().startsWith("bearer ")) return "";
+  return auth.slice(7).trim();
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<SyncRequestBody> {
+  const rawBody = (req as any).body;
+  if (rawBody && typeof rawBody === "object" && !Buffer.isBuffer(rawBody)) {
+    return rawBody as SyncRequestBody;
+  }
+  if (typeof rawBody === "string" && rawBody.trim()) {
+    return JSON.parse(rawBody) as SyncRequestBody;
+  }
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_BODY_BYTES) {
+      throw new Error("PAYLOAD_TOO_LARGE");
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (!text) return {};
+  return JSON.parse(text) as SyncRequestBody;
+}
+
+function buildSupabaseHeaders(anonKey: string, bearer: string, extra?: Record<string, string>) {
+  return {
+    apikey: anonKey,
+    Authorization: `Bearer ${bearer}`,
+    "Content-Type": "application/json",
+    ...(extra || {}),
+  };
+}
+
+function sanitizeId(value: unknown, maxLen = 128): string {
+  return String(value || "")
+    .replace(/[^a-zA-Z0-9._:-]/g, "")
+    .slice(0, maxLen);
+}
+
+function sanitizeEntityPayload(entityType: string, payload: any): any {
+  if (!payload || typeof payload !== "object") return payload;
+  if (entityType === "users") {
+    const {
+      password: _password,
+      password_hash: _passwordHash,
+      hashed_password: _hashedPassword,
+      access_token: _accessToken,
+      refresh_token: _refreshToken,
+      ...safe
+    } = payload;
+    return safe;
+  }
+  return payload;
+}
+
+async function verifySupabaseUser(
+  url: string,
+  anonKey: string,
+  bearer: string,
+): Promise<{ id: string; email?: string } | null> {
+  try {
+    const resp = await fetch(`${url}/auth/v1/user`, {
+      method: "GET",
+      headers: buildSupabaseHeaders(anonKey, bearer),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as any;
+    if (!data?.id) return null;
+    return { id: String(data.id), email: data.email ? String(data.email) : undefined };
+  } catch {
+    return null;
+  }
+}
+
+async function isAdminUser(
+  url: string,
+  anonKey: string,
+  bearer: string,
+  userId: string,
+): Promise<boolean> {
+  try {
+    const qs = new URLSearchParams({
+      id: `eq.${userId}`,
+      select: "id,role,is_active",
+    });
+    const resp = await fetch(`${url}/rest/v1/profiles?${qs.toString()}`, {
+      method: "GET",
+      headers: buildSupabaseHeaders(anonKey, bearer),
+    });
+    if (!resp.ok) return false;
+    const rows = (await resp.json()) as any[];
+    const profile = Array.isArray(rows) ? rows[0] : null;
+    if (!profile || profile.is_active === false) return false;
+    return ADMIN_ROLES.has(String(profile.role || "").toLowerCase().trim());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Narrow JSON-path projection so revision checks transfer ~200 bytes from Supabase
+ * instead of the entire multi-megabyte `global_erp_state` JSONB blob.
+ */
+async function fetchGlobalStateMetadata(
+  url: string,
+  anonKey: string,
+  bearer: string,
+): Promise<{
+  exists: boolean;
+  updatedAt: string | null;
+  updatedBy: string | null;
+  revision: number;
+  resetEpoch: number;
+  oldestDeltaRevision: number;
+  error?: string;
+}> {
+  const qs = new URLSearchParams({
+    id: `eq.${GLOBAL_ROW_ID}`,
+    select:
+      "id,updated_at,updated_by,syncMeta:state->_syncMeta,resetEpoch:state->productionResetEpoch",
+  });
+  const resp = await fetch(`${url}/rest/v1/erp_store_state?${qs.toString()}`, {
+    method: "GET",
+    headers: buildSupabaseHeaders(anonKey, bearer),
+  });
+  if (!resp.ok) {
+    return {
+      exists: false,
+      updatedAt: null,
+      updatedBy: null,
+      revision: 0,
+      resetEpoch: 0,
+      oldestDeltaRevision: 0,
+      error: `CLOUD_META_${resp.status}`,
+    };
+  }
+  const rows = (await resp.json()) as any[];
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row) {
+    return {
+      exists: false,
+      updatedAt: null,
+      updatedBy: null,
+      revision: 0,
+      resetEpoch: 0,
+      oldestDeltaRevision: 0,
+    };
+  }
+  const meta = row.syncMeta && typeof row.syncMeta === "object" ? row.syncMeta : {};
+  return {
+    exists: true,
+    updatedAt: row.updated_at ? String(row.updated_at) : null,
+    updatedBy: row.updated_by ? String(row.updated_by) : null,
+    revision: Number.isFinite(Number(meta.revision)) ? Math.max(0, Number(meta.revision)) : 0,
+    resetEpoch: Number.isFinite(Number(row.resetEpoch)) ? Math.max(0, Number(row.resetEpoch)) : 0,
+    oldestDeltaRevision: Number.isFinite(Number(meta.oldestDeltaRevision))
+      ? Math.max(0, Number(meta.oldestDeltaRevision))
+      : 0,
+  };
+}
+
+async function fetchGlobalStateRow(
+  url: string,
+  anonKey: string,
+  bearer: string,
+): Promise<{
+  exists: boolean;
+  row: { id: string; state: Record<string, any>; updated_at: string; updated_by?: string | null } | null;
+  error?: string;
+}> {
+  const qs = new URLSearchParams({
+    id: `eq.${GLOBAL_ROW_ID}`,
+    select: "id,state,updated_at,updated_by",
+  });
+  const resp = await fetch(`${url}/rest/v1/erp_store_state?${qs.toString()}`, {
+    method: "GET",
+    headers: buildSupabaseHeaders(anonKey, bearer),
+  });
+  if (!resp.ok) {
+    return { exists: false, row: null, error: `CLOUD_READ_${resp.status}` };
+  }
+  const rows = (await resp.json()) as any[];
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row) return { exists: false, row: null };
+  return { exists: true, row };
+}
+
+async function fetchDeltaLogRow(
+  url: string,
+  anonKey: string,
+  bearer: string,
+): Promise<{
+  exists: boolean;
+  updatedAt: string | null;
+  log: DeltaLogState;
+  error?: string;
+}> {
+  const empty: DeltaLogState = {
+    oldestRevision: 0,
+    latestRevision: 0,
+    resetEpoch: 0,
+    recentChangeIds: [],
+    entries: [],
+  };
+  const qs = new URLSearchParams({
+    id: `eq.${DELTA_LOG_ROW_ID}`,
+    select: "id,state,updated_at",
+  });
+  const resp = await fetch(`${url}/rest/v1/erp_store_state?${qs.toString()}`, {
+    method: "GET",
+    headers: buildSupabaseHeaders(anonKey, bearer),
+  });
+  if (!resp.ok) {
+    return { exists: false, updatedAt: null, log: empty, error: `DELTA_LOG_READ_${resp.status}` };
+  }
+  const rows = (await resp.json()) as any[];
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row || !row.state || typeof row.state !== "object") {
+    return { exists: false, updatedAt: null, log: empty };
+  }
+  const raw = row.state;
+  const entries = Array.isArray(raw.entries) ? (raw.entries as DeltaLogEntry[]) : [];
+  const recentChangeIds = Array.isArray(raw.recentChangeIds)
+    ? raw.recentChangeIds.filter((k: unknown) => typeof k === "string" && k.trim()).slice(-MAX_IDEMPOTENCY_KEYS)
+    : [];
+  return {
+    exists: true,
+    updatedAt: row.updated_at ? String(row.updated_at) : null,
+    log: {
+      oldestRevision: Number.isFinite(Number(raw.oldestRevision)) ? Math.max(0, Number(raw.oldestRevision)) : 0,
+      latestRevision: Number.isFinite(Number(raw.latestRevision)) ? Math.max(0, Number(raw.latestRevision)) : 0,
+      resetEpoch: Number.isFinite(Number(raw.resetEpoch)) ? Math.max(0, Number(raw.resetEpoch)) : 0,
+      recentChangeIds,
+      entries,
+    },
+  };
+}
+
+async function saveDeltaLogRow(
+  url: string,
+  anonKey: string,
+  bearer: string,
+  exists: boolean,
+  nextLog: DeltaLogState,
+  serverTime: string,
+  updatedBy: string,
+): Promise<void> {
+  const payload = {
+    state: nextLog,
+    updated_at: serverTime,
+    updated_by: updatedBy,
+  };
+  if (exists) {
+    const qs = new URLSearchParams({ id: `eq.${DELTA_LOG_ROW_ID}` });
+    await fetch(`${url}/rest/v1/erp_store_state?${qs.toString()}`, {
+      method: "PATCH",
+      headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=minimal" }),
+      body: JSON.stringify(payload),
+    });
+  } else {
+    await fetch(`${url}/rest/v1/erp_store_state`, {
+      method: "POST",
+      headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=minimal" }),
+      body: JSON.stringify({ id: DELTA_LOG_ROW_ID, ...payload }),
+    });
+  }
+}
+
+function readSyncMeta(state: Record<string, any> | null | undefined): SyncMeta {
+  const raw = state?._syncMeta && typeof state._syncMeta === "object" ? state._syncMeta : {};
+  const recent = Array.isArray(raw.recentIdempotencyKeys)
+    ? raw.recentIdempotencyKeys
+        .filter((k: unknown) => typeof k === "string" && k.trim())
+        .slice(-MAX_IDEMPOTENCY_KEYS)
+    : [];
+  return {
+    revision: Number.isFinite(Number(raw.revision)) ? Math.max(0, Number(raw.revision)) : 0,
+    serverTime: typeof raw.serverTime === "string" ? raw.serverTime : "",
+    lastDeviceId: typeof raw.lastDeviceId === "string" ? raw.lastDeviceId : "",
+    lastUserId: typeof raw.lastUserId === "string" ? raw.lastUserId : "",
+    resetEpoch: Number.isFinite(Number(state?.productionResetEpoch))
+      ? Math.max(0, Number(state?.productionResetEpoch))
+      : 0,
+    oldestDeltaRevision: Number.isFinite(Number(raw.oldestDeltaRevision))
+      ? Math.max(0, Number(raw.oldestDeltaRevision))
+      : 0,
+    recentIdempotencyKeys: recent,
+  };
+}
+
+function hasNewMasterTombstones(
+  existingState: Record<string, any>,
+  incomingState: Record<string, any>,
+): boolean {
+  const prevDel =
+    existingState?.deletedEntities && typeof existingState.deletedEntities === "object"
+      ? existingState.deletedEntities
+      : {};
+  const nextDel =
+    incomingState?.deletedEntities && typeof incomingState.deletedEntities === "object"
+      ? incomingState.deletedEntities
+      : {};
+
+  for (const collection of PROTECTED_MASTER_COLLECTIONS) {
+    const prevIds = prevDel[collection] && typeof prevDel[collection] === "object" ? prevDel[collection] : {};
+    const nextIds = nextDel[collection] && typeof nextDel[collection] === "object" ? nextDel[collection] : {};
+    for (const [id, ts] of Object.entries(nextIds)) {
+      const nextTs = Number(ts || 0);
+      const prevTs = Number(prevIds[id] || 0);
+      if (nextTs > 0 && prevTs <= 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasUnexpectedCollectionShrink(
+  existingState: Record<string, any>,
+  incomingState: Record<string, any>,
+): string | null {
+  for (const collection of PROTECTED_MASTER_COLLECTIONS) {
+    const prevList = Array.isArray(existingState?.[collection]) ? existingState[collection] : [];
+    const nextList = Array.isArray(incomingState?.[collection]) ? incomingState[collection] : [];
+    if (prevList.length > 0 && nextList.length === 0) {
+      return collection;
+    }
+  }
+  return null;
+}
+
+function applySingleChangeToState(
+  state: Record<string, any>,
+  change: {
+    entityType: string;
+    entityId: string;
+    operation: "upsert" | "delete" | "set";
+    payload?: any;
+  },
+  serverTs: number,
+): void {
+  const { entityType, entityId, operation } = change;
+  const payload = sanitizeEntityPayload(entityType, change.payload);
+
+  if (SCALAR_SYNC_KEYS.has(entityType)) {
+    if (operation === "delete") {
+      state[entityType] = null;
+    } else {
+      state[entityType] = payload ?? null;
+    }
+    return;
+  }
+
+  if (STRING_SET_SYNC_KEYS.has(entityType)) {
+    const currentSet = new Set<string>(
+      Array.isArray(state[entityType])
+        ? state[entityType].map((v: any) => String(v || "")).filter(Boolean)
+        : [],
+    );
+    if (Array.isArray(payload)) {
+      for (const v of payload) {
+        const clean = String(v || "").trim();
+        if (clean) currentSet.add(clean);
+      }
+    }
+    state[entityType] = Array.from(currentSet).sort();
+    return;
+  }
+
+  if (MAP_SYNC_KEYS.has(entityType)) {
+    const currentMap =
+      state[entityType] && typeof state[entityType] === "object" && !Array.isArray(state[entityType])
+        ? { ...state[entityType] }
+        : {};
+    if (operation === "delete") {
+      delete currentMap[entityId];
+    } else if (payload !== undefined) {
+      currentMap[entityId] = payload;
+    }
+    state[entityType] = currentMap;
+    return;
+  }
+
+  const idField = ARRAY_COLLECTION_ID_FIELDS[entityType];
+  if (!idField) return;
+
+  const list = Array.isArray(state[entityType]) ? [...state[entityType]] : [];
+  const deletedEntities =
+    state.deletedEntities && typeof state.deletedEntities === "object"
+      ? { ...state.deletedEntities }
+      : {};
+  const colDeleted =
+    deletedEntities[entityType] && typeof deletedEntities[entityType] === "object"
+      ? { ...deletedEntities[entityType] }
+      : {};
+
+  if (operation === "delete") {
+    const deletedAt = Number(payload?.deletedAt || serverTs);
+    colDeleted[entityId] = Math.max(Number(colDeleted[entityId] || 0), deletedAt);
+    deletedEntities[entityType] = colDeleted;
+    state.deletedEntities = deletedEntities;
+    state[entityType] = list.filter((item) => {
+      const recId = String(item?.[idField] ?? item?.id ?? item?.code ?? item?.username ?? "");
+      return recId !== entityId;
+    });
+    return;
+  }
+
+  // Upsert: never resurrect a record whose tombstone is newer than the incoming record
+  const existingTombstoneTs = Number(colDeleted[entityId] || 0);
+  const incomingUpdatedAt = Number(payload?.updated_at_ms || payload?._updatedAt || 0);
+  if (existingTombstoneTs > 0 && incomingUpdatedAt > 0 && incomingUpdatedAt <= existingTombstoneTs) {
+    return;
+  }
+
+  const idx = list.findIndex((item) => {
+    const recId = String(item?.[idField] ?? item?.id ?? item?.code ?? item?.username ?? "");
+    return recId === entityId;
+  });
+  if (idx >= 0) {
+    list[idx] = { ...list[idx], ...(payload && typeof payload === "object" ? payload : {}) };
+  } else if (payload && typeof payload === "object") {
+    list.push(payload);
+  }
+  state[entityType] = list;
+}
+
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  if (!setCorsHeaders(req, res)) {
+    console.warn("[SyncGateway] Blocked request from disallowed origin");
+    sendJson(res, 403, { ok: false, error: "origin-not-allowed" });
+    return;
+  }
+
+  if (req.method === "OPTIONS") {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
+  if (req.method !== "GET" && req.method !== "POST") {
+    sendJson(res, 405, { ok: false, error: "method-not-allowed" });
+    return;
+  }
+
+  const { url: supabaseUrl, anonKey } = getSupabaseConfig();
+  if (!supabaseUrl || !anonKey) {
+    sendJson(res, 503, { ok: false, error: "sync-gateway-unconfigured" });
+    return;
+  }
+
+  const bearer = extractBearerToken(req);
+  if (!bearer) {
+    sendJson(res, 401, { ok: false, error: "missing-auth-token" });
+    return;
+  }
+
+  const user = await verifySupabaseUser(supabaseUrl, anonKey, bearer);
+  if (!user) {
+    console.warn("[SyncGateway] Rejected invalid auth token");
+    sendJson(res, 401, { ok: false, error: "invalid-auth-token" });
+    return;
+  }
+
+  const serverTime = new Date().toISOString();
+
+  // =========================================================================
+  // GET: check (lightweight) | delta (paginated) | bootstrap (one-time)
+  // =========================================================================
+  if (req.method === "GET") {
+    const reqUrl = new URL(req.url || "/api/sync", "https://jupa-sep.vercel.app");
+    const mode = String(reqUrl.searchParams.get("mode") || "").trim().toLowerCase();
+
+    // 1. Lightweight revision check (< 300 bytes from Supabase)
+    if (mode === "check") {
+      const sinceRevRaw = reqUrl.searchParams.get("sinceRevision");
+      const sinceRevision = sinceRevRaw !== null ? Number(sinceRevRaw) : null;
+      const sinceEpochRaw = reqUrl.searchParams.get("sinceEpoch");
+      const sinceEpoch = sinceEpochRaw !== null ? Number(sinceEpochRaw) : null;
+
+      const meta = await fetchGlobalStateMetadata(supabaseUrl, anonKey, bearer);
+      if (meta.error) {
+        console.error("[SyncGateway] Metadata check failed:", meta.error);
+        sendJson(res, 502, { ok: false, error: meta.error, serverTime });
+        return;
+      }
+
+      if (!meta.exists) {
+        sendJson(res, 200, {
+          ok: true,
+          exists: false,
+          upToDate: true,
+          needsBootstrap: false,
+          revision: 0,
+          oldestDeltaRevision: 0,
+          resetEpoch: 0,
+          serverTime,
+          updatedAt: null,
+        });
+        return;
+      }
+
+      const epochChanged = sinceEpoch !== null && sinceEpoch < meta.resetEpoch;
+      const needsBootstrap =
+        epochChanged ||
+        (sinceRevision !== null &&
+          sinceRevision > 0 &&
+          meta.oldestDeltaRevision > 0 &&
+          sinceRevision < meta.oldestDeltaRevision - 1);
+      const upToDate =
+        !epochChanged &&
+        sinceRevision !== null &&
+        Number.isFinite(sinceRevision) &&
+        sinceRevision >= meta.revision;
+
+      sendJson(res, 200, {
+        ok: true,
+        exists: true,
+        upToDate,
+        needsBootstrap,
+        revision: meta.revision,
+        oldestDeltaRevision: meta.oldestDeltaRevision,
+        resetEpoch: meta.resetEpoch,
+        serverTime,
+        updatedAt: meta.updatedAt,
+      });
+      return;
+    }
+
+    // 2. Paginated incremental delta download
+    if (mode === "delta") {
+      const cursor = Math.max(0, Number(reqUrl.searchParams.get("cursor") || 0));
+      const limit = Math.min(200, Math.max(1, Number(reqUrl.searchParams.get("limit") || 100)));
+      const sinceEpochRaw = reqUrl.searchParams.get("sinceEpoch");
+      const sinceEpoch = sinceEpochRaw !== null ? Number(sinceEpochRaw) : null;
+
+      const meta = await fetchGlobalStateMetadata(supabaseUrl, anonKey, bearer);
+      if (meta.error) {
+        console.error("[SyncGateway] Delta meta check failed:", meta.error);
+        sendJson(res, 502, { ok: false, error: meta.error, serverTime });
+        return;
+      }
+      if (!meta.exists) {
+        sendJson(res, 200, {
+          ok: true,
+          exists: false,
+          requiresBootstrap: false,
+          changes: [],
+          nextCursor: 0,
+          hasMore: false,
+          revision: 0,
+          resetEpoch: 0,
+          serverTime,
+          updatedAt: null,
+        });
+        return;
+      }
+
+      // Reset-epoch advance requires a fresh one-time bootstrap
+      if (sinceEpoch !== null && sinceEpoch < meta.resetEpoch) {
+        sendJson(res, 200, {
+          ok: true,
+          exists: true,
+          requiresBootstrap: true,
+          changes: [],
+          nextCursor: cursor,
+          hasMore: false,
+          revision: meta.revision,
+          oldestDeltaRevision: meta.oldestDeltaRevision,
+          resetEpoch: meta.resetEpoch,
+          serverTime,
+          updatedAt: meta.updatedAt,
+        });
+        return;
+      }
+
+      // Already up to date -> zero delta-log read needed!
+      if (cursor > 0 && cursor >= meta.revision) {
+        sendJson(res, 200, {
+          ok: true,
+          exists: true,
+          requiresBootstrap: false,
+          changes: [],
+          nextCursor: meta.revision,
+          hasMore: false,
+          revision: meta.revision,
+          oldestDeltaRevision: meta.oldestDeltaRevision,
+          resetEpoch: meta.resetEpoch,
+          serverTime,
+          updatedAt: meta.updatedAt,
+        });
+        return;
+      }
+
+      const deltaRow = await fetchDeltaLogRow(supabaseUrl, anonKey, bearer);
+      if (deltaRow.error) {
+        sendJson(res, 502, { ok: false, error: deltaRow.error, serverTime });
+        return;
+      }
+
+      // Cursor predates the retained delta window -> caller must do one-time bootstrap
+      if (
+        !deltaRow.exists ||
+        (cursor === 0 && meta.revision > 0 && deltaRow.log.oldestRevision > 1) ||
+        (cursor > 0 &&
+          deltaRow.log.oldestRevision > 0 &&
+          cursor < deltaRow.log.oldestRevision - 1)
+      ) {
+        sendJson(res, 200, {
+          ok: true,
+          exists: true,
+          requiresBootstrap: true,
+          changes: [],
+          nextCursor: cursor,
+          hasMore: false,
+          revision: meta.revision,
+          oldestDeltaRevision: deltaRow.log.oldestRevision,
+          resetEpoch: meta.resetEpoch,
+          serverTime,
+          updatedAt: meta.updatedAt,
+        });
+        return;
+      }
+
+      const pending = deltaRow.log.entries
+        .filter((entry) => entry && Number(entry.revision) > cursor)
+        .sort((a, b) => Number(a.revision) - Number(b.revision));
+
+      const page = pending.slice(0, limit);
+      const hasMore = pending.length > limit;
+      const nextCursor =
+        page.length > 0 ? Number(page[page.length - 1].revision) : Math.max(cursor, meta.revision);
+
+      sendJson(res, 200, {
+        ok: true,
+        exists: true,
+        requiresBootstrap: false,
+        changes: page,
+        nextCursor,
+        hasMore,
+        revision: meta.revision,
+        oldestDeltaRevision: deltaRow.log.oldestRevision,
+        resetEpoch: meta.resetEpoch,
+        serverTime,
+        updatedAt: meta.updatedAt,
+      });
+      return;
+    }
+
+    // 3. Explicit one-time bootstrap for empty/new EXE devices
+    if (mode === "bootstrap") {
+      const fetched = await fetchGlobalStateRow(supabaseUrl, anonKey, bearer);
+      if (fetched.error) {
+        console.error("[SyncGateway] Bootstrap read failed:", fetched.error);
+        sendJson(res, 502, { ok: false, error: fetched.error, serverTime });
+        return;
+      }
+      if (!fetched.exists || !fetched.row) {
+        sendJson(res, 200, {
+          ok: true,
+          exists: false,
+          serverTime,
+          updatedAt: null,
+          revision: 0,
+          resetEpoch: 0,
+          state: null,
+        });
+        return;
+      }
+      const meta = readSyncMeta(fetched.row.state);
+      sendJson(res, 200, {
+        ok: true,
+        exists: true,
+        serverTime,
+        updatedAt: fetched.row.updated_at,
+        updatedBy: fetched.row.updated_by || null,
+        revision: meta.revision,
+        resetEpoch: meta.resetEpoch,
+        state: fetched.row.state,
+      });
+      return;
+    }
+
+    // 4. Legacy GET compatibility (checks lightweight metadata FIRST before downloading full row)
+    const sinceRevision = reqUrl.searchParams.get("sinceRevision") || "";
+    const sinceEpochRaw = reqUrl.searchParams.get("sinceEpoch");
+    const sinceEpoch = sinceEpochRaw !== null ? Number(sinceEpochRaw) : null;
+
+    const meta = await fetchGlobalStateMetadata(supabaseUrl, anonKey, bearer);
+    if (meta.error) {
+      sendJson(res, 502, { ok: false, error: meta.error, serverTime });
+      return;
+    }
+    if (!meta.exists) {
+      sendJson(res, 200, {
+        ok: true,
+        exists: false,
+        upToDate: false,
+        serverTime,
+        updatedAt: null,
+        revision: 0,
+        resetEpoch: 0,
+        state: null,
+      });
+      return;
+    }
+    if (
+      sinceRevision &&
+      sinceRevision === String(meta.updatedAt || "") &&
+      (sinceEpoch === null || sinceEpoch === meta.resetEpoch)
+    ) {
+      sendJson(res, 200, {
+        ok: true,
+        exists: true,
+        upToDate: true,
+        serverTime,
+        updatedAt: meta.updatedAt,
+        revision: meta.revision,
+        resetEpoch: meta.resetEpoch,
+      });
+      return;
+    }
+
+    const fetched = await fetchGlobalStateRow(supabaseUrl, anonKey, bearer);
+    if (fetched.error) {
+      sendJson(res, 502, { ok: false, error: fetched.error, serverTime });
+      return;
+    }
+    const row = fetched.row!;
+    const fullMeta = readSyncMeta(row.state);
+    sendJson(res, 200, {
+      ok: true,
+      exists: true,
+      upToDate: false,
+      serverTime,
+      updatedAt: row.updated_at,
+      updatedBy: row.updated_by || null,
+      revision: fullMeta.revision,
+      resetEpoch: fullMeta.resetEpoch,
+      state: row.state,
+    });
+    return;
+  }
+
+  // =========================================================================
+  // POST: Incremental delta write (preferred) | legacy snapshot write
+  // =========================================================================
+  let body: SyncRequestBody;
+  try {
+    body = await readJsonBody(req);
+  } catch (err: any) {
+    const status = err?.message === "PAYLOAD_TOO_LARGE" ? 413 : 400;
+    sendJson(res, status, {
+      ok: false,
+      error: err?.message === "PAYLOAD_TOO_LARGE" ? "payload-too-large" : "invalid-json",
+    });
+    return;
+  }
+
+  const deviceId = sanitizeId(body.deviceId || req.headers["x-device-id"]);
+  if (!deviceId) {
+    sendJson(res, 400, { ok: false, error: "missing-device-id" });
+    return;
+  }
+
+  // --- Incremental Delta Mode ---
+  if (body.mode === "delta") {
+    const incomingChanges = Array.isArray(body.changes) ? body.changes : [];
+    if (incomingChanges.length === 0) {
+      sendJson(res, 400, { ok: false, error: "empty-delta-changes" });
+      return;
+    }
+    if (incomingChanges.length > MAX_DELTA_BATCH_SIZE) {
+      sendJson(res, 413, { ok: false, error: "delta-batch-too-large" });
+      return;
+    }
+
+    const clientResetEpoch = Number(body.clientResetEpoch ?? 0);
+
+    // Fetch current state + delta log in parallel
+    const [fetched, deltaRow] = await Promise.all([
+      fetchGlobalStateRow(supabaseUrl, anonKey, bearer),
+      fetchDeltaLogRow(supabaseUrl, anonKey, bearer),
+    ]);
+    if (fetched.error) {
+      sendJson(res, 502, { ok: false, error: fetched.error, serverTime });
+      return;
+    }
+    if (deltaRow.error) {
+      sendJson(res, 502, { ok: false, error: deltaRow.error, serverTime });
+      return;
+    }
+
+    const currentRow = fetched.row;
+    const currentMeta = readSyncMeta(currentRow?.state);
+    const cloudResetEpoch = currentMeta.resetEpoch;
+
+    // Reset-generation barrier: block stale pre-reset devices without dumping full state
+    if (fetched.exists && cloudResetEpoch > 0 && clientResetEpoch < cloudResetEpoch) {
+      console.warn(
+        `[SyncGateway] Blocked stale-reset-epoch delta from device=${deviceId} client=${clientResetEpoch} cloud=${cloudResetEpoch}`,
+      );
+      sendJson(res, 409, {
+        ok: false,
+        conflict: true,
+        requiresBootstrap: true,
+        reason: "stale-reset-epoch",
+        serverTime,
+        updatedAt: currentRow?.updated_at || null,
+        revision: currentMeta.revision,
+        resetEpoch: cloudResetEpoch,
+      });
+      return;
+    }
+
+    // Validate whitelist, operations, idempotency, and RBAC for each incoming change
+    const seenChangeIds = new Set<string>([
+      ...currentMeta.recentIdempotencyKeys,
+      ...deltaRow.log.recentChangeIds,
+    ]);
+    const acceptedChanges: Array<{
+      changeId: string;
+      deviceId: string;
+      entityType: string;
+      entityId: string;
+      operation: "upsert" | "delete" | "set";
+      payload?: any;
+      timestamp: string;
+    }> = [];
+    const duplicateChangeIds: string[] = [];
+    const rejectedChanges: Array<{ changeId: string; reason: string }> = [];
+
+    let requiresAdmin = false;
+    for (const raw of incomingChanges) {
+      const changeId = sanitizeId(raw?.changeId);
+      const entityType = String(raw?.entityType || "").trim();
+      const entityId = String(raw?.entityId || "").trim().slice(0, 160);
+      const operation = String(raw?.operation || "").trim() as "upsert" | "delete" | "set";
+
+      if (!changeId) {
+        rejectedChanges.push({ changeId: "", reason: "missing-change-id" });
+        continue;
+      }
+      if (seenChangeIds.has(changeId)) {
+        duplicateChangeIds.push(changeId);
+        continue;
+      }
+      if (!SYNC_ENTITY_WHITELIST.has(entityType)) {
+        rejectedChanges.push({ changeId, reason: "entity-type-not-allowed" });
+        continue;
+      }
+      if (!entityId) {
+        rejectedChanges.push({ changeId, reason: "missing-entity-id" });
+        continue;
+      }
+      if (!VALID_OPERATIONS.has(operation)) {
+        rejectedChanges.push({ changeId, reason: "invalid-operation" });
+        continue;
+      }
+      if (operation === "delete" && PROTECTED_MASTER_COLLECTIONS.has(entityType)) {
+        requiresAdmin = true;
+      }
+      seenChangeIds.add(changeId);
+      acceptedChanges.push({
+        changeId,
+        deviceId: sanitizeId(raw?.deviceId || deviceId) || deviceId,
+        entityType,
+        entityId,
+        operation,
+        ...(raw?.payload !== undefined
+          ? { payload: sanitizeEntityPayload(entityType, raw.payload) }
+          : {}),
+        timestamp: serverTime,
+      });
+    }
+
+    if (requiresAdmin) {
+      const adminAllowed = await isAdminUser(supabaseUrl, anonKey, bearer, user.id);
+      if (!adminAllowed) {
+        console.warn(`[SyncGateway] Blocked non-admin master delete from user=${user.id}`);
+        const stillAccepted: typeof acceptedChanges = [];
+        for (const chg of acceptedChanges) {
+          if (chg.operation === "delete" && PROTECTED_MASTER_COLLECTIONS.has(chg.entityType)) {
+            rejectedChanges.push({
+              changeId: chg.changeId,
+              reason: "admin-required-for-master-deletion",
+            });
+          } else {
+            stillAccepted.push(chg);
+          }
+        }
+        acceptedChanges.length = 0;
+        acceptedChanges.push(...stillAccepted);
+      }
+    }
+
+    // Pure idempotent retry or all rejected -> ZERO DB writes!
+    if (acceptedChanges.length === 0) {
+      const allRejectedOnly = duplicateChangeIds.length === 0 && rejectedChanges.length > 0;
+      sendJson(res, allRejectedOnly ? 403 : 200, {
+        ok: !allRejectedOnly,
+        duplicate: duplicateChangeIds.length > 0,
+        acceptedChangeIds: [],
+        duplicateChangeIds,
+        rejectedChanges,
+        revision: currentMeta.revision,
+        resetEpoch: cloudResetEpoch,
+        serverTime,
+        updatedAt: currentRow?.updated_at || serverTime,
+      });
+      return;
+    }
+
+    const baseState: Record<string, any> =
+      fetched.exists && currentRow?.state && typeof currentRow.state === "object"
+        ? JSON.parse(JSON.stringify(currentRow.state))
+        : { productionResetEpoch: Math.max(0, clientResetEpoch) };
+
+    const serverTs = Math.max(Date.now(), Number(baseState._updatedAt || 0) + 1);
+    const nextRevisionBase = currentMeta.revision;
+    const newLogEntries: DeltaLogEntry[] = [];
+
+    for (let i = 0; i < acceptedChanges.length; i += 1) {
+      const chg = acceptedChanges[i];
+      const entryRev = nextRevisionBase + i + 1;
+      applySingleChangeToState(baseState, chg, serverTs);
+      newLogEntries.push({
+        revision: entryRev,
+        changeId: chg.changeId,
+        deviceId: chg.deviceId,
+        entityType: chg.entityType,
+        entityId: chg.entityId,
+        operation: chg.operation,
+        ...(chg.payload !== undefined ? { payload: chg.payload } : {}),
+        timestamp: serverTime,
+      });
+    }
+
+    const finalRevision = nextRevisionBase + acceptedChanges.length;
+    const mergedEntries = [...deltaRow.log.entries, ...newLogEntries].slice(-MAX_DELTA_LOG_ENTRIES);
+    const oldestDeltaRevision =
+      mergedEntries.length > 0 ? Number(mergedEntries[0].revision) : finalRevision;
+    const nextRecentIds = [
+      ...deltaRow.log.recentChangeIds,
+      ...acceptedChanges.map((c) => c.changeId),
+    ].slice(-MAX_IDEMPOTENCY_KEYS);
+    const nextResetEpoch = Math.max(cloudResetEpoch, clientResetEpoch);
+
+    const nextSyncMeta: SyncMeta = {
+      revision: finalRevision,
+      serverTime,
+      lastDeviceId: deviceId,
+      lastUserId: user.id,
+      resetEpoch: nextResetEpoch,
+      oldestDeltaRevision,
+      recentIdempotencyKeys: [
+        ...currentMeta.recentIdempotencyKeys,
+        ...acceptedChanges.map((c) => c.changeId),
+      ].slice(-MAX_IDEMPOTENCY_KEYS),
+    };
+
+    baseState.productionResetEpoch = nextResetEpoch;
+    baseState._updatedAt = serverTs;
+    baseState._syncMeta = nextSyncMeta;
+
+    const updatedBy = user.email || user.id;
+
+    if (fetched.exists && currentRow) {
+      const qs = new URLSearchParams({
+        id: `eq.${GLOBAL_ROW_ID}`,
+        updated_at: `eq.${currentRow.updated_at}`,
+        select: "id,updated_at",
+      });
+      const updateResp = await fetch(`${supabaseUrl}/rest/v1/erp_store_state?${qs.toString()}`, {
+        method: "PATCH",
+        headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=representation" }),
+        body: JSON.stringify({
+          state: baseState,
+          updated_at: serverTime,
+          updated_by: updatedBy,
+        }),
+      });
+      if (!updateResp.ok) {
+        const errText = await updateResp.text().catch(() => "");
+        const conflict =
+          updateResp.status === 409 ||
+          errText.includes("40001") ||
+          errText.includes("ERP_SYNC_STALE_SNAPSHOT_REJECTED");
+        if (!conflict) {
+          console.error("[SyncGateway] Delta state PATCH failed:", updateResp.status);
+        }
+        sendJson(res, conflict ? 409 : 502, {
+          ok: false,
+          conflict,
+          reason: errText.slice(0, 200) || `CLOUD_WRITE_${updateResp.status}`,
+          serverTime,
+        });
+        return;
+      }
+      const updatedRows = (await updateResp.json()) as any[];
+      if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+        sendJson(res, 409, {
+          ok: false,
+          conflict: true,
+          reason: "cloud-revision-changed",
+          serverTime,
+        });
+        return;
+      }
+
+      // Persist bounded delta log AFTER CAS succeeds
+      await saveDeltaLogRow(
+        supabaseUrl,
+        anonKey,
+        bearer,
+        deltaRow.exists,
+        {
+          oldestRevision: oldestDeltaRevision,
+          latestRevision: finalRevision,
+          resetEpoch: nextResetEpoch,
+          recentChangeIds: nextRecentIds,
+          entries: mergedEntries,
+        },
+        serverTime,
+        updatedBy,
+      );
+
+      sendJson(res, 200, {
+        ok: true,
+        serverTime,
+        updatedAt: String(updatedRows[0].updated_at || serverTime),
+        revision: finalRevision,
+        resetEpoch: nextResetEpoch,
+        deviceId,
+        acceptedChangeIds: acceptedChanges.map((c) => c.changeId),
+        duplicateChangeIds,
+        rejectedChanges,
+      });
+      return;
+    }
+
+    // First-time insert if global_erp_state does not exist yet
+    const insertResp = await fetch(`${supabaseUrl}/rest/v1/erp_store_state?select=id,updated_at`, {
+      method: "POST",
+      headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=representation" }),
+      body: JSON.stringify({
+        id: GLOBAL_ROW_ID,
+        state: baseState,
+        updated_at: serverTime,
+        updated_by: updatedBy,
+      }),
+    });
+    if (!insertResp.ok) {
+      const errText = await insertResp.text().catch(() => "");
+      const conflict = insertResp.status === 409 || errText.includes("23505");
+      sendJson(res, conflict ? 409 : 502, {
+        ok: false,
+        conflict,
+        reason: errText.slice(0, 200) || `CLOUD_INSERT_${insertResp.status}`,
+        serverTime,
+      });
+      return;
+    }
+    const insertedRows = (await insertResp.json()) as any[];
+
+    await saveDeltaLogRow(
+      supabaseUrl,
+      anonKey,
+      bearer,
+      deltaRow.exists,
+      {
+        oldestRevision: oldestDeltaRevision,
+        latestRevision: finalRevision,
+        resetEpoch: nextResetEpoch,
+        recentChangeIds: nextRecentIds,
+        entries: mergedEntries,
+      },
+      serverTime,
+      updatedBy,
+    );
+
+    sendJson(res, 200, {
+      ok: true,
+      serverTime,
+      updatedAt: String(insertedRows?.[0]?.updated_at || serverTime),
+      revision: finalRevision,
+      resetEpoch: nextResetEpoch,
+      deviceId,
+      acceptedChangeIds: acceptedChanges.map((c) => c.changeId),
+      duplicateChangeIds,
+      rejectedChanges,
+    });
+    return;
+  }
+
+  // --- Legacy Full-Snapshot POST (strictly for initial empty-cloud seeding / backward compat) ---
+  const idempotencyKey = sanitizeId(body.idempotencyKey || req.headers["x-idempotency-key"]);
+  const incomingState = body.state;
+  const clientResetEpoch = Number(body.clientResetEpoch ?? incomingState?.productionResetEpoch ?? 0);
+
+  if (!idempotencyKey) {
+    sendJson(res, 400, { ok: false, error: "missing-idempotency-key" });
+    return;
+  }
+  if (!incomingState || typeof incomingState !== "object" || Array.isArray(incomingState)) {
+    sendJson(res, 400, { ok: false, error: "invalid-state-payload" });
+    return;
+  }
+
+  const fetched = await fetchGlobalStateRow(supabaseUrl, anonKey, bearer);
+  if (fetched.error) {
+    sendJson(res, 502, { ok: false, error: fetched.error, serverTime });
+    return;
+  }
+
+  const currentRow = fetched.row;
+  const currentMeta = readSyncMeta(currentRow?.state);
+  const cloudResetEpoch = currentMeta.resetEpoch;
+
+  if (currentMeta.recentIdempotencyKeys.includes(idempotencyKey)) {
+    sendJson(res, 200, {
+      ok: true,
+      duplicate: true,
+      serverTime,
+      updatedAt: currentRow?.updated_at || serverTime,
+      revision: currentMeta.revision,
+      resetEpoch: cloudResetEpoch,
+    });
+    return;
+  }
+
+  if (fetched.exists && cloudResetEpoch > 0 && clientResetEpoch < cloudResetEpoch) {
+    console.warn(`[SyncGateway] Blocked stale-reset-epoch legacy push from device=${deviceId}`);
+    sendJson(res, 409, {
+      ok: false,
+      conflict: true,
+      reason: "stale-reset-epoch",
+      serverTime,
+      updatedAt: currentRow?.updated_at || null,
+      revision: currentMeta.revision,
+      resetEpoch: cloudResetEpoch,
+      state: currentRow?.state || null,
+    });
+    return;
+  }
+
+  const isAdvancingEpoch = fetched.exists && clientResetEpoch > cloudResetEpoch;
+  const addsMasterTombstone =
+    fetched.exists && currentRow?.state
+      ? hasNewMasterTombstones(currentRow.state, incomingState)
+      : false;
+
+  if (isAdvancingEpoch || addsMasterTombstone) {
+    const adminAllowed = await isAdminUser(supabaseUrl, anonKey, bearer, user.id);
+    if (!adminAllowed) {
+      sendJson(res, 403, {
+        ok: false,
+        error: isAdvancingEpoch
+          ? "admin-required-for-reset-epoch"
+          : "admin-required-for-master-deletion",
+        serverTime,
+        resetEpoch: cloudResetEpoch,
+      });
+      return;
+    }
+  }
+
+  if (fetched.exists && currentRow?.state && !isAdvancingEpoch) {
+    const shrunk = hasUnexpectedCollectionShrink(currentRow.state, incomingState);
+    if (shrunk) {
+      sendJson(res, 409, {
+        ok: false,
+        conflict: true,
+        reason: `empty-collection-rejected:${shrunk}`,
+        serverTime,
+        updatedAt: currentRow.updated_at,
+        revision: currentMeta.revision,
+        resetEpoch: cloudResetEpoch,
+        state: currentRow.state,
+      });
+      return;
+    }
+  }
+
+  const baseRevision = typeof body.baseRevision === "string" ? body.baseRevision.trim() : "";
+  if (fetched.exists && currentRow && baseRevision !== String(currentRow.updated_at || "")) {
+    sendJson(res, 409, {
+      ok: false,
+      conflict: true,
+      reason: "cloud-revision-changed",
+      serverTime,
+      updatedAt: currentRow.updated_at,
+      revision: currentMeta.revision,
+      resetEpoch: cloudResetEpoch,
+      state: currentRow.state,
+    });
+    return;
+  }
+
+  const nextRevision = currentMeta.revision + 1;
+  const nextResetEpoch = Math.max(cloudResetEpoch, clientResetEpoch);
+  const nextSyncMeta: SyncMeta = {
+    revision: nextRevision,
+    serverTime,
+    lastDeviceId: deviceId,
+    lastUserId: user.id,
+    resetEpoch: nextResetEpoch,
+    oldestDeltaRevision: isAdvancingEpoch ? nextRevision : currentMeta.oldestDeltaRevision,
+    recentIdempotencyKeys: [...currentMeta.recentIdempotencyKeys, idempotencyKey].slice(
+      -MAX_IDEMPOTENCY_KEYS,
+    ),
+  };
+
+  const persistedState = {
+    ...incomingState,
+    productionResetEpoch: nextResetEpoch,
+    _updatedAt: Math.max(Date.now(), Number(currentRow?.state?._updatedAt || 0) + 1),
+    _syncMeta: nextSyncMeta,
+  };
+
+  const rowPayload = {
+    id: GLOBAL_ROW_ID,
+    state: persistedState,
+    updated_at: serverTime,
+    updated_by: user.email || user.id,
+  };
+
+  if (fetched.exists && currentRow) {
+    const qs = new URLSearchParams({
+      id: `eq.${GLOBAL_ROW_ID}`,
+      updated_at: `eq.${currentRow.updated_at}`,
+      select: "id,updated_at",
+    });
+    const updateResp = await fetch(`${supabaseUrl}/rest/v1/erp_store_state?${qs.toString()}`, {
+      method: "PATCH",
+      headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=representation" }),
+      body: JSON.stringify({
+        state: rowPayload.state,
+        updated_at: rowPayload.updated_at,
+        updated_by: rowPayload.updated_by,
+      }),
+    });
+
+    if (!updateResp.ok) {
+      const errText = await updateResp.text().catch(() => "");
+      const conflict =
+        updateResp.status === 409 ||
+        errText.includes("40001") ||
+        errText.includes("ERP_SYNC_STALE_SNAPSHOT_REJECTED");
+      sendJson(res, conflict ? 409 : 502, {
+        ok: false,
+        conflict,
+        reason: errText.slice(0, 240) || `CLOUD_WRITE_${updateResp.status}`,
+        serverTime,
+      });
+      return;
+    }
+
+    const updatedRows = (await updateResp.json()) as any[];
+    if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+      sendJson(res, 409, {
+        ok: false,
+        conflict: true,
+        reason: "cloud-revision-changed",
+        serverTime,
+      });
+      return;
+    }
+
+    sendJson(res, 200, {
+      ok: true,
+      serverTime,
+      updatedAt: String(updatedRows[0].updated_at || serverTime),
+      revision: nextRevision,
+      resetEpoch: nextResetEpoch,
+      deviceId,
+      idempotencyKey,
+    });
+    return;
+  }
+
+  const insertResp = await fetch(`${supabaseUrl}/rest/v1/erp_store_state?select=id,updated_at`, {
+    method: "POST",
+    headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=representation" }),
+    body: JSON.stringify(rowPayload),
+  });
+  if (!insertResp.ok) {
+    const errText = await insertResp.text().catch(() => "");
+    const conflict = insertResp.status === 409 || errText.includes("23505");
+    sendJson(res, conflict ? 409 : 502, {
+      ok: false,
+      conflict,
+      reason: errText.slice(0, 240) || `CLOUD_INSERT_${insertResp.status}`,
+      serverTime,
+    });
+    return;
+  }
+
+  const insertedRows = (await insertResp.json()) as any[];
+  sendJson(res, 200, {
+    ok: true,
+    serverTime,
+    updatedAt: String(insertedRows?.[0]?.updated_at || serverTime),
+    revision: nextRevision,
+    resetEpoch: nextResetEpoch,
+    deviceId,
+    idempotencyKey,
+  });
+}

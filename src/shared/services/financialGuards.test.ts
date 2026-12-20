@@ -177,7 +177,8 @@ describe("financialGuards", () => {
     expect(created.amount).toBe(1500);
     // Strictly ONE journal entry created (no duplicate from addTreasuryTransaction)
     expect(erpStore.getState().journalEntries.length).toBe(beforeJournalCount + 1);
-    expect(Number(treasury.balance)).toBe(beforeTreasuryBal + 1500);
+    const expectedReceiptUsd = Number((1500 / 50).toFixed(2));
+    expect(Number(treasury.balance)).toBe(Number((beforeTreasuryBal + expectedReceiptUsd).toFixed(2)));
     expect(created.audit_history?.length).toBe(1);
     expect(created.audit_history?.[0].action).toBe("created");
 
@@ -195,7 +196,8 @@ describe("financialGuards", () => {
       .journalEntries.find((je) => je.id === updated.journal_entry_id);
     expect(linkedJe?.lines[0].debit).toBe(2200);
     expect(linkedJe?.lines[1].credit).toBe(2200);
-    expect(Number(treasury.balance)).toBe(beforeTreasuryBal + 2200);
+    const expectedUpdatedUsd = Number((2200 / 50).toFixed(2));
+    expect(Number(treasury.balance)).toBe(Number((beforeTreasuryBal + expectedUpdatedUsd).toFixed(2)));
     expect(updated.audit_history?.length).toBe(2);
     expect(updated.audit_history?.[1].action).toBe("updated");
     expect(updated.audit_history?.[1].previous_values?.amount).toBe(1500);

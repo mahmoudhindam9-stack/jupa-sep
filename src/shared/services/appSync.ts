@@ -19,19 +19,39 @@ import { notifyPermissionsUpdated } from "./userAuthorization";
 import { mergePermissionTiers } from "./permissionTiers";
 import { tableOrdersStore } from "./tableOrdersStore";
 import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
-import {
-  REAL_STOCKTAKE_CLOUD_MARKER_ID,
-  REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID,
-} from "@/features/inventory/data/realStocktakeInventory";
 import { ensureRealStocktakeSyncedToSupabase } from "@/features/inventory/services/inventoryService";
 import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCatalog";
+import {
+  ARRAY_COLLECTION_ID_FIELDS,
+  MAP_SYNC_KEYS,
+  SCALAR_SYNC_KEYS,
+  STRING_SET_SYNC_KEYS,
+  USER_DIRECTORY_ENTITY_TYPES,
+  bootstrapViaCentralSyncGateway,
+  checkRevisionViaCentralSyncGateway,
+  clearEntityHashBaseline,
+  computeIncrementalChanges,
+  enqueueOutboxChanges,
+  getOrCreateSyncDeviceId,
+  getOutboxChanges,
+  getOutboxCount,
+  getServerSyncMetadata,
+  markSnapshotBaselineSynced,
+  pullDeltasViaCentralSyncGateway,
+  pullViaCentralSyncGateway,
+  pushDeltasViaCentralSyncGateway,
+  pushViaCentralSyncGateway,
+  recordRealtimeBroadcastBytes,
+  resolveCentralSyncGatewayUrl,
+  saveServerSyncMetadata,
+  updateEntityHashBaselineFromChanges,
+  type SyncDeltaChange,
+} from "./centralSyncClient";
 
 const SYNC_EVENT = "restocash-data-sync";
 const SYNC_STORAGE_KEY = "restocash_sync_pulse";
 const LIVE_SYNC_CHANNEL_NAME = "restocash-live-sync";
 const GLOBAL_ERP_STATE_ROW_ID = "global_erp_state";
-const GOLIVE_RESET_CLOUD_MARKER_ID = PRODUCTION_GOLIVE_RESET_FLAG;
-const PRE_DEC4_CLEANUP_CLOUD_MARKER_ID = "pre_dec4_cleanup_2026_12_04";
 const OFFLINE_PENDING_SYNC_KEY = "restocash_offline_pending_sync_v1";
 
 let activeQueryClient: QueryClient | null = null;
@@ -83,6 +103,7 @@ export function resetCloudSyncCaches(): void {
   manualCloudSyncQueued = false;
   consecutiveCloudSyncFailures = 0;
   nextBackgroundCloudSyncAt = 0;
+  clearEntityHashBaseline();
 }
 
 function isNavigatorOnline(): boolean {
@@ -1379,6 +1400,43 @@ export async function pushGlobalErpStateToSupabase(
     );
     payload._updatedAt = nextStateUpdatedAt;
 
+    // Preferred path: centralized Vercel sync API gateway (/api/sync)
+    if (session.access_token) {
+      const gatewayResult = await pushViaCentralSyncGateway({
+        accessToken: session.access_token,
+        baseRevision: remoteGlobalRowExists ? lastRemoteGlobalUpdatedAt || null : null,
+        clientResetEpoch: Number(payload.productionResetEpoch || 0),
+        state: payload,
+      });
+      if (!gatewayResult.gatewayUnavailable) {
+        if (gatewayResult.ok) {
+          lastRemoteGlobalUpdatedAt = String(gatewayResult.updatedAt || gatewayResult.serverTime || new Date().toISOString());
+          lastRemoteGlobalStateUpdatedAt = nextStateUpdatedAt;
+          remoteGlobalRowExists = true;
+          hasConfirmedRemoteSnapshot = true;
+          lastPushedGlobalFingerprint = fingerprint;
+          const currentFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+          hasLocalUnsyncedMutation = currentFingerprint !== fingerprint;
+          if (hasLocalUnsyncedMutation) {
+            setPendingOfflineChanges(true);
+          }
+          return { ok: true, conflict: false };
+        }
+        // If server rejected due to a newer reset epoch, immediately hydrate authoritative cloud state
+        if (gatewayResult.reason === "stale-reset-epoch" && gatewayResult.state) {
+          applyIncomingErpPayload(gatewayResult.state);
+          lastRemoteGlobalUpdatedAt = String(gatewayResult.updatedAt || "");
+          remoteGlobalRowExists = true;
+          hasConfirmedRemoteSnapshot = true;
+        }
+        return {
+          ok: false,
+          conflict: Boolean(gatewayResult.conflict),
+          reason: gatewayResult.reason || gatewayResult.error || "central-gateway-push-failed",
+        };
+      }
+    }
+
     const priorRevisionMs = lastRemoteGlobalUpdatedAt
       ? Date.parse(lastRemoteGlobalUpdatedAt)
       : 0;
@@ -1477,6 +1535,74 @@ export async function pullGlobalErpStateFromSupabase(
   options?: { force?: boolean },
 ): Promise<GlobalPullResult> {
   try {
+    // Preferred path: centralized Vercel sync API gateway (/api/sync)
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        const localEpoch = Number((erpStore.getState() as any)?.productionResetEpoch || 0);
+        const gatewayPull = await pullViaCentralSyncGateway({
+          accessToken: session.access_token,
+          sinceRevision:
+            !options?.force && hasConfirmedRemoteSnapshot && remoteGlobalRowExists && lastRemoteGlobalUpdatedAt
+              ? lastRemoteGlobalUpdatedAt
+              : null,
+          sinceEpoch: localEpoch,
+        });
+        if (!gatewayPull.gatewayUnavailable) {
+          if (!gatewayPull.ok) {
+            hasConfirmedRemoteSnapshot = false;
+            remoteGlobalRowExists = null;
+            return {
+              ok: false,
+              applied: false,
+              exists: false,
+              updatedAt: null,
+              reason: gatewayPull.error || "central-gateway-read-failed",
+            };
+          }
+          if (!gatewayPull.exists) {
+            remoteGlobalRowExists = false;
+            lastRemoteGlobalUpdatedAt = "";
+            hasConfirmedRemoteSnapshot = true;
+            return { ok: true, applied: false, exists: false, updatedAt: null };
+          }
+          if (gatewayPull.upToDate) {
+            return {
+              ok: true,
+              applied: false,
+              exists: true,
+              updatedAt: gatewayPull.updatedAt || lastRemoteGlobalUpdatedAt,
+            };
+          }
+          if (gatewayPull.state && typeof gatewayPull.state === "object") {
+            const revision = gatewayPull.updatedAt ? String(gatewayPull.updatedAt) : "";
+            const parsedStateUpdatedAt = Number(gatewayPull.state?._updatedAt);
+            lastRemoteGlobalStateUpdatedAt =
+              Number.isFinite(parsedStateUpdatedAt) && parsedStateUpdatedAt > 0
+                ? parsedStateUpdatedAt
+                : 0;
+            const applied = applyIncomingErpPayload(gatewayPull.state);
+            remoteGlobalRowExists = true;
+            lastRemoteGlobalUpdatedAt = revision;
+            hasConfirmedRemoteSnapshot = true;
+            if (applied && !hasLocalUnsyncedMutation) {
+              lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
+            }
+            return {
+              ok: true,
+              applied,
+              exists: true,
+              updatedAt: revision || null,
+            };
+          }
+        }
+      }
+    } catch {
+      // Fall through to direct revision-guarded Supabase read when gateway is unavailable
+    }
+
     // The metadata shortcut is valid only after this client has confirmed a full cloud read.
     if (
       !options?.force &&
@@ -1580,20 +1706,335 @@ export async function pullGlobalErpStateFromSupabase(
   }
 }
 
+const WAREHOUSE_SYNC_KEYS = new Set<string>([
+  "warehouses",
+  "warehouseInventory",
+  "warehouseInventoryItems",
+  "warehouseTransfers",
+  "warehouseTransactions",
+]);
+
+const FINANCIAL_SYNC_KEYS = new Set<string>([
+  "accounts",
+  "treasuries",
+  "treasuryTransactions",
+  "vouchers",
+  "journalEntries",
+  "deletedJournalEntries",
+  "suppliers",
+  "purchaseOrders",
+  "purchaseInvoices",
+  "salesInvoices",
+  "sales_invoices",
+]);
+
+/**
+ * Applies ONLY received incremental delta changes locally without re-queuing or
+ * re-broadcasting them back to Supabase.
+ */
+export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
+  applied: boolean;
+  touchedUsers: boolean;
+  touchedFinancial: boolean;
+  touchedOrders: boolean;
+  touchedWarehouse: boolean;
+} {
+  if (!Array.isArray(changes) || changes.length === 0 || typeof window === "undefined") {
+    return {
+      applied: false,
+      touchedUsers: false,
+      touchedFinancial: false,
+      touchedOrders: false,
+      touchedWarehouse: false,
+    };
+  }
+
+  let touchedUsers = false;
+  let touchedFinancial = false;
+  let touchedOrders = false;
+  let touchedWarehouse = false;
+
+  isApplyingRemoteState = true;
+  try {
+    const state = erpStore.getState() as any;
+    const warehousePatch: Record<string, any> = {};
+    let warehouseBase: ReturnType<typeof localWarehouseStore.getSyncSnapshot> | null = null;
+    let localOrders: any[] | null = null;
+    let localTables: any[] | null = null;
+
+    const getWarehouseBase = () => {
+      if (!warehouseBase) {
+        warehouseBase = localWarehouseStore.getSyncSnapshot();
+      }
+      return warehouseBase;
+    };
+
+    const ensureLocalOrders = () => {
+      if (localOrders === null) {
+        try {
+          const parsed = JSON.parse(window.localStorage.getItem("pos_local_orders") || "[]");
+          localOrders = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          localOrders = [];
+        }
+      }
+      return localOrders;
+    };
+
+    const ensureLocalTables = () => {
+      if (localTables === null) {
+        try {
+          const parsed = JSON.parse(
+            window.localStorage.getItem("restocash_local_tables_v1") || "[]",
+          );
+          localTables = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          localTables = [];
+        }
+      }
+      return localTables;
+    };
+
+    for (const chg of changes) {
+      if (!chg || !chg.entityType || !chg.entityId) continue;
+      const { entityType, entityId, operation, payload } = chg;
+
+      if (USER_DIRECTORY_ENTITY_TYPES.has(entityType)) touchedUsers = true;
+      if (FINANCIAL_SYNC_KEYS.has(entityType)) touchedFinancial = true;
+      if (
+        entityType === "orders" ||
+        entityType === "localOrders" ||
+        entityType === "localTables" ||
+        entityType === "cancelledOrderIds" ||
+        entityType === "paidCashierIds" ||
+        entityType === "ordersClearedBeforeTs"
+      ) {
+        touchedOrders = true;
+      }
+
+      if (SCALAR_SYNC_KEYS.has(entityType)) {
+        if (entityType === "ordersClearedBeforeTs") {
+          tableOrdersStore.applyRemoteClearedBeforeTs(Number(payload || 0));
+        } else {
+          state[entityType] = operation === "delete" ? null : (payload ?? null);
+        }
+        continue;
+      }
+
+      if (STRING_SET_SYNC_KEYS.has(entityType)) {
+        const incomingArr = Array.isArray(payload) ? payload : [];
+        if (entityType === "cancelledOrderIds") {
+          tableOrdersStore.applyRemoteClearedBeforeTs(undefined, incomingArr);
+        } else if (entityType === "paidCashierIds") {
+          tableOrdersStore.applyRemoteClearedBeforeTs(undefined, undefined, incomingArr);
+        } else if (entityType === "deletedUsernames") {
+          for (const uname of incomingArr) {
+            if (uname) addDeletedUsername(String(uname));
+          }
+        } else {
+          const cur = new Set<string>([
+            ...(Array.isArray(state[entityType]) ? state[entityType] : []),
+            ...incomingArr,
+          ]);
+          state[entityType] = Array.from(cur);
+        }
+        continue;
+      }
+
+      if (MAP_SYNC_KEYS.has(entityType)) {
+        if (entityType === "deletedWarehouseIds" || entityType === "deletedInventoryItemIds") {
+          touchedWarehouse = true;
+          const wb = getWarehouseBase();
+          const currentDelMap: Record<string, number> = {
+            ...(wb[entityType] || {}),
+            ...(warehousePatch[entityType] || {}),
+          };
+          if (operation === "delete") {
+            delete currentDelMap[entityId];
+          } else {
+            const ts = Number(payload || Date.now());
+            currentDelMap[entityId] = Math.max(Number(currentDelMap[entityId] || 0), ts);
+          }
+          warehousePatch[entityType] = currentDelMap;
+          continue;
+        }
+        const currentMap =
+          state[entityType] && typeof state[entityType] === "object"
+            ? { ...state[entityType] }
+            : {};
+        if (operation === "delete") {
+          delete currentMap[entityId];
+        } else if (payload !== undefined) {
+          currentMap[entityId] = payload;
+        }
+        state[entityType] = currentMap;
+        continue;
+      }
+
+      if (WAREHOUSE_SYNC_KEYS.has(entityType)) {
+        touchedWarehouse = true;
+        const wb = getWarehouseBase();
+        const list = [...(warehousePatch[entityType] || wb[entityType as keyof typeof wb] || [])];
+        if (operation === "delete") {
+          warehousePatch[entityType] = list.filter((item: any) => String(item?.id || "") !== entityId);
+        } else if (payload && typeof payload === "object") {
+          const idx = list.findIndex((item: any) => String(item?.id || "") === entityId);
+          if (idx >= 0) list[idx] = { ...list[idx], ...payload };
+          else list.push(payload);
+          warehousePatch[entityType] = list;
+        }
+        continue;
+      }
+
+      if (entityType === "localOrders") {
+        const list = ensureLocalOrders();
+        if (operation === "delete") {
+          localOrders = list.filter((item: any) => String(item?.id || "") !== entityId);
+        } else if (payload && typeof payload === "object") {
+          const idx = list.findIndex((item: any) => String(item?.id || "") === entityId);
+          if (idx >= 0) list[idx] = { ...list[idx], ...payload };
+          else list.push(payload);
+        }
+        continue;
+      }
+
+      if (entityType === "localTables") {
+        const list = ensureLocalTables();
+        if (operation === "delete") {
+          localTables = list.filter((item: any) => String(item?.id || "") !== entityId);
+        } else if (payload && typeof payload === "object") {
+          const idx = list.findIndex((item: any) => String(item?.id || "") === entityId);
+          if (idx >= 0) list[idx] = { ...list[idx], ...payload };
+          else list.push(payload);
+        }
+        continue;
+      }
+
+      const idField = ARRAY_COLLECTION_ID_FIELDS[entityType];
+      if (!idField) continue;
+
+      const list = Array.isArray(state[entityType]) ? [...state[entityType]] : [];
+      state.deletedEntities =
+        state.deletedEntities && typeof state.deletedEntities === "object"
+          ? { ...state.deletedEntities }
+          : {};
+      const colDeleted =
+        state.deletedEntities[entityType] && typeof state.deletedEntities[entityType] === "object"
+          ? { ...state.deletedEntities[entityType] }
+          : {};
+
+      if (operation === "delete") {
+        const delTs = Number(payload?.deletedAt || Date.parse(chg.timestamp) || Date.now());
+        colDeleted[entityId] = Math.max(Number(colDeleted[entityId] || 0), delTs);
+        state.deletedEntities[entityType] = colDeleted;
+        state[entityType] = list.filter((item: any) => {
+          const recId = String(item?.[idField] ?? item?.id ?? item?.code ?? item?.username ?? "");
+          return recId !== entityId;
+        });
+      } else if (payload && typeof payload === "object") {
+        const existingDelTs = Number(colDeleted[entityId] || 0);
+        const incomingTs = Number(payload.updated_at_ms || payload._updatedAt || 0);
+        if (existingDelTs > 0 && incomingTs > 0 && incomingTs <= existingDelTs) {
+          continue;
+        }
+        const safePayload =
+          entityType === "users"
+            ? (() => {
+                const {
+                  password: _p,
+                  password_hash: _ph,
+                  hashed_password: _hp,
+                  access_token: _at,
+                  refresh_token: _rt,
+                  ...rest
+                } = payload;
+                return rest;
+              })()
+            : payload;
+        const idx = list.findIndex((item: any) => {
+          const recId = String(item?.[idField] ?? item?.id ?? item?.code ?? item?.username ?? "");
+          return recId === entityId;
+        });
+        if (idx >= 0) {
+          list[idx] = { ...list[idx], ...safePayload };
+        } else {
+          list.push(safePayload);
+        }
+        state[entityType] = list;
+      }
+    }
+
+    if (touchedFinancial && typeof erpStore.recalculateAccountBalances === "function") {
+      erpStore.recalculateAccountBalances();
+    }
+
+    if (localOrders !== null) {
+      try {
+        window.localStorage.setItem("pos_local_orders", JSON.stringify(localOrders));
+      } catch {
+        // ignore
+      }
+    }
+    if (localTables !== null) {
+      try {
+        window.localStorage.setItem("restocash_local_tables_v1", JSON.stringify(localTables));
+      } catch {
+        // ignore
+      }
+    }
+    if (touchedWarehouse && warehouseBase !== null) {
+      const baseSnapshot: Record<string, any> = warehouseBase;
+      localWarehouseStore.applyRemoteSnapshot({
+        ...baseSnapshot,
+        ...warehousePatch,
+      } as any);
+    }
+
+    try {
+      window.localStorage.setItem("erp_store_state", JSON.stringify(state));
+    } catch {
+      // ignore storage quota errors
+    }
+    updateEntityHashBaselineFromChanges(changes);
+    erpStore.notify();
+
+    return { applied: true, touchedUsers, touchedFinancial, touchedOrders, touchedWarehouse };
+  } catch (err) {
+    console.warn("[AppSync] Failed to apply incoming delta changes:", err);
+    return {
+      applied: false,
+      touchedUsers: false,
+      touchedFinancial: false,
+      touchedOrders: false,
+      touchedWarehouse: false,
+    };
+  } finally {
+    isApplyingRemoteState = false;
+  }
+}
+
 async function sendRealtimeBroadcast(
-  event: "erp_sync" | "hr_users_sync" | "sync_request" | "pending_orders_cleared",
+  event:
+    | "erp_sync"
+    | "sync_revision"
+    | "hr_users_sync"
+    | "sync_request"
+    | "pending_orders_cleared",
   payload: Record<string, any>,
 ): Promise<boolean> {
   if (!liveChannel || !isRealtimeSubscribed) return false;
+  const envelope = {
+    ...payload,
+    clientId: CLIENT_INSTANCE_ID,
+    deviceId: getOrCreateSyncDeviceId(),
+    sentAt: new Date().toISOString(),
+  };
+  recordRealtimeBroadcastBytes(envelope);
   try {
     const resp = await liveChannel.send({
       type: "broadcast",
       event,
-      payload: {
-        ...payload,
-        clientId: CLIENT_INSTANCE_ID,
-        sentAt: new Date().toISOString(),
-      },
+      payload: envelope,
     });
     return resp === "ok";
   } catch {
@@ -1804,6 +2245,320 @@ async function performCloudSync(options?: { manual?: boolean }) {
     }
     lastCloudSessionUserId = session.user.id;
 
+    // PREFERRED CENTRALIZED INCREMENTAL DELTA PATH (Web & EXE -> Vercel /api/sync)
+    // Uses: lightweight revision check -> one-time bootstrap (if empty/reset) ->
+    // batched delta outbox push -> paginated delta pull -> lightweight Realtime notification.
+    if (session.access_token && resolveCentralSyncGatewayUrl()) {
+      const deviceId = getOrCreateSyncDeviceId();
+      const localState = erpStore.getState() as any;
+      const localEpoch = Number(localState?.productionResetEpoch || 0);
+      const metaBefore = getServerSyncMetadata();
+
+      const checkRes = await checkRevisionViaCentralSyncGateway({
+        accessToken: session.access_token,
+        sinceRevision: metaBefore.bootstrapped ? metaBefore.cursor : null,
+        sinceEpoch: localEpoch,
+      });
+
+      if (!checkRes.gatewayUnavailable) {
+        if (!checkRes.ok) {
+          setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
+          emitSyncStatusChanged();
+          return {
+            ok: false,
+            syncFailed: true,
+            message: "تعذر فحص أحدث نسخة من بوابة المزامنة المركزية. احتفظنا بالتعديلات محليًا.",
+            mode: getAppSyncStatus().mode,
+            usersCount: erpStore.getUsers().length,
+            employeesCount: (erpStore.getState().employees || []).length,
+            syncedPendingUsers: 0,
+            timestamp: lastSyncAtIso || new Date().toISOString(),
+          };
+        }
+
+        let didPullDelta = false;
+        let didPushDelta = false;
+        let touchedUserDir = false;
+        const serverRevision = Number(checkRes.revision || 0);
+        const serverEpoch = Number(checkRes.resetEpoch || 0);
+
+        // First-time seed when cloud has no `global_erp_state` row yet
+        if (!checkRes.exists) {
+          remoteGlobalRowExists = false;
+          hasConfirmedRemoteSnapshot = true;
+          const seedPayload = buildCompactErpPayload();
+          const hasMeaningfulLocalData =
+            (Array.isArray(seedPayload.users) && seedPayload.users.length > 0) ||
+            (Array.isArray(seedPayload.accounts) && seedPayload.accounts.length > 0) ||
+            (Array.isArray(seedPayload.treasuries) && seedPayload.treasuries.length > 0);
+          if (hasMeaningfulLocalData) {
+            const seedRes = await pushViaCentralSyncGateway({
+              accessToken: session.access_token,
+              baseRevision: null,
+              clientResetEpoch: localEpoch,
+              state: seedPayload,
+            });
+            if (seedRes.ok) {
+              remoteGlobalRowExists = true;
+              lastRemoteGlobalUpdatedAt = String(seedRes.updatedAt || seedRes.serverTime || "");
+              saveServerSyncMetadata({
+                revision: seedRes.revision,
+                cursor: seedRes.revision,
+                bootstrapped: true,
+                updatedAt: seedRes.updatedAt || null,
+                resetEpoch: seedRes.resetEpoch,
+              });
+              markSnapshotBaselineSynced(seedPayload);
+              hasLocalUnsyncedMutation = false;
+              didPushDelta = true;
+            }
+          }
+          setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
+          lastSyncAtIso = new Date().toISOString();
+          emitSyncStatusChanged();
+          return {
+            ok: true,
+            mode: getAppSyncStatus().mode,
+            usersCount: erpStore.getUsers().length,
+            employeesCount: (erpStore.getState().employees || []).length,
+            syncedPendingUsers: 0,
+            didPull: false,
+            didPush: didPushDelta,
+            timestamp: lastSyncAtIso,
+          };
+        }
+
+        // Empty/new EXE bootstrap OR reset-epoch barrier: ALWAYS download centralized state FIRST
+        const mustBootstrap =
+          !metaBefore.bootstrapped ||
+          Boolean(checkRes.needsBootstrap) ||
+          (serverEpoch > 0 && serverEpoch > localEpoch);
+
+        if (mustBootstrap) {
+          const boot = await bootstrapViaCentralSyncGateway({ accessToken: session.access_token });
+          if (!boot.ok) {
+            setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
+            emitSyncStatusChanged();
+            return {
+              ok: false,
+              syncFailed: true,
+              message: "تعذر تحميل النسخة المركزية الأولية. لم نرفع أي بيانات من هذا الجهاز.",
+              mode: getAppSyncStatus().mode,
+              usersCount: erpStore.getUsers().length,
+              employeesCount: (erpStore.getState().employees || []).length,
+              syncedPendingUsers: 0,
+              timestamp: lastSyncAtIso || new Date().toISOString(),
+            };
+          }
+          if (boot.state && typeof boot.state === "object") {
+            const appliedBoot = applyIncomingErpPayload(boot.state);
+            remoteGlobalRowExists = true;
+            lastRemoteGlobalUpdatedAt = String(boot.updatedAt || "");
+            hasConfirmedRemoteSnapshot = true;
+            markSnapshotBaselineSynced(buildCompactErpPayload());
+            saveServerSyncMetadata({
+              revision: Number(boot.revision || serverRevision),
+              cursor: Number(boot.revision || serverRevision),
+              bootstrapped: true,
+              updatedAt: boot.updatedAt || null,
+              resetEpoch: Number(boot.resetEpoch || serverEpoch),
+            });
+            // Discard stale pre-reset outbox ops if reset epoch jumped forward
+            if (serverEpoch > localEpoch) {
+              hasLocalUnsyncedMutation = false;
+            }
+            if (appliedBoot) didPullDelta = true;
+          }
+        } else {
+          remoteGlobalRowExists = true;
+          hasConfirmedRemoteSnapshot = true;
+          if (checkRes.updatedAt) lastRemoteGlobalUpdatedAt = String(checkRes.updatedAt);
+        }
+
+        // Replay queued POS orders idempotently after baseline is confirmed
+        if (isNavigatorOnline()) {
+          await tableOrdersStore.flushOfflineOrderQueue();
+        }
+
+        // Flush pending user auth changes only when user queue actually has items
+        const pendingSummary = await syncPendingUserChanges().catch(() => ({
+          pendingCount: 0,
+          syncedCount: 0,
+          errorCount: 0,
+        }));
+        if (pendingSummary.syncedCount > 0) {
+          touchedUserDir = true;
+        }
+
+        // Capture any unsynced local mutations as record-level incremental deltas
+        if (hasLocalUnsyncedMutation) {
+          const deltaDiff = computeIncrementalChanges(buildCompactErpPayload(), deviceId);
+          if (deltaDiff.length > 0) {
+            enqueueOutboxChanges(deltaDiff);
+          }
+          hasLocalUnsyncedMutation = false;
+        }
+
+        // Push durable outbox in bounded delta batches (NEVER full snapshot)
+        const pushedEntityTypes = new Set<string>();
+        let pushRevision = Math.max(serverRevision, getServerSyncMetadata().revision);
+        let pushFailed: { conflict?: boolean; reason?: string } | null = null;
+
+        while (getOutboxCount() > 0) {
+          const batch = getOutboxChanges();
+          const currentEpoch = Number((erpStore.getState() as any)?.productionResetEpoch || localEpoch);
+          const pushRes = await pushDeltasViaCentralSyncGateway({
+            accessToken: session.access_token,
+            changes: batch,
+            clientResetEpoch: currentEpoch,
+            baseRevision: lastRemoteGlobalUpdatedAt || null,
+          });
+          if (pushRes.ok) {
+            const acceptedCount = Array.isArray(pushRes.acceptedChangeIds)
+              ? pushRes.acceptedChangeIds.length
+              : 0;
+            if (acceptedCount > 0) {
+              didPushDelta = true;
+              const acceptedSet = new Set(pushRes.acceptedChangeIds || []);
+              for (const c of batch) {
+                if (acceptedSet.has(c.changeId)) {
+                  pushedEntityTypes.add(c.entityType);
+                  if (USER_DIRECTORY_ENTITY_TYPES.has(c.entityType)) touchedUserDir = true;
+                }
+              }
+            }
+            if (pushRes.updatedAt) lastRemoteGlobalUpdatedAt = String(pushRes.updatedAt);
+            if (Number.isFinite(Number(pushRes.revision))) {
+              pushRevision = Math.max(pushRevision, Number(pushRes.revision));
+            }
+            // Prevent infinite loop if all remaining ops were rejected
+            if (
+              acceptedCount === 0 &&
+              (!pushRes.duplicateChangeIds || pushRes.duplicateChangeIds.length === 0)
+            ) {
+              pushFailed = { reason: "delta-changes-rejected" };
+              break;
+            }
+          } else {
+            if (pushRes.requiresBootstrap) {
+              const reboot = await bootstrapViaCentralSyncGateway({
+                accessToken: session.access_token,
+              });
+              if (reboot.ok && reboot.state) {
+                applyIncomingErpPayload(reboot.state);
+                markSnapshotBaselineSynced(buildCompactErpPayload());
+                didPullDelta = true;
+              }
+            }
+            pushFailed = { conflict: pushRes.conflict, reason: pushRes.reason || pushRes.error };
+            break;
+          }
+        }
+
+        // Pull ONLY deltas newer than our last confirmed cursor
+        const currentCursor = getServerSyncMetadata().cursor;
+        if (serverRevision > currentCursor) {
+          const deltaRes = await pullDeltasViaCentralSyncGateway({
+            accessToken: session.access_token,
+            cursor: currentCursor,
+            sinceEpoch: Number((erpStore.getState() as any)?.productionResetEpoch || localEpoch),
+          });
+          if (deltaRes.ok) {
+            if (deltaRes.requiresBootstrap) {
+              const reboot = await bootstrapViaCentralSyncGateway({
+                accessToken: session.access_token,
+              });
+              if (reboot.ok && reboot.state) {
+                applyIncomingErpPayload(reboot.state);
+                markSnapshotBaselineSynced(buildCompactErpPayload());
+                didPullDelta = true;
+              }
+            } else {
+              const incoming = Array.isArray(deltaRes.changes) ? deltaRes.changes : [];
+              // Filter out own echoed changes that were just pushed on this device
+              const remoteOnly = incoming.filter((c) => c.deviceId !== deviceId);
+              if (remoteOnly.length > 0) {
+                const applied = applyIncomingDeltaChanges(remoteOnly);
+                if (applied.applied) didPullDelta = true;
+                if (applied.touchedUsers) touchedUserDir = true;
+              }
+              const nextCursor = Math.max(
+                currentCursor,
+                Number(deltaRes.nextCursor || serverRevision),
+              );
+              saveServerSyncMetadata({
+                cursor: nextCursor,
+                revision: Math.max(pushRevision, Number(deltaRes.revision || serverRevision)),
+                updatedAt: deltaRes.updatedAt || lastRemoteGlobalUpdatedAt || null,
+              });
+            }
+          }
+        } else if (didPushDelta && pushRevision > currentCursor) {
+          // Advance own cursor only when no concurrent foreign revisions sit between us and pushRevision
+          saveServerSyncMetadata({ cursor: pushRevision, revision: pushRevision });
+        }
+
+        // Push `users_directory_v1` mirror ONLY when user/permission/employee deltas actually changed
+        if (didPushDelta && touchedUserDir) {
+          await pushUsersDirectorySnapshotToSupabase(
+            erpStore.getUsers(),
+            erpStore.getState().userPermissions,
+          ).catch(() => false);
+        }
+
+        // Lightweight Realtime revision notification (< 220 bytes — NEVER a full snapshot)
+        if (didPushDelta) {
+          await sendRealtimeBroadcast("sync_revision", {
+            type: "sync_revision",
+            revision: pushRevision,
+            resetEpoch: Number((erpStore.getState() as any)?.productionResetEpoch || localEpoch),
+            entityTypes: Array.from(pushedEntityTypes).slice(0, 12),
+          });
+        }
+
+        if (pushFailed && !didPushDelta) {
+          setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
+          emitSyncStatusChanged();
+          return {
+            ok: false,
+            syncFailed: true,
+            conflict: Boolean(pushFailed.conflict),
+            message: pushFailed.conflict
+              ? "تغيرت قاعدة البيانات أثناء المزامنة. احتفظنا بالتعديلات محليًا."
+              : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
+            mode: getAppSyncStatus().mode,
+            usersCount: erpStore.getUsers().length,
+            employeesCount: (erpStore.getState().employees || []).length,
+            syncedPendingUsers: pendingSummary.syncedCount,
+            timestamp: lastSyncAtIso || new Date().toISOString(),
+          };
+        }
+
+        setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
+        lastSyncAtIso = new Date().toISOString();
+        if (didPullDelta || didPushDelta || options?.manual || pendingSummary.syncedCount > 0) {
+          broadcastAppSync();
+          if (touchedUserDir) notifyPermissionsUpdated();
+          if (activeQueryClient && (didPullDelta || options?.manual)) {
+            activeQueryClient.invalidateQueries();
+          }
+        }
+
+        return {
+          ok: true,
+          mode: getAppSyncStatus().mode,
+          usersCount: erpStore.getUsers().length,
+          employeesCount: (erpStore.getState().employees || []).length,
+          syncedPendingUsers: pendingSummary.syncedCount,
+          didPull: didPullDelta,
+          didPush: didPushDelta,
+          revision: getServerSyncMetadata().revision,
+          timestamp: lastSyncAtIso,
+        };
+      }
+    }
+
+    // FALLBACK (only when gateway URL is disabled/unavailable, e.g., isolated unit tests)
     // CRITICAL SAFETY BARRIER:
     // Always read and merge the authoritative cloud snapshot BEFORE any automatic cleanup,
     // local-directory upload, maintenance task, or global ERP write. If the read fails,
@@ -1921,14 +2676,15 @@ async function performCloudSync(options?: { manual?: boolean }) {
       ).catch(() => false);
     }
 
-    // Broadcast only after the protected global snapshot write succeeds.
+    // Lightweight Realtime revision notification instead of broadcasting full ERP state
     if (pushedState) {
-      const compactPayload = buildCompactErpPayload();
-      await sendRealtimeBroadcast("erp_sync", compactPayload);
-    }
-
-    if (options?.manual && pushedState) {
-      await sendRealtimeBroadcast("sync_request", { reason: "manual_version_button" });
+      const meta = getServerSyncMetadata();
+      await sendRealtimeBroadcast("sync_revision", {
+        type: "sync_revision",
+        revision: meta.revision,
+        resetEpoch: Number((erpStore.getState() as any)?.productionResetEpoch || 0),
+        updatedAt: lastRemoteGlobalUpdatedAt || null,
+      });
     }
 
     if (pushedState) {
@@ -2108,20 +2864,35 @@ export function createAppSync(queryClient: QueryClient) {
     if (pushDebounceTimer !== null) {
       window.clearTimeout(pushDebounceTimer);
     }
+    if (tableRefreshTimer !== null) {
+      window.clearTimeout(tableRefreshTimer);
+      tableRefreshTimer = null;
+    }
     pushDebounceTimer = window.setTimeout(async () => {
       pushDebounceTimer = null;
+      // Durably enqueue ONLY changed records into the persistent delta outbox immediately
+      // (even while offline so edits survive reloads & EXE restarts).
+      if (resolveCentralSyncGatewayUrl() && getServerSyncMetadata().bootstrapped) {
+        const deltaDiff = computeIncrementalChanges(
+          buildCompactErpPayload(),
+          getOrCreateSyncDeviceId(),
+        );
+        if (deltaDiff.length > 0) {
+          enqueueOutboxChanges(deltaDiff);
+          hasLocalUnsyncedMutation = false;
+        }
+      }
       // Always persist a rolling disk backup outside the app folder on standalone desktop installs
       void backupLocalStateToDesktopVault();
       if (!isNavigatorOnline()) {
-        setPendingOfflineChanges(true);
+        setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
         emitSyncStatusChanged();
         return;
       }
-      // Every automatic local write must use the same pull -> merge -> revision-guarded
-      // push path as a manual sync. Never upload a standalone local snapshot here.
+      // Every automatic local write uses the single-flight incremental delta sync path.
       const result = await syncNowWithCloud();
       if (!result.ok) {
-        setPendingOfflineChanges(true);
+        setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
         emitSyncStatusChanged();
         if ((result as any).syncing && isNavigatorOnline()) {
           pushDebounceTimer = window.setTimeout(() => {
@@ -2178,7 +2949,7 @@ export function createAppSync(queryClient: QueryClient) {
   const triggerThrottledFocusSync = () => {
     if (!isNavigatorOnline()) return;
     const now = Date.now();
-    if (now - lastFocusCloudSyncAt < 30_000 && !hasPendingOfflineChanges()) {
+    if (now - lastFocusCloudSyncAt < 60_000 && !hasPendingOfflineChanges() && getOutboxCount() === 0) {
       return;
     }
     lastFocusCloudSyncAt = now;
@@ -2274,9 +3045,14 @@ export function createAppSync(queryClient: QueryClient) {
     emitSyncStatusChanged();
     if (realtimeReconnectTimer !== null) return;
 
-    const delayMs = Math.min(30_000, 1_000 * 2 ** Math.min(realtimeReconnectAttempt, 5));
+    const delayMs = Math.min(60_000, 1_500 * 2 ** Math.min(realtimeReconnectAttempt, 5));
     realtimeReconnectAttempt += 1;
-    console.warn(`[AppSync] Realtime reconnect scheduled in ${delayMs}ms: ${reason}`);
+    // Log only on first failure and every 5th retry to keep console/log ingestion quiet
+    if (realtimeReconnectAttempt === 1 || realtimeReconnectAttempt % 5 === 0) {
+      console.warn(
+        `[AppSync] Realtime reconnect #${realtimeReconnectAttempt} in ${delayMs}ms: ${reason}`,
+      );
+    }
 
     realtimeReconnectTimer = window.setTimeout(() => {
       realtimeReconnectTimer = null;
@@ -2307,17 +3083,43 @@ export function createAppSync(queryClient: QueryClient) {
     void supabase.removeChannel(liveChannel);
   }
 
+  let tableRefreshTimer: number | null = null;
+  const scheduleTableRefresh = () => {
+    if (tableRefreshTimer !== null) return;
+    tableRefreshTimer = window.setTimeout(() => {
+      tableRefreshTimer = null;
+      refresh();
+    }, 400);
+  };
+
   const createLiveChannel = () => {
     const channelGeneration = ++liveChannelGeneration;
+    const myDeviceId = getOrCreateSyncDeviceId();
     liveChannel = supabase
       .channel(LIVE_SYNC_CHANNEL_NAME, {
         config: {
           broadcast: { self: false },
         },
       })
+      // Lightweight revision notification: triggers ONLY an incremental delta pull when behind
+      .on("broadcast", { event: "sync_revision" }, ({ payload }) => {
+        if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
+        if (payload.deviceId && payload.deviceId === myDeviceId) return;
+        const incomingRev = Number(payload.revision || 0);
+        const localCursor = getServerSyncMetadata().cursor;
+        if (incomingRev > 0 && incomingRev <= localCursor) {
+          return;
+        }
+        void syncNowWithCloud();
+      })
+      // Backward compatibility for older peers sending `erp_sync` (never re-broadcasts!)
       .on("broadcast", { event: "erp_sync" }, ({ payload }) => {
         if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
-        // Do NOT re-push received broadcast payloads back to Supabase (prevents multi-tab DB write/egress storms)
+        if (resolveCentralSyncGatewayUrl()) {
+          // Centralized delta mode: treat as a lightweight nudge instead of blindly applying a stale blob
+          void syncNowWithCloud();
+          return;
+        }
         applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
         lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
         lastSyncAtIso = new Date().toISOString();
@@ -2325,6 +3127,10 @@ export function createAppSync(queryClient: QueryClient) {
       })
       .on("broadcast", { event: "hr_users_sync" }, ({ payload }) => {
         if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
+        if (resolveCentralSyncGatewayUrl()) {
+          void syncNowWithCloud();
+          return;
+        }
         applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
         lastSyncAtIso = new Date().toISOString();
         emitSyncStatusChanged();
@@ -2348,66 +3154,34 @@ export function createAppSync(queryClient: QueryClient) {
       })
       .on("broadcast", { event: "sync_request" }, ({ payload }) => {
         if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
-        if (payload.reason === "manual_version_button") {
-          const compact = buildCompactErpPayload();
-          void sendRealtimeBroadcast("erp_sync", compact);
+        // Respond strictly with lightweight revision metadata (never blast full ERP snapshots!)
+        const meta = getServerSyncMetadata();
+        if (meta.revision > 0) {
+          void sendRealtimeBroadcast("sync_revision", {
+            type: "sync_revision",
+            revision: meta.revision,
+            resetEpoch: meta.resetEpoch,
+          });
         }
       })
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "erp_store_state" },
-        (chg) => {
-          const nextRow = (chg as any)?.new;
-          if (
-            !nextRow ||
-            nextRow.id === GOLIVE_RESET_CLOUD_MARKER_ID ||
-            nextRow.id === PRE_DEC4_CLEANUP_CLOUD_MARKER_ID ||
-            nextRow.id === REAL_STOCKTAKE_CLOUD_MARKER_ID ||
-            nextRow.id === REAL_STOCKTAKE_QTY_CLOUD_MARKER_ID ||
-            nextRow.id === "default"
-          ) {
-            return;
-          }
-          // Ignore self-echo for the exact updated_at we already pushed/pulled
-          if (
-            nextRow.id === GLOBAL_ERP_STATE_ROW_ID &&
-            nextRow.updated_at &&
-            String(nextRow.updated_at) === lastRemoteGlobalUpdatedAt
-          ) {
-            return;
-          }
-          if (nextRow?.state && typeof nextRow.state === "object") {
-            if (nextRow.id === GLOBAL_ERP_STATE_ROW_ID && nextRow.updated_at) {
-              lastRemoteGlobalUpdatedAt = String(nextRow.updated_at);
-            }
-            applyIncomingErpPayload(nextRow.state);
-            if (nextRow.id === GLOBAL_ERP_STATE_ROW_ID && !hasLocalUnsyncedMutation) {
-              lastPushedGlobalFingerprint = computePayloadFingerprint(buildCompactErpPayload());
-            }
-            lastSyncAtIso = new Date().toISOString();
-            emitSyncStatusChanged();
-          }
-        },
-      )
+      // NOTE: Full-row `postgres_changes` subscription on `public.erp_store_state` was
+      // deliberately removed because Supabase Realtime broadcasts the ENTIRE multi-MB
+      // `global_erp_state` JSONB blob to every connected device on every write.
+      // Multi-device ERP changes now flow via lightweight `sync_revision` notifications
+      // + paginated incremental deltas through `/api/sync`.
       .on("postgres_changes", { event: "*", schema: "public", table: "profiles" }, () => {
         void syncUsersDirectoryWithDatabase().then(() => {
-          refresh();
+          scheduleTableRefresh();
         });
       })
-      .on("postgres_changes", { event: "*", schema: "public", table: "shift_audit_logs" }, () => {
-        refresh();
-      })
-      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, () => refresh())
-      .on("postgres_changes", { event: "*", schema: "public", table: "tables" }, () => refresh())
-      .on("postgres_changes", { event: "*", schema: "public", table: "menu_items" }, () => refresh())
-      .on("postgres_changes", { event: "*", schema: "public", table: "inventory" }, () => refresh())
-      .on("postgres_changes", { event: "*", schema: "public", table: "warehouses" }, () => refresh())
-      .on("postgres_changes", { event: "*", schema: "public", table: "warehouse_inventory" }, () =>
-        refresh(),
-      )
-      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_transactions" }, () =>
-        refresh(),
-      )
+      .on("postgres_changes", { event: "*", schema: "public", table: "shift_audit_logs" }, scheduleTableRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "orders" }, scheduleTableRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "tables" }, scheduleTableRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "menu_items" }, scheduleTableRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "inventory" }, scheduleTableRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "warehouses" }, scheduleTableRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "warehouse_inventory" }, scheduleTableRefresh)
+      .on("postgres_changes", { event: "*", schema: "public", table: "inventory_transactions" }, scheduleTableRefresh)
       .subscribe((status, error) => {
         if (realtimeDisposed || channelGeneration !== liveChannelGeneration) return;
 
@@ -2420,7 +3194,7 @@ export function createAppSync(queryClient: QueryClient) {
             realtimeReconnectTimer = null;
           }
           realtimeReconnectAttempt = 0;
-          // Perform one initial lightweight cloud sync on connect.
+          // One lightweight revision check on connect.
           void syncNowWithCloud();
           return;
         }
@@ -2434,7 +3208,7 @@ export function createAppSync(queryClient: QueryClient) {
   };
   createLiveChannel();
 
-  // Periodic background cloud sync + local pulse check
+  // Periodic local tab pulse check (localStorage only — zero network traffic)
   const pulse = window.setInterval(() => {
     const current = window.localStorage.getItem(SYNC_STORAGE_KEY) || "";
     if (current && current !== lastPulse) {
@@ -2443,15 +3217,15 @@ export function createAppSync(queryClient: QueryClient) {
     }
   }, 1500);
 
-  // Realtime is the primary transport. A 2-minute safety poll covers suspended desktop
-  // WebSockets without repeatedly reading the full cloud state on every open client.
+  // Realtime `sync_revision` is the primary transport. A 5-minute lightweight revision
+  // check (`mode=check`, < 300 bytes) covers suspended desktop WebSockets.
   const cloudInterval = window.setInterval(() => {
     if (document.visibilityState === "visible" && isNavigatorOnline() && isRealtimeSubscribed) {
       void syncNowWithCloud();
     }
-  }, 120_000);
+  }, 300_000);
 
-  // When Realtime is unavailable, use a slower recovery poll with single-flight protection.
+  // When Realtime is unavailable, run a 60s lightweight revision check with backoff.
   const degradedCloudInterval = window.setInterval(() => {
     if (
       document.visibilityState === "visible" &&
@@ -2459,11 +3233,11 @@ export function createAppSync(queryClient: QueryClient) {
       hasCloudSession &&
       !isRealtimeSubscribed
     ) {
-      void syncNowWithCloud().catch((error) => {
-        console.warn("[AppSync] Degraded-mode cloud sync failed:", error);
+      void syncNowWithCloud().catch(() => {
+        // Backoff is already managed by syncNowWithCloud; avoid log floods during outages.
       });
     }
-  }, 30_000);
+  }, 60_000);
 
   // Live Offline LAN sync: keep all phones/PCs connected to the local LAN server synchronized every 3s
   const lanSyncInterval = window.setInterval(() => {
