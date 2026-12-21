@@ -22,6 +22,7 @@ import {
 } from "../utils/cashDenominations";
 export * from "./erpTypes";
 export * from "./erpDefaults";
+import { getOrCreateSyncDeviceId } from "./centralSyncClient";
 import {
   isLevel4Account,
   type Account,
@@ -7037,16 +7038,26 @@ export class ERPStore {
       generatedReference = `${prefix}-${yearStr}-${String(nextSequence).padStart(4, "0")}`;
     }
     const requestedReference = String(options?.reference_number || "").trim();
+    // A paper reference is a display number, not a database identity. Two offline
+    // installations may legitimately issue the same next serial before they merge.
     const referenceNumber = requestedReference || generatedReference;
-    if (existingReferences.has(referenceNumber.toLowerCase())) {
-      throw new Error(`رقم السند ${referenceNumber} مستخدم بالفعل. لم يتم إنشاء حركة مالية مكررة.`);
-    }
 
     const nowIso = new Date().toISOString();
     const currentUser = this.state.currentUser || "admin";
+    const originDeviceId = getOrCreateSyncDeviceId();
+    const deviceSignature = String(originDeviceId || "device")
+      .replace(/[^a-zA-Z0-9]/g, "")
+      .slice(-24) || "device";
+    const voucherUuid =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID().replace(/-/g, "")
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 14)}`;
+    const internalVoucherCode = `VCH-${deviceSignature}-${voucherUuid}`;
 
     const voucher: Voucher = {
-      id: "vch-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+      id: `vch-${deviceSignature}-${voucherUuid}`,
+      origin_device_id: originDeviceId,
+      internal_code: internalVoucherCode,
       reference_number: referenceNumber,
       ...(options?.expense_batch_id ? { expense_batch_id: options.expense_batch_id } : {}),
       ...(options?.expense_batch_reference ? { expense_batch_reference: options.expense_batch_reference } : {}),
