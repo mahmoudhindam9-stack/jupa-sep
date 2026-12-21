@@ -542,8 +542,8 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         return;
       }
       const localUser =
-        localStorage.getItem("restocash_auth_user") ||
-        sessionStorage.getItem("restocash_auth_user");
+        sessionStorage.getItem("restocash_auth_user") ||
+        localStorage.getItem("restocash_auth_user");
       const existingCache = peekValidAuthSessionCache({
         requiresSupabaseSession: false,
         currentLocalAuthKey: localUser,
@@ -679,8 +679,8 @@ function AdminLayout({ children }: { children?: ReactNode }) {
     const refreshCurrentPermissions = () => {
       if (!mounted) return;
       const storedUser =
-        localStorage.getItem("restocash_auth_user") ||
-        sessionStorage.getItem("restocash_auth_user");
+        sessionStorage.getItem("restocash_auth_user") ||
+        localStorage.getItem("restocash_auth_user");
       if (storedUser) {
         const local = readLocalUser(storedUser);
         if (local) {
@@ -740,8 +740,8 @@ function AdminLayout({ children }: { children?: ReactNode }) {
     const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return;
       const currentStoredLocalUser =
-        localStorage.getItem("restocash_auth_user") ||
-        sessionStorage.getItem("restocash_auth_user");
+        sessionStorage.getItem("restocash_auth_user") ||
+        localStorage.getItem("restocash_auth_user");
       if (event === "SIGNED_OUT" && !currentStoredLocalUser) {
         invalidateAuthSessionCache("signed_out");
         setUser(null);
