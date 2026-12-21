@@ -4217,14 +4217,8 @@ export class ERPStore {
         : configuredInitialCurrency;
       // Legacy treasury accounts may already be normalized to MULTI. Recover their opening
       // balance currency from the linked treasury exactly once, then retain it.
-      if (
-        initBal !== 0 &&
-        !(acc as any).initial_balance_currency &&
-        linkedTreasuryCurrency &&
-        linkedTreasuryCurrency !== "MULTI"
-      ) {
-        (acc as any).initial_balance_currency = linkedTreasuryCurrency;
-      }
+      // Legacy accounts derive opening currency from their linked treasury on each recalculation.
+      // Avoid a local-only metadata mutation that would require a separate sync delta.
       balanceMap[acc.code] = initBal;
       currencyBalanceMap[acc.code] = {};
       if (initBal !== 0) {
