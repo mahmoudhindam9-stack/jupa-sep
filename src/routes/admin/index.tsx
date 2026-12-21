@@ -487,15 +487,14 @@ function AdminDashboard() {
 
   // Calculate Treasury stats
   const totalCashBalance = useMemo(() => {
-    return erpState.treasuries
+    return erpStore.getTreasuries()
       .filter(
         (t) =>
           (!t.branch_id ||
             t.branch_id === "all" ||
             t.branch_id === currentBranch.id ||
             currentBranch.id === "all") &&
-          t.type !== "bank" &&
-          !t.deleted,
+          t.type !== "bank",
       )
       .reduce((sum, t) => {
         const rate =
@@ -516,8 +515,7 @@ function AdminDashboard() {
             t.branch_id === "all" ||
             t.branch_id === currentBranch.id ||
             currentBranch.id === "all") &&
-          t.type === "bank" &&
-          !t.deleted,
+          t.type === "bank",
       )
       .reduce((sum, t) => {
         const rate =
@@ -531,15 +529,14 @@ function AdminDashboard() {
   }, [erpState.treasuries, currentBranch.id, erpState.exchangeRates]);
 
   const branchTreasuries = useMemo(() => {
-    return erpState.treasuries.filter(
+    return erpStore.getTreasuries().filter(
       (t) =>
         (!t.branch_id ||
           t.branch_id === "all" ||
           t.branch_id === currentBranch.id ||
-          currentBranch.id === "all") &&
-        !t.deleted,
+          currentBranch.id === "all"),
     );
-  }, [erpState.treasuries, currentBranch.id]);
+  }, [erpState.treasuries, (erpState as any).deletedEntities, currentBranch.id]);
 
   const accountingSummary = useMemo(() => {
     const accounts = erpState.accounts || [];
