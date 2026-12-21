@@ -2,7 +2,6 @@
 -- A BEFORE ROW trigger returning NULL skips only this UPDATE row; it never writes the stale
 -- payload, never changes cleanup epochs, and never deletes or rewrites existing ERP/history data.
 -- API clients receive no updated row and must retain local work and pull the latest cloud revision.
-BEGIN;
 
 CREATE OR REPLACE FUNCTION backup_private.capture_and_guard_erp_store_state()
 RETURNS trigger
@@ -228,4 +227,3 @@ BEGIN
 END;
 $function$;
 
-COMMIT;
