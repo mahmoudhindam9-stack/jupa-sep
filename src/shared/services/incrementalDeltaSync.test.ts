@@ -54,6 +54,7 @@ function createInMemoryGatewayHarness() {
   let currentUserRole = "admin";
   let currentUserId = "user-admin-1";
   let failNextDeltaLogWrite = false;
+  let failNextAtomicDeltaRpc = false;
   let enableAtomicRpcs = false;
 
   const seedGlobal = (state: Record<string, any>, updatedAt = "2026-12-20T00:00:00.000Z") => {
@@ -273,6 +274,13 @@ function createInMemoryGatewayHarness() {
         return new Response(text, { status: 200, headers: { "Content-Type": "application/json" } });
       }
       if (fnName === "apply_erp_sync_deltas") {
+        if (failNextAtomicDeltaRpc) {
+          failNextAtomicDeltaRpc = false;
+          return new Response(
+            JSON.stringify({ code: "57014", message: "canceling statement due to statement timeout" }),
+            { status: 500, headers: { "Content-Type": "application/json" } },
+          );
+        }
         dbMetrics.supabaseWrites += 1;
         const globalRow = rows.get("global_erp_state");
         const nextRev = Number(globalRow?.state?._syncMeta?.revision || 0) + args.p_changes.length;
@@ -418,6 +426,9 @@ function createInMemoryGatewayHarness() {
     },
     setFailNextDeltaLogWrite: (v: boolean) => {
       failNextDeltaLogWrite = v;
+    },
+    setFailNextAtomicDeltaRpc: (v: boolean) => {
+      failNextAtomicDeltaRpc = v;
     },
     setAtomicRpcsEnabled: (v: boolean) => {
       enableAtomicRpcs = v;
@@ -849,6 +860,48 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     expect(getOutboxChanges().map((change) => change.changeId)).toEqual(
       changes.slice(25).map((change) => change.changeId),
     );
+  });
+
+  it("keeps timed-out delta writes queued and retries HTTP 5xx responses", async () => {
+    harness.setAtomicRpcsEnabled(true);
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      vouchers: [],
+      _syncMeta: { revision: 0, resetEpoch: 2, oldestDeltaRevision: 0, recentIdempotencyKeys: [] },
+    });
+
+    const change: SyncDeltaChange = {
+      changeId: "chg-timeout-retry-1",
+      deviceId: "dev-timeout-retry",
+      entityType: "vouchers",
+      entityId: "voucher-timeout-retry",
+      operation: "upsert",
+      payload: { id: "voucher-timeout-retry", amount: 325 },
+      timestamp: new Date().toISOString(),
+    };
+    enqueueOutboxChanges([change]);
+    harness.setFailNextAtomicDeltaRpc(true);
+
+    const failed = await pushDeltasViaCentralSyncGateway({
+      accessToken: "valid-admin-jwt",
+      changes: getOutboxChanges(),
+      clientResetEpoch: 2,
+      baseRevision: "0",
+    });
+
+    expect(failed.ok).toBe(false);
+    expect(failed.retryable).toBe(true);
+    expect(getOutboxCount()).toBe(1);
+
+    const retried = await pushDeltasViaCentralSyncGateway({
+      accessToken: "valid-admin-jwt",
+      changes: getOutboxChanges(),
+      clientResetEpoch: 2,
+      baseRevision: "0",
+    });
+
+    expect(retried.ok).toBe(true);
+    expect(getOutboxCount()).toBe(0);
   });
 
   it("serializes deletes per entity type so large removals cannot trip the anti-shrink guard", async () => {
