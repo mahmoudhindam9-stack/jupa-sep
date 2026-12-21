@@ -2429,6 +2429,37 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         const delTs = Number(payload?.deletedAt || Date.parse(chg.timestamp) || Date.now());
         colDeleted[entityId] = Math.max(Number(colDeleted[entityId] || 0), delTs);
         state.deletedEntities[entityType] = colDeleted;
+
+        if (entityType === "users") {
+          const removedUser = list.find((item: any) => String(item?.id || "") === entityId);
+          const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          const removedId = String(removedUser?.id || "").trim();
+          const removedUsername = String(removedUser?.username || "").trim().toLowerCase();
+          const removedEmail = String(removedUser?.email || "").trim().toLowerCase();
+
+          // When a temporary local ID is replaced with the Auth UUID for the same
+          // username+email, migrate its cached password locally before deleting it.
+          // Never transfer credentials across distinct UUIDs or merely similar names.
+          if (removedUser && !uuidPattern.test(removedId) && removedUsername && removedEmail) {
+            const canonicalIndex = list.findIndex((item: any) =>
+              uuidPattern.test(String(item?.id || "").trim()) &&
+              String(item?.username || "").trim().toLowerCase() === removedUsername &&
+              String(item?.email || "").trim().toLowerCase() === removedEmail
+            );
+            if (canonicalIndex >= 0) {
+              const canonical = { ...list[canonicalIndex] };
+              if (!String(canonical.password || "").trim() && String(removedUser.password || "").trim()) {
+                canonical.password = removedUser.password;
+                canonical.password_changed_at = removedUser.password_changed_at || canonical.password_changed_at;
+              }
+              if (canonical.must_change_password === undefined && removedUser.must_change_password !== undefined) {
+                canonical.must_change_password = removedUser.must_change_password;
+              }
+              list[canonicalIndex] = canonical;
+            }
+          }
+        }
+
         state[entityType] = list.filter((item: any) => {
           const recId = String(item?.[idField] ?? item?.id ?? item?.code ?? item?.username ?? "");
           return recId !== entityId;
