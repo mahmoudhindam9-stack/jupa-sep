@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockGetSession } = vi.hoisted(() => ({
@@ -80,6 +81,32 @@ describe("Cloud sync authentication safety", () => {
     expect(status.hasCloudSession).toBe(false);
     expect(status.connected).toBe(false);
     expect(status.pendingOfflineSync).toBe(true);
+  });
+
+
+  it("does not revoke Supabase sessions on other devices during routine sign-out", () => {
+    const routineSignOutFiles = [
+      "src/shared/services/appSync.ts",
+      "src/routes/login.tsx",
+      "src/routes/admin.tsx",
+      "src/components/auth/LoginView.tsx",
+      "src/features/auth/services/authService.ts",
+      "src/shared/services/userAuthorization.ts",
+    ];
+
+    for (const path of routineSignOutFiles) {
+      const source = readFileSync(path, "utf8");
+      expect(source).not.toMatch(/supabase\\.auth\\.signOut\\(\\s*\\)/);
+      expect(source).toContain('signOut({ scope: "local" })');
+    }
+  });
+
+  it("validates and locally recovers a revoked remembered session before manual sync", () => {
+    const source = readFileSync("src/shared/services/appSync.ts", "utf8");
+    expect(source).toContain("verifyOrRefreshExistingCloudSession(existingSession)");
+    expect(source).toContain("supabase.auth.getUser(session.access_token)");
+    expect(source).toContain("supabase.auth.refreshSession()");
+    expect(source).toContain('supabase.auth.signOut({ scope: "local" })');
   });
 
   it("does not mark a signed-out local-only app as cloud-connected", () => {
