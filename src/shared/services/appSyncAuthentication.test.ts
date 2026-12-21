@@ -109,6 +109,14 @@ describe("Cloud sync authentication safety", () => {
     expect(source).toContain('supabase.auth.signOut({ scope: "local" })');
   });
 
+  it("recovers a remotely renamed active user by the same Supabase Auth UUID", () => {
+    const source = readFileSync("src/shared/services/appSync.ts", "utf8");
+
+    expect(source).toContain("findActiveLocalUserForCloudSync(existingSession?.user?.id)");
+    expect(source).toContain("selectDirectoryUserForCloudSync");
+    expect(source).toContain("refreshStaleActiveLocalIdentity(localUser)");
+  });
+
   it("does not mark a signed-out local-only app as cloud-connected", () => {
     const status = getAppSyncStatus();
 
