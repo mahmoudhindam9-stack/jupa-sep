@@ -1,7 +1,10 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { normalizeManagedDigits } from "@/features/auth/services/managedUserValidation";
-import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
+import {
+  selectDirectoryUserByIdentity,
+  selectDirectoryUserForCloudSync,
+} from "@/features/auth/services/userIdentityResolver";
 import { readCentralProfile } from "@/features/auth/services/centralSyncUserApi";
 import { consolidateFirstAdminUsers, isFirstAdminAliasUser, isCanonicalFirstAdminCloudProfileMatch } from "./erpDefaults";
 import {
@@ -26,7 +29,7 @@ import { localWarehouseStore } from "@/features/inventory/services/warehouseStor
 import { ensureRealStocktakeSyncedToSupabase } from "@/features/inventory/services/inventoryService";
 import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCatalog";
 import { mergeMonotonicSyncScalar } from "./syncSchemaRegistry";
-function findActiveLocalUserForCloudSync() {
+function findActiveLocalUserForCloudSync(authUserId?: string | null) {
   if (typeof window === "undefined") return null;
   const activeIdentity = String(
     window.sessionStorage.getItem("restocash_auth_user") ||
@@ -34,11 +37,54 @@ function findActiveLocalUserForCloudSync() {
       erpStore.getState()?.currentUser ||
       "",
   ).trim().toLowerCase();
-  if (!activeIdentity) return null;
 
-  // Only the highest-priority active identity may authorize a sync. If it cannot
-  // be resolved locally, do not fall back to a remembered or stale store account.
-  return selectDirectoryUserByIdentity(erpStore.getUsers(), activeIdentity);
+  // Resolve the explicitly active local identity first. Only when that stored
+  // alias no longer resolves (for example, its username was renamed remotely)
+  // may the matching Supabase Auth UUID recover the same local Users row.
+  return selectDirectoryUserForCloudSync(
+    erpStore.getUsers(),
+    activeIdentity,
+    authUserId,
+  );
+}
+
+function refreshStaleActiveLocalIdentity(localUser: any): void {
+  if (typeof window === "undefined" || !localUser) return;
+  const users = erpStore.getUsers();
+  const activeIdentity = String(
+    window.sessionStorage.getItem("restocash_auth_user") ||
+      window.localStorage.getItem("restocash_auth_user") ||
+      erpStore.getState()?.currentUser ||
+      "",
+  ).trim().toLowerCase();
+  const canonicalUsername = String(localUser.username || "").trim().toLowerCase();
+  if (
+    !activeIdentity ||
+    !canonicalUsername ||
+    selectDirectoryUserByIdentity(users, activeIdentity)
+  ) {
+    return;
+  }
+
+  // This runs only after the existing Supabase session has been matched to the
+  // local row by its stable Auth UUID. Refresh stale login aliases without
+  // changing the authenticated account or touching other users' credentials.
+  try {
+    for (const storage of [window.sessionStorage, window.localStorage]) {
+      const storedIdentity = String(storage.getItem("restocash_auth_user") || "")
+        .trim()
+        .toLowerCase();
+      if (storedIdentity && storedIdentity === activeIdentity) {
+        storage.setItem("restocash_auth_user", canonicalUsername);
+      }
+    }
+    const currentUser = String(erpStore.getState()?.currentUser || "").trim().toLowerCase();
+    if (currentUser && currentUser === activeIdentity) {
+      erpStore.setCurrentUser(canonicalUsername);
+    }
+  } catch (error) {
+    console.warn("[AppSync] Could not refresh a renamed local login alias:", error);
+  }
 }
 
 /**
@@ -160,7 +206,7 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
   const {
     data: { session: existingSession },
   } = await supabase.auth.getSession();
-  const localUser = findActiveLocalUserForCloudSync();
+  const localUser = findActiveLocalUserForCloudSync(existingSession?.user?.id);
 
   if (existingSession?.user?.id) {
     if (!localUser) {
@@ -191,6 +237,11 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
     }
     const sessionMatch = await sessionMatchesActiveLocalUser(existingSession, localUser);
     if (sessionMatch === true) {
+      // Keep the local login alias aligned when the same Auth UUID's username
+      // was renamed from another client. Never use a display name as proof;
+      // sessionMatchesActiveLocalUser has already verified the stable identity.
+      refreshStaleActiveLocalIdentity(localUser);
+
       // Validate only during an explicit/manual sync; background sync keeps its
       // lightweight path. This also recovers devices whose refresh token was
       // invalidated by an older app's global sign-out behavior.
