@@ -813,6 +813,40 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     expect(harness.rows.get("global_erp_state")!.state.deletedEntities.suppliers["sup-keep"]).toBeGreaterThan(0);
   });
 
+  it("caps delta pushes at 25 changes and keeps the rest durably queued", async () => {
+    harness.setAtomicRpcsEnabled(true);
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      vouchers: [],
+      _syncMeta: { revision: 0, resetEpoch: 2, oldestDeltaRevision: 0, recentIdempotencyKeys: [] },
+    });
+
+    const changes: SyncDeltaChange[] = Array.from({ length: 40 }, (_, index) => ({
+      changeId: `chg-batch-${index + 1}`,
+      deviceId: "dev-batch-limit",
+      entityType: "vouchers",
+      entityId: `voucher-batch-${index + 1}`,
+      operation: "upsert",
+      payload: { id: `voucher-batch-${index + 1}`, amount: index + 1 },
+      timestamp: new Date().toISOString(),
+    }));
+    enqueueOutboxChanges(changes);
+
+    const result = await pushDeltasViaCentralSyncGateway({
+      accessToken: "valid-admin-jwt",
+      changes: getOutboxChanges(),
+      clientResetEpoch: 2,
+      baseRevision: "0",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.acceptedChangeIds).toHaveLength(25);
+    expect(getOutboxCount()).toBe(15);
+    expect(getOutboxChanges().map((change) => change.changeId)).toEqual(
+      changes.slice(25).map((change) => change.changeId),
+    );
+  });
+
   it("8. durable offline outbox survives interrupted push and measures tiny Realtime revision payload", async () => {
     const outboxOp: SyncDeltaChange = {
       changeId: "chg-offline-1",
