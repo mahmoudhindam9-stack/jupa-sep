@@ -3629,8 +3629,11 @@ async function performCloudSync(options?: { manual?: boolean }) {
             }
             if (Array.isArray(pushRes.rejectedChanges) && pushRes.rejectedChanges.length > 0) {
               const firstRejected = pushRes.rejectedChanges[0];
+              const rejectedReason = String(firstRejected?.reason || "server-rejected-change");
               pushFailed = {
-                reason: `delta-change-rejected:${String(firstRejected?.reason || "server-rejected-change")}`,
+                reason: rejectedReason === "duplicate-voucher-reference"
+                  ? rejectedReason
+                  : `delta-change-rejected:${rejectedReason}`,
               };
               break;
             }
@@ -3856,13 +3859,15 @@ async function performCloudSync(options?: { manual?: boolean }) {
             didPush: didPushDelta,
             retryable: Boolean(pushFailed.retryable),
             conflict: Boolean(pushFailed.conflict),
-            message: pushFailed.retryable
-              ? "هناك جهاز آخر ينفذ المزامنة الآن. احتفظنا بالحركات المتبقية محليًا وسنعيد المحاولة تلقائيًا."
-              : pushFailed.conflict
-                ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
-                : didPushDelta
-                  ? "تم تأكيد بعض الحركات فقط. بقيت حركات أخرى محفوظة محليًا ولم نعلن اكتمال المزامنة."
-                  : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
+            message: pushFailed.reason === "duplicate-voucher-reference"
+              ? "رقم سند مستخدم بالفعل في سند آخر. لم نرفع هذا السند ولم نكرر حركته المالية؛ غيّر رقم السند المحلي إلى رقم غير مستخدم ثم أعد المزامنة."
+              : pushFailed.retryable
+                ? "هناك جهاز آخر ينفذ المزامنة الآن. احتفظنا بالحركات المتبقية محليًا وسنعيد المحاولة تلقائيًا."
+                : pushFailed.conflict
+                  ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
+                  : didPushDelta
+                    ? "تم تأكيد بعض الحركات فقط. بقيت حركات أخرى محفوظة محليًا ولم نعلن اكتمال المزامنة."
+                    : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
             mode: getAppSyncStatus().mode,
             usersCount: erpStore.getUsers().length,
             employeesCount: (erpStore.getState().employees || []).length,

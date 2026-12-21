@@ -7,6 +7,38 @@ describe("Voucher save and treasury movement integrity", () => {
     erpStore.state = erpStore.getDefaultState();
   });
 
+  it("uses the highest existing yearly voucher serial across archived and active rows", () => {
+    const treasury = erpStore.getState().treasuries.find(
+      (item) => item.account_code === "13010100" && !item.deleted,
+    );
+    expect(treasury).toBeDefined();
+    const year = new Date().getFullYear();
+
+    erpStore.state.vouchers = [
+      { id: "archived-82", reference_number: `PV-${year}-0082`, deleted: true },
+      { id: "active-81", reference_number: `RV-${year}-0081`, deleted: false },
+      { id: "older-74", reference_number: `PV-${year}-0074`, deleted: false },
+    ] as any;
+
+    const first = erpStore.createVoucher(
+      "payment", "مصروفات نثرية وإدارية", 25, treasury!.id, "اختبار الرقم التسلسلي الأول",
+      "الإدارة (Administration)", undefined, "USD", 1, "31010160", { department: "admin" },
+    );
+    const second = erpStore.createVoucher(
+      "receipt", "إيرادات تشغيلية", 30, treasury!.id, "اختبار الرقم التسلسلي الثاني",
+      "الإدارة (Administration)", undefined, "USD", 1, "420101", { department: "admin" },
+    );
+
+    expect(first.reference_number).toBe(`PV-${year}-0083`);
+    expect(second.reference_number).toBe(`RV-${year}-0084`);
+    expect(() =>
+      erpStore.createVoucher(
+        "payment", "مصروفات نثرية وإدارية", 10, treasury!.id, "رفض رقم مستخدم",
+        "الإدارة (Administration)", undefined, "USD", 1, "31010160",
+        { department: "admin", reference_number: first.reference_number },
+      ),
+    ).toThrow("مستخدم بالفعل");
+  });
   it("does not create a second treasury movement when voucher-linked journals are saved", () => {
     const treasury = erpStore.getState().treasuries.find(
       (item) => item.account_code === "13010100" && !item.deleted,

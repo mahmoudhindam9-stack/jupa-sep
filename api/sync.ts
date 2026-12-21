@@ -1507,6 +1507,34 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
     if (!applyRpc.rpcUnavailable) {
+      const applyErrorText = typeof applyRpc.error === "string"
+        ? applyRpc.error
+        : JSON.stringify(applyRpc.error || "CLOUD_DELTA_APPLY_RPC_FAILED");
+      const isDuplicateVoucherReference = applyErrorText.includes("ERP_DUPLICATE_VOUCHER_REFERENCE");
+      if (isDuplicateVoucherReference) {
+        const match = applyErrorText.match(/ERP_DUPLICATE_VOUCHER_REFERENCE:\\s*([^\\s,;]+)/i);
+        const duplicateReference = String(match?.[1] || "").trim().toLowerCase();
+        const rejectedChanges = incomingChanges
+          .filter((change) => {
+            if (String(change?.entityType || "") !== "vouchers" || String(change?.operation || "") !== "upsert") return false;
+            const reference = String(change?.payload?.reference_number || "").trim().toLowerCase();
+            return !duplicateReference || reference === duplicateReference;
+          })
+          .map((change) => ({
+            changeId: sanitizeId(change?.changeId),
+            reason: "duplicate-voucher-reference",
+          }));
+        sendJson(res, 200, {
+          ok: true,
+          conflict: false,
+          acceptedChangeIds: [],
+          duplicateChangeIds: [],
+          rejectedChanges,
+          reason: "duplicate-voucher-reference",
+          serverTime,
+        });
+        return;
+      }
       console.error("[SyncGateway] Atomic delta apply RPC failed:", applyRpc.error);
       sendJson(res, applyRpc.status === 409 ? 409 : 502, {
         ok: false,

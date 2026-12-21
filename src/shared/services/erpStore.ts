@@ -7012,11 +7012,35 @@ export class ERPStore {
     const resolvedCustomerAccCode =
       options?.customer_account_code || customerObj?.account_code || undefined;
 
-    const seqNum = (this.state.vouchers?.length || 0) + 1;
-    const yearStr = new Date().getFullYear();
-    const referenceNumber =
-      options?.reference_number ||
-      `${type === "receipt" ? "RV" : "PV"}-${yearStr}-${String(seqNum).padStart(4, "0")}`;
+    // Use one shared yearly serial for receipts and payments. Count every row,
+    // including archived/deleted rows, so offline merges never reuse an old number.
+    const yearStr = String(new Date().getFullYear());
+    const existingReferences = new Set(
+      (this.state.vouchers || [])
+        .map((item) => String(item?.reference_number || "").trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const highestExistingSequence = (this.state.vouchers || []).reduce((highest, item) => {
+      const match = String(item?.reference_number || "")
+        .trim()
+        .toUpperCase()
+        .match(/^(?:PV|RV)-(\\d{4})-(\\d+)$/);
+      if (!match || match[1] !== yearStr) return highest;
+      const serial = Number(match[2]);
+      return Number.isSafeInteger(serial) && serial > highest ? serial : highest;
+    }, 0);
+    const prefix = type === "receipt" ? "RV" : "PV";
+    let nextSequence = highestExistingSequence + 1;
+    let generatedReference = `${prefix}-${yearStr}-${String(nextSequence).padStart(4, "0")}`;
+    while (existingReferences.has(generatedReference.toLowerCase())) {
+      nextSequence += 1;
+      generatedReference = `${prefix}-${yearStr}-${String(nextSequence).padStart(4, "0")}`;
+    }
+    const requestedReference = String(options?.reference_number || "").trim();
+    const referenceNumber = requestedReference || generatedReference;
+    if (existingReferences.has(referenceNumber.toLowerCase())) {
+      throw new Error(`رقم السند ${referenceNumber} مستخدم بالفعل. لم يتم إنشاء حركة مالية مكررة.`);
+    }
 
     const nowIso = new Date().toISOString();
     const currentUser = this.state.currentUser || "admin";
