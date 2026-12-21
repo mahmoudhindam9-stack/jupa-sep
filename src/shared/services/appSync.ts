@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { normalizeManagedDigits } from "@/features/auth/services/managedUserValidation";
+import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { readCentralProfile } from "@/features/auth/services/centralSyncUserApi";
 import { consolidateFirstAdminUsers } from "./erpDefaults";
 import {
@@ -26,34 +27,17 @@ import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCat
 import { mergeMonotonicSyncScalar } from "./syncSchemaRegistry";
 function findActiveLocalUserForCloudSync() {
   if (typeof window === "undefined") return null;
-  const identities = [
-    window.sessionStorage.getItem("restocash_auth_user"),
-    window.localStorage.getItem("restocash_auth_user"),
-    erpStore.getState()?.currentUser,
-  ]
-    .map((value) => String(value || "").trim().toLowerCase())
-    .filter(Boolean);
-  const users = erpStore.getUsers();
+  const activeIdentity = String(
+    window.sessionStorage.getItem("restocash_auth_user") ||
+      window.localStorage.getItem("restocash_auth_user") ||
+      erpStore.getState()?.currentUser ||
+      "",
+  ).trim().toLowerCase();
+  if (!activeIdentity) return null;
 
-  // Try identities in priority order instead of combining them into one broad set.
-  // This prevents an old remembered account from winning over the current session.
-  for (const identity of identities) {
-    const base = identity.includes("@") ? identity.split("@")[0] : identity;
-    const match = users.find((candidate: any) => {
-      const username = String(candidate?.username || "").trim().toLowerCase();
-      const email = String(candidate?.email || "").trim().toLowerCase();
-      const id = String(candidate?.id || "").trim().toLowerCase();
-      return (
-        username === identity ||
-        email === identity ||
-        id === identity ||
-        username === base ||
-        (email && email.split("@")[0] === base)
-      );
-    });
-    if (match) return match;
-  }
-  return null;
+  // Only the highest-priority active identity may authorize a sync. If it cannot
+  // be resolved locally, do not fall back to a remembered or stale store account.
+  return selectDirectoryUserByIdentity(erpStore.getUsers(), activeIdentity);
 }
 
 const SYNC_ADMIN_USERNAME_ALIASES = new Set([
@@ -79,12 +63,13 @@ async function sessionMatchesActiveLocalUser(
   const cloudId = String(session.user.id || "").trim().toLowerCase();
   const cloudEmail = String(session.user.email || "").trim().toLowerCase();
 
-  if (
-    (!!localId && localId === cloudId) ||
-    (!!localEmail && localEmail === cloudEmail)
-  ) {
-    return true;
-  }
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const bothIdsAreStableUuids = uuidPattern.test(localId) && uuidPattern.test(cloudId);
+
+  // Different Auth UUIDs identify different accounts, even when legacy rows share an email.
+  if (bothIdsAreStableUuids) return localId === cloudId;
+  if (localId && localId === cloudId) return true;
+  if (localEmail && cloudEmail && localEmail === cloudEmail) return true;
 
   if (!resolveCentralSyncGatewayUrl() || !isNavigatorOnline()) return null;
   try {
@@ -147,9 +132,29 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
   const localUser = findActiveLocalUserForCloudSync();
 
   if (existingSession?.user?.id) {
-    const sessionMatch = localUser
-      ? await sessionMatchesActiveLocalUser(existingSession, localUser)
-      : true;
+    if (!localUser) {
+      const activeIdentity = String(
+        typeof window !== "undefined"
+          ? window.sessionStorage.getItem("restocash_auth_user") ||
+              window.localStorage.getItem("restocash_auth_user") ||
+              erpStore.getState()?.currentUser ||
+              ""
+          : "",
+      ).trim().toLowerCase();
+      if (!activeIdentity) return existingSession;
+      const activeBase = activeIdentity.includes("@") ? activeIdentity.split("@")[0] : activeIdentity;
+      const cloudId = String(existingSession.user.id || "").trim().toLowerCase();
+      const cloudEmail = String(existingSession.user.email || "").trim().toLowerCase();
+      const cloudUsername = String(
+        existingSession.user.user_metadata?.username || cloudEmail.split("@")[0] || "",
+      ).trim().toLowerCase();
+      if (activeIdentity === cloudId || activeIdentity === cloudEmail || activeBase === cloudUsername) {
+        return existingSession;
+      }
+      // A signed-in session cannot authorize another local identity when its Users row is missing.
+      return null;
+    }
+    const sessionMatch = await sessionMatchesActiveLocalUser(existingSession, localUser);
     if (sessionMatch === true) return existingSession;
     if (sessionMatch === null) return null;
     // Sign out only after Vercel has positively confirmed that this is another user.
@@ -384,6 +389,61 @@ function extractRecordTimestamp(item: any): number {
   }
   const parsed = new Date(candidate).getTime();
   return Number.isFinite(parsed) ? parsed : 0;
+}
+
+const TIMESTAMP_ORDERED_SYNC_COLLECTIONS = [
+  "vouchers",
+  "treasuryTransactions",
+  "journalEntries",
+  "employeeCustodies",
+  "attendance",
+  "loans",
+  "payrolls",
+  "restaurantShifts",
+  "restaurantRefundRecords",
+  "orders",
+  "localOrders",
+  "sales_invoices",
+  "salesInvoices",
+  "parkShifts",
+  "parkTicketTransactions",
+  "gateScanLogs",
+  "reservations",
+  "purchaseOrders",
+  "purchaseInvoices",
+  "inventoryDocuments",
+  "reconciliations",
+  "warehouseTransfers",
+  "warehouseTransactions",
+  "mallPayments",
+  "mallGardenRevenues",
+  "mallGardenExpenses",
+  "mallTerminatedContractsArchive",
+  "auditLogs",
+] as const;
+
+/** Sort chronological activity lists newest-first without changing equal-time order. */
+export function sortTimestampedRecordsNewestFirst<T>(records: readonly T[]): T[] {
+  return records
+    .map((record, originalIndex) => ({
+      record,
+      originalIndex,
+      timestamp: extractRecordTimestamp(record),
+    }))
+    .sort((left, right) => {
+      const timestampDifference = right.timestamp - left.timestamp;
+      return timestampDifference || left.originalIndex - right.originalIndex;
+    })
+    .map(({ record }) => record);
+}
+
+function sortTimestampOrderedStateCollections(state: Record<string, any>): void {
+  if (!state || typeof state !== "object") return;
+  for (const collection of TIMESTAMP_ORDERED_SYNC_COLLECTIONS) {
+    if (Array.isArray(state[collection])) {
+      state[collection] = sortTimestampedRecordsNewestFirst(state[collection]);
+    }
+  }
 }
 
 function mergeDeletedEntitiesMap(
@@ -1599,6 +1659,7 @@ export function applyIncomingErpPayload(
       menuRecipes: mergedMenuRecipes,
     };
 
+    sortTimestampOrderedStateCollections(nextState);
     erpStore.state = nextState;
     if (typeof erpStore.recalculateAccountBalances === "function") {
       erpStore.recalculateAccountBalances();
@@ -2342,6 +2403,11 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
       state.customVoucherCategories = Array.from(seen.values());
     }
 
+    sortTimestampOrderedStateCollections(state);
+    if (localOrders !== null) {
+      localOrders = sortTimestampedRecordsNewestFirst(localOrders);
+    }
+
     if (touchedFinancial && typeof erpStore.recalculateAccountBalances === "function") {
       erpStore.recalculateAccountBalances();
     }
@@ -2987,7 +3053,7 @@ async function performCloudSync(options?: { manual?: boolean }) {
         // 3. Push durable outbox in bounded delta batches (NEVER full snapshot)
         const pushedEntityTypes = new Set<string>();
         let pushRevision = Math.max(serverRevision, getServerSyncMetadata().revision);
-        let pushFailed: { conflict?: boolean; reason?: string } | null = null;
+        let pushFailed: { conflict?: boolean; retryable?: boolean; reason?: string } | null = null;
 
         while (getOutboxCount() > 0) {
           const batch = getOutboxChanges();
@@ -3166,7 +3232,11 @@ async function performCloudSync(options?: { manual?: boolean }) {
               pushFailed = { conflict: true, reason: "conflict-bootstrap-failed" };
               break;
             }
-            pushFailed = { conflict: pushRes.conflict, reason: pushRes.reason || pushRes.error };
+            pushFailed = {
+              conflict: pushRes.conflict,
+              retryable: Boolean(pushRes.retryable),
+              reason: pushRes.reason || pushRes.error,
+            };
             break;
           }
         }
@@ -3225,16 +3295,23 @@ async function performCloudSync(options?: { manual?: boolean }) {
           };
         }
 
-        if (pushFailed && !didPushDelta) {
+        if (pushFailed) {
           setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
           emitSyncStatusChanged();
           return {
             ok: false,
             syncFailed: true,
+            partialSync: didPushDelta,
+            didPush: didPushDelta,
+            retryable: Boolean(pushFailed.retryable),
             conflict: Boolean(pushFailed.conflict),
-            message: pushFailed.conflict
-              ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
-              : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
+            message: pushFailed.retryable
+              ? "هناك جهاز آخر ينفذ المزامنة الآن. احتفظنا بالحركات المتبقية محليًا وسنعيد المحاولة تلقائيًا."
+              : pushFailed.conflict
+                ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
+                : didPushDelta
+                  ? "تم تأكيد بعض الحركات فقط. بقيت حركات أخرى محفوظة محليًا ولم نعلن اكتمال المزامنة."
+                  : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
             mode: getAppSyncStatus().mode,
             usersCount: erpStore.getUsers().length,
             employeesCount: (erpStore.getState().employees || []).length,

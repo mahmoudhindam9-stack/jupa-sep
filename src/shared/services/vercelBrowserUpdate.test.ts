@@ -45,11 +45,12 @@ describe("Vercel browser updater deployment verification", () => {
     expect(viteConfig).not.toContain("https://juba-aug.vercel.app");
   });
 
-  it("runs GitHub update checks from the single data-sync button and removes the global banner", () => {
+  it("keeps the data-sync button on the Vercel gateway only and removes the global update banner", () => {
     const navbar = fs.readFileSync("src/components/navigation/AppMainNavbar.tsx", "utf8");
     const adminShell = fs.readFileSync("src/routes/admin.tsx", "utf8");
-    expect(navbar).toContain("githubUpdateService.checkForUpdates(true)");
-    expect(navbar).toContain("githubUpdateService.performUpdate()");
+    expect(navbar).toContain("syncNowWithCloud({ manual: true })");
+    expect(navbar).not.toContain("githubUpdateService.checkForUpdates(true)");
+    expect(navbar).not.toContain("githubUpdateService.performUpdate()");
     expect(navbar).toContain('<span>{isAr ? "مزامنة" : "Sync"}</span>');
     expect(adminShell).not.toContain("GitHubUpdateBanner");
   });

@@ -138,6 +138,7 @@ export interface GatewayDeltaPullResponse {
 export interface GatewayDeltaPushResponse {
   ok: boolean;
   gatewayUnavailable?: boolean;
+  retryable?: boolean;
   duplicate?: boolean;
   conflict?: boolean;
   requiresBootstrap?: boolean;
@@ -1224,6 +1225,7 @@ export async function pushDeltasViaCentralSyncGateway(params: {
     return {
       ok: false,
       conflict: resp.status === 409 || Boolean(data?.conflict),
+      retryable: resp.status === 429 || Boolean(data?.retryable),
       requiresBootstrap: Boolean(data?.requiresBootstrap),
       conflicts: Array.isArray(data?.conflicts) ? data.conflicts : [],
       rejectedChanges: Array.isArray(data?.rejectedChanges) ? data.rejectedChanges : [],

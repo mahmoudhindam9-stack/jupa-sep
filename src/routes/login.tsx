@@ -11,6 +11,7 @@ import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { isFirstAdminAliasUser, isMahmoudHendamName } from "@/shared/services/erpDefaults";
 import { erpStore, SystemUser, ROOT_DEFAULT_ADMIN, type UserPermission } from "@/shared/services/erpStore";
+import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { authService } from "@/features/auth/services/authService";
 import { isSupabaseAuthUnavailable } from "@/features/auth/services/authErrors";
 import { verifyOfflineUserPassword } from "@/features/auth/services/offlineLogin";
@@ -133,27 +134,7 @@ function findMatchingLocalUser(
     .replace(/ة/g, "ه");
   const digitsOnly = normalized.replace(/\D/g, "");
 
-  const exactMatch = directoryUsers.find((user) => {
-    const storedUsername = String(user.username || "")
-      .trim()
-      .toLowerCase();
-    const storedEmail = String(user.email || "")
-      .trim()
-      .toLowerCase();
-    const storedCode = String(user.employee_code || "")
-      .trim()
-      .toLowerCase();
-    return (
-      storedUsername === normalized ||
-      storedUsername === inputBaseUsername ||
-      (Boolean(storedCode) && storedCode === normalized) ||
-      (Boolean(storedEmail) && storedEmail === normalized) ||
-      (Boolean(storedEmail) && storedEmail.split("@")[0] === inputBaseUsername) ||
-      `${storedUsername}@restocash.com` === normalized ||
-      `${storedUsername}@restocash.local` === normalized ||
-      `${storedUsername}@juba.com` === normalized
-    );
-  });
+  const exactMatch = selectDirectoryUserByIdentity(directoryUsers, normalized);
 
   if (exactMatch) return exactMatch;
 
@@ -464,10 +445,11 @@ function LoginPage() {
     }
 
     const redirectTo = safeInternalRedirect(params.get("redirect"));
+    // The active tab session always outranks the remembered account on this device.
     const storedLocalUser =
-      localStorage.getItem("restocash_auth_user") || sessionStorage.getItem("restocash_auth_user");
+      sessionStorage.getItem("restocash_auth_user") || localStorage.getItem("restocash_auth_user");
     const storedRole =
-      localStorage.getItem("restocash_user_role") || sessionStorage.getItem("restocash_user_role");
+      sessionStorage.getItem("restocash_user_role") || localStorage.getItem("restocash_user_role");
 
     const checkStoredLocalSession = () => {
       if (!storedLocalUser) return false;
@@ -929,10 +911,15 @@ function LoginPage() {
               )
                 .trim()
                 .toLowerCase();
-              const sameIdentity =
-                sessionEmail === activeEmail.toLowerCase() ||
-                sessionUname === activeUsername ||
-                String(existingCloudSession.user.id) === String(foundUser.id);
+              const localId = String(foundUser.id || "").trim().toLowerCase();
+              const cloudId = String(existingCloudSession.user.id || "").trim().toLowerCase();
+              const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+              const bothIdsAreStableUuids = uuidPattern.test(localId) && uuidPattern.test(cloudId);
+              const sameIdentity = bothIdsAreStableUuids
+                ? localId === cloudId
+                : sessionEmail === activeEmail.toLowerCase() ||
+                  sessionUname === activeUsername ||
+                  (!!localId && localId === cloudId);
               if (!sameIdentity) {
                 await supabase.auth.signOut().catch(() => undefined);
               }

@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { erpStore, SystemUser, type UserPermission } from "@/shared/services/erpStore";
+import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { authService } from "@/features/auth/services/authService";
 import {
   normalizeManagedDigits,
@@ -39,11 +40,7 @@ function safeInternalRedirect(value: string | null): string {
 
 async function signInHostedUser(username: string, password: string) {
   const normalized = username.trim().toLowerCase();
-  const matchedLocalUser = localLoginUsers().find((u) => {
-    const uName = String(u.username || "").trim().toLowerCase();
-    const uEmail = String(u.email || "").trim().toLowerCase();
-    return uName === normalized || (Boolean(uEmail) && uEmail === normalized);
-  });
+  const matchedLocalUser = selectDirectoryUserByIdentity(localLoginUsers(), normalized);
 
   const candidates = normalized.includes("@")
     ? [
@@ -367,22 +364,7 @@ export function LoginView() {
     const inputBaseUsername = normalizedUsername.includes("@")
       ? normalizedUsername.split("@")[0]
       : normalizedUsername;
-    const foundUser = directoryUsers.find((user) => {
-      const storedUsername = String(user.username || "")
-        .trim()
-        .toLowerCase();
-      const storedEmail = String(user.email || "")
-        .trim()
-        .toLowerCase();
-      return (
-        storedUsername === normalizedUsername ||
-        storedUsername === inputBaseUsername ||
-        (Boolean(storedEmail) && storedEmail === normalizedUsername) ||
-        `${storedUsername}@restocash.com` === normalizedUsername ||
-        `${storedUsername}@restocash.local` === normalizedUsername ||
-        `${storedUsername}@juba.com` === normalizedUsername
-      );
-    });
+    const foundUser = selectDirectoryUserByIdentity(directoryUsers, normalizedUsername);
 
     const tryLocalDirectoryLogin = (): boolean => {
       const storedPassword = String(foundUser?.password || "").trim();

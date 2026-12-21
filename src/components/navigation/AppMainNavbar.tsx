@@ -21,7 +21,6 @@ import { RestocashLogo } from "@/components/RestocashLogo";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { CurrencySwitcher } from "@/components/CurrencySwitcher";
-import { githubUpdateService } from "@/shared/services/githubUpdateService";
 import { useSettings, type Currency } from "@/hooks/use-settings";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -121,37 +120,10 @@ export function AppMainNavbar({
         ? `تم إرسال التغييرات إلى بوابة Vercel وتأكيد حفظها في قاعدة البيانات المركزية، ومزامنتها مع الأجهزة المتصلة (${result.usersCount} مستخدم، ${result.employeesCount} موظف).`
         : `Changes were sent through the Vercel gateway, confirmed in the central database, and synced with connected devices (${result.usersCount} users, ${result.employeesCount} employees).`;
 
-      // The same button also checks the GitHub release. Desktop builds use their
-      // verified local updater; Vercel browsers reload only after the correct
-      // jupa-sep deployment metadata confirms the release is live.
-      let updateMessage = "";
-      try {
-        const updateInfo = await githubUpdateService.checkForUpdates(true);
-        if (updateInfo.hasUpdate || updateInfo.deploymentPending || updateInfo.deploymentStatusUnknown) {
-          const updateResult = await githubUpdateService.performUpdate();
-          if (updateResult.success) {
-            toast({
-              title: isAr ? "تمت مزامنة البيانات وتحديث التطبيق" : "Data synced and app updated",
-              description: updateResult.message,
-            });
-            return;
-          }
-          updateMessage = updateResult.message;
-        } else if (updateInfo.error) {
-          updateMessage = updateInfo.error;
-        }
-      } catch (updateError: any) {
-        updateMessage =
-          updateError?.message ||
-          (isAr ? "تعذر التحقق من تحديثات GitHub." : "Could not check GitHub updates.");
-      }
-
       toast({
         title: isAr ? "تمت مزامنة البيانات" : "Data sync completed",
-        description: updateMessage
-          ? `${dataSyncMessage} ${updateMessage}`
-          : dataSyncMessage,
-        variant: updateMessage ? "default" : "default",
+        description: dataSyncMessage,
+        variant: "default",
       });
     } catch (err: any) {
       toast({
