@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import syncHandler from "../../../api/sync";
@@ -1932,5 +1933,184 @@ describe("merged chronological list ordering", () => {
       "first",
       "second",
     ]);
+  });
+});
+
+
+describe("user identity reconciliation deltas", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    erpStore.state = erpStore.getDefaultState();
+    clearEntityHashBaseline();
+    clearOutboxChanges();
+  });
+
+  it("preserves a cached password across an authoritative bootstrap from a legacy ID to its Auth UUID", () => {
+    const legacyUser = {
+      id: "u-legacy-gohn",
+      username: "gohn",
+      email: "gohn@restocash.com",
+      password: "cached-local-password",
+      password_changed_at: "2026-12-20T10:00:00.000Z",
+      updated_at: "2026-12-20T10:00:00.000Z",
+    };
+    erpStore.state = { ...erpStore.getDefaultState(), users: [legacyUser], deletedEntities: {} };
+
+    const applied = applyIncomingErpPayload({
+      ...erpStore.getDefaultState(),
+      _updatedAt: Date.now() + 1,
+      users: [{
+        id: "441fda29-4914-4f26-952e-7ba3aaa8eb77",
+        username: "gohn",
+        email: "gohn@restocash.com",
+        updated_at: "2026-12-21T07:58:31.756Z",
+      }],
+      deletedEntities: {
+        users: { "u-legacy-gohn": Date.now() + 1 },
+      },
+    });
+
+    expect(applied).toBe(true);
+    expect(erpStore.state.users).toHaveLength(1);
+    expect(erpStore.state.users[0].id).toBe("441fda29-4914-4f26-952e-7ba3aaa8eb77");
+    expect(erpStore.state.users[0].password).toBe("cached-local-password");
+    expect(erpStore.state.users[0].password_changed_at).toBe("2026-12-20T10:00:00.000Z");
+  });
+
+  it("removes a legacy user ID, collapses duplicate Auth UUID rows, and clears a reactivated username tombstone", () => {
+    localStorage.setItem("restocash_deleted_usernames_v1", JSON.stringify(["gamal", "hesham"]));
+    erpStore.state.users = [
+      {
+        id: "u-legacy-gohn",
+        username: "gohn",
+        email: "gohn@restocash.com",
+        password: "cached-local-password",
+        updated_at: "2026-12-20T10:00:00.000Z",
+      },
+      {
+        id: "441fda29-4914-4f26-952e-7ba3aaa8eb77",
+        username: "gohn",
+        email: "gohn@restocash.com",
+        updated_at: "2026-12-21T07:58:31.756Z",
+      },
+      {
+        id: "d9c60a76-93c5-451f-919b-e230e96d21f6",
+        username: "bfransis",
+        email: "bfransias@restocash.com",
+        updated_at: "2026-12-20T22:55:25.000Z",
+      },
+      {
+        id: "d9c60a76-93c5-451f-919b-e230e96d21f6",
+        username: "bfransias",
+        email: "lil.bone79@gmail.com",
+        updated_at: "2026-12-20T22:55:27.000Z",
+      },
+    ];
+
+    const applied = applyIncomingDeltaChanges([
+      {
+        changeId: "reconcile-delete-legacy-gohn",
+        deviceId: "cloud-reconcile",
+        entityType: "users",
+        entityId: "u-legacy-gohn",
+        operation: "delete",
+        payload: { deletedAt: Date.parse("2026-12-21T11:00:00.000Z") },
+        timestamp: "2026-12-21T11:00:00.000Z",
+        revision: 1,
+      },
+      {
+        changeId: "reconcile-upsert-canonical-gohn",
+        deviceId: "cloud-reconcile",
+        entityType: "users",
+        entityId: "441fda29-4914-4f26-952e-7ba3aaa8eb77",
+        operation: "upsert",
+        payload: {
+          id: "441fda29-4914-4f26-952e-7ba3aaa8eb77",
+          username: "gohn",
+          email: "gohn@restocash.com",
+          updated_at: "2026-12-21T11:30:00.000Z",
+        },
+        timestamp: "2026-12-21T11:00:00.000Z",
+        revision: 2,
+      },
+      {
+        changeId: "reconcile-upsert-bfransias",
+        deviceId: "cloud-reconcile",
+        entityType: "users",
+        entityId: "d9c60a76-93c5-451f-919b-e230e96d21f6",
+        operation: "upsert",
+        payload: {
+          id: "d9c60a76-93c5-451f-919b-e230e96d21f6",
+          username: "bfransias",
+          email: "lil.bone79@gmail.com",
+          updated_at: "2026-12-20T22:55:27.000Z",
+        },
+        timestamp: "2026-12-21T11:00:00.000Z",
+        revision: 3,
+      },
+      {
+        changeId: "reconcile-reactivate-gamal",
+        deviceId: "cloud-reconcile",
+        entityType: "deletedUsernames",
+        entityId: "gamal",
+        operation: "delete",
+        payload: [],
+        timestamp: "2026-12-21T11:00:00.000Z",
+        revision: 4,
+      },
+    ]);
+
+    expect(applied.applied).toBe(true);
+    expect(erpStore.state.users.some((user: any) => user.id === "u-legacy-gohn")).toBe(false);
+    expect(erpStore.state.users.filter((user: any) =>
+      user.id === "d9c60a76-93c5-451f-919b-e230e96d21f6",
+    )).toHaveLength(1);
+    expect(erpStore.state.users.find((user: any) => user.id === "d9c60a76-93c5-451f-919b-e230e96d21f6")?.username)
+      .toBe("bfransias");
+    expect(erpStore.state.users.find((user: any) => user.id === "441fda29-4914-4f26-952e-7ba3aaa8eb77")?.password)
+      .toBe("cached-local-password");
+    expect(JSON.parse(localStorage.getItem("restocash_deleted_usernames_v1") || "[]"))
+      .toEqual(["hesham"]);
+  });
+});
+
+
+describe("server-side user reconciliation migration safeguards", () => {
+  it("rejects stale records before accepted-ID, revision, and delta-log bookkeeping", () => {
+    const migration = readFileSync(
+      "supabase/migrations/20261221110228_fix_user_identity_delta_conflict_reconciliation.sql",
+      "utf8",
+    );
+    const conflictCheck = migration.indexOf("IF v_record_conflicted THEN");
+    const outerAccept = migration.indexOf("v_accepted_ids := v_accepted_ids || to_jsonb(v_change_id)", conflictCheck);
+    const revisionBump = migration.indexOf("v_next_rev := v_next_rev + 1", conflictCheck);
+    const deltaAppend = migration.indexOf("v_new_entries := v_new_entries || jsonb_build_array", conflictCheck);
+
+    expect(migration).toContain("v_record_conflicted boolean := false");
+    expect(migration).toContain("v_record_conflicted := true");
+    expect(conflictCheck).toBeGreaterThan(-1);
+    expect(outerAccept).toBeGreaterThan(conflictCheck);
+    expect(revisionBump).toBeGreaterThan(conflictCheck);
+    expect(deltaAppend).toBeGreaterThan(conflictCheck);
+    expect(migration.match(/DO \$reconcile\$/g) || []).toHaveLength(1);
+    expect(migration).not.toContain("\\d");
+    expect(migration).not.toContain("\\.");
+    expect(migration).toContain("PERFORM set_config('app.erp_sync_delta_apply', 'on', true)");
+  });
+
+  it("reconciles only the reviewed legacy identity and preserves Auth, profiles, and HR tables", () => {
+    const migration = readFileSync(
+      "supabase/migrations/20261221110228_fix_user_identity_delta_conflict_reconciliation.sql",
+      "utf8",
+    );
+
+    expect(migration).toContain("u-1797839911755");
+    expect(migration).toContain("441fda29-4914-4f26-952e-7ba3aaa8eb77");
+    expect(migration).toContain("a.deleted_at IS NULL");
+    expect(migration).toContain("public.profiles");
+    expect(migration).toContain("v_directory_state -> 'employees' IS DISTINCT FROM v_directory_employees");
+    expect(migration).not.toContain("DELETE FROM auth.users");
+    expect(migration).not.toContain("DELETE FROM public.profiles");
+    expect(migration).not.toContain("UPDATE public.employees");
   });
 });

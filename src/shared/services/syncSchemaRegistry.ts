@@ -434,8 +434,8 @@ export const SYNC_COLLECTION_REGISTRY: Readonly<Record<string, SyncCollectionSpe
   },
   deletedUsernames: {
     kind: "string_set",
-    allowedOperations: ["set"],
-    description: "Deleted username tombstones",
+    allowedOperations: ["set", "delete"],
+    description: "Deleted username tombstones with explicit reactivation support",
   },
 });
 

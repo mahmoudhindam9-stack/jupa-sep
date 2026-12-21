@@ -15,6 +15,7 @@ import {
   addDeletedUsername,
   pushUsersDirectorySnapshotToSupabase,
   readDeletedUsernames,
+  removeDeletedUsername,
   syncPendingUserChanges,
   syncUsersDirectoryWithDatabase,
 } from "@/features/auth/services/userDirectorySync";
@@ -809,6 +810,31 @@ export function applyIncomingErpPayload(
       }
     }
 
+    const deletedUserIds = new Set<string>([
+      ...Object.keys(mergedDeletedEntities?.users || {}),
+    ]);
+    // A cloud-confirmed active Auth UUID is authoritative over an old local username
+    // tombstone. This repairs historical username rename/delete markers without
+    // reviving genuinely deleted Auth identities.
+    if (Array.isArray(incoming.users)) {
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const activeCloudNames = new Set<string>();
+      for (const user of incoming.users) {
+        const id = String(user?.id || "").trim();
+        if (!uuidPattern.test(id) || deletedUserIds.has(id) || user?.is_active === false || user?.deleted === true) {
+          continue;
+        }
+        const username = String(user?.username || "").trim().toLowerCase();
+        const email = String(user?.email || "").trim().toLowerCase();
+        if (username) activeCloudNames.add(username);
+        if (email.includes("@")) activeCloudNames.add(email.split("@")[0]);
+      }
+      for (const activeName of activeCloudNames) {
+        deletedUsernames.delete(activeName);
+        removeDeletedUsername(activeName);
+      }
+    }
+
     const deletedEmpIds = new Set<string>([
       ...LEGACY_DEFAULT_EMPLOYEE_IDS,
       ...(Array.isArray(current.deletedEmployeeIds) ? current.deletedEmployeeIds : []),
@@ -843,23 +869,62 @@ export function applyIncomingErpPayload(
     let mergedUsers = Array.isArray(current.users) ? [...current.users] : [];
     if (Array.isArray(incoming.users)) {
       const byUsername = new Map<string, any>();
+      const localCredentialByIdentity = new Map<string, any>();
+      for (const localUser of mergedUsers) {
+        const localUsername = String(localUser?.username || "").trim().toLowerCase();
+        const localEmail = String(localUser?.email || "").trim().toLowerCase();
+        const cachedPassword = String(localUser?.password || "").trim();
+        if (!localUsername || !localEmail || !cachedPassword) continue;
+        const identityKey = `${localUsername}::${localEmail}`;
+        const previous = localCredentialByIdentity.get(identityKey);
+        const previousChanged = Date.parse(String(previous?.password_changed_at || previous?.updated_at || "")) || 0;
+        const nextChanged = Date.parse(String(localUser?.password_changed_at || localUser?.updated_at || "")) || 0;
+        if (!previous || nextChanged >= previousChanged) {
+          localCredentialByIdentity.set(identityKey, {
+            password: cachedPassword,
+            password_changed_at: localUser.password_changed_at,
+            must_change_password: localUser.must_change_password,
+          });
+        }
+      }
       for (const u of mergedUsers) {
         const uname = String(u?.username || "").trim().toLowerCase();
-        if (!uname || deletedUsernames.has(uname)) continue;
+        const id = String(u?.id || "").trim();
+        if (!uname || deletedUsernames.has(uname) || (id && deletedUserIds.has(id))) continue;
         byUsername.set(uname, u);
       }
       for (const u of incoming.users) {
         const uname = String(u?.username || "").trim().toLowerCase();
-        if (!uname || deletedUsernames.has(uname)) continue;
+        const id = String(u?.id || "").trim();
+        if (!uname || deletedUsernames.has(uname) || (id && deletedUserIds.has(id))) continue;
         const existing = byUsername.get(uname);
+        const email = String(u?.email || "").trim().toLowerCase();
+        const cachedLocalCredential = email
+          ? localCredentialByIdentity.get(`${uname}::${email}`)
+          : undefined;
         const resolvedPassword =
           typeof u?.password === "string" && u.password.trim().length > 0
             ? u.password.trim()
             : typeof existing?.password === "string" && existing.password.trim().length > 0
               ? existing.password.trim()
-              : undefined;
+              : String(cachedLocalCredential?.password || "").trim() || undefined;
         if (!existing) {
-          byUsername.set(uname, resolvedPassword ? { ...u, password: resolvedPassword } : { ...u });
+          const cachedLocalFields = cachedLocalCredential
+            ? {
+                ...(cachedLocalCredential.password_changed_at
+                  ? { password_changed_at: cachedLocalCredential.password_changed_at }
+                  : {}),
+                ...(cachedLocalCredential.must_change_password !== undefined
+                  ? { must_change_password: cachedLocalCredential.must_change_password }
+                  : {}),
+              }
+            : {};
+          byUsername.set(
+            uname,
+            resolvedPassword
+              ? { ...u, ...cachedLocalFields, password: resolvedPassword }
+              : { ...u, ...cachedLocalFields },
+          );
         } else {
           const localTs = extractRecordTimestamp(existing);
           const remoteTs = extractRecordTimestamp(u);
@@ -869,9 +934,19 @@ export function applyIncomingErpPayload(
               ? existing.password
               : resolvedPassword;
           const baseRecord = remoteWins ? { ...existing, ...u } : { ...u, ...existing };
+          const cachedMustChange = existing.must_change_password ?? cachedLocalCredential?.must_change_password;
           byUsername.set(
             uname,
-            nextPwd ? { ...baseRecord, password: nextPwd } : baseRecord,
+            nextPwd
+              ? {
+                  ...baseRecord,
+                  password: nextPwd,
+                  ...(baseRecord.password_changed_at || cachedLocalCredential?.password_changed_at
+                    ? { password_changed_at: baseRecord.password_changed_at || cachedLocalCredential?.password_changed_at }
+                    : {}),
+                  ...(cachedMustChange !== undefined ? { must_change_password: cachedMustChange } : {}),
+                }
+              : baseRecord,
           );
         }
       }
@@ -2187,6 +2262,11 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
   let touchedFinancial = false;
   let touchedOrders = false;
   let touchedWarehouse = false;
+  const deletedLegacyUserCredentials = new Map<string, {
+    password: string;
+    password_changed_at?: string;
+    must_change_password?: boolean;
+  }>();
 
   isApplyingRemoteState = true;
   try {
@@ -2284,8 +2364,26 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         } else if (entityType === "paidCashierIds") {
           tableOrdersStore.applyRemoteClearedBeforeTs(undefined, undefined, incomingArr);
         } else if (entityType === "deletedUsernames") {
-          for (const uname of incomingArr) {
-            if (uname) addDeletedUsername(String(uname));
+          if (operation === "delete") {
+            const deletedName = String(entityId || "").trim().toLowerCase();
+            if (deletedName) {
+              removeDeletedUsername(deletedName);
+              state.deletedUsernames = (Array.isArray(state.deletedUsernames) ? state.deletedUsernames : [])
+                .filter((uname: any) => String(uname || "").trim().toLowerCase() !== deletedName);
+            }
+          } else {
+            const mergedNames = new Set<string>(
+              (Array.isArray(state.deletedUsernames) ? state.deletedUsernames : [])
+                .map((uname: any) => String(uname || "").trim().toLowerCase())
+                .filter(Boolean),
+            );
+            for (const uname of incomingArr) {
+              const normalized = String(uname || "").trim().toLowerCase();
+              if (!normalized) continue;
+              addDeletedUsername(normalized);
+              mergedNames.add(normalized);
+            }
+            state.deletedUsernames = Array.from(mergedNames);
           }
         } else {
           const cur = new Set<string>([
@@ -2383,6 +2481,45 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         const delTs = Number(payload?.deletedAt || Date.parse(chg.timestamp) || Date.now());
         colDeleted[entityId] = Math.max(Number(colDeleted[entityId] || 0), delTs);
         state.deletedEntities[entityType] = colDeleted;
+
+        if (entityType === "users") {
+          const removedUser = list.find((item: any) => String(item?.id || "") === entityId);
+          const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          const removedId = String(removedUser?.id || "").trim();
+          const removedUsername = String(removedUser?.username || "").trim().toLowerCase();
+          const removedEmail = String(removedUser?.email || "").trim().toLowerCase();
+
+          // When a temporary local ID is replaced with the Auth UUID for the same
+          // username+email, migrate its cached password locally before deleting it.
+          // Never transfer credentials across distinct UUIDs or merely similar names.
+          if (removedUser && !uuidPattern.test(removedId) && removedUsername && removedEmail) {
+            const canonicalIndex = list.findIndex((item: any) =>
+              uuidPattern.test(String(item?.id || "").trim()) &&
+              String(item?.username || "").trim().toLowerCase() === removedUsername &&
+              String(item?.email || "").trim().toLowerCase() === removedEmail
+            );
+            const credentialKey = `${removedUsername}::${removedEmail}`;
+            if (String(removedUser.password || "").trim()) {
+              deletedLegacyUserCredentials.set(credentialKey, {
+                password: String(removedUser.password),
+                password_changed_at: removedUser.password_changed_at,
+                must_change_password: removedUser.must_change_password,
+              });
+            }
+            if (canonicalIndex >= 0) {
+              const canonical = { ...list[canonicalIndex] };
+              if (!String(canonical.password || "").trim() && String(removedUser.password || "").trim()) {
+                canonical.password = removedUser.password;
+                canonical.password_changed_at = removedUser.password_changed_at || canonical.password_changed_at;
+              }
+              if (canonical.must_change_password === undefined && removedUser.must_change_password !== undefined) {
+                canonical.must_change_password = removedUser.must_change_password;
+              }
+              list[canonicalIndex] = canonical;
+            }
+          }
+        }
+
         state[entityType] = list.filter((item: any) => {
           const recId = String(item?.[idField] ?? item?.id ?? item?.code ?? item?.username ?? "");
           return recId !== entityId;
@@ -2394,7 +2531,7 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         if (existingDelTs > 0 && (!incomingTs || incomingTs <= existingDelTs)) {
           continue;
         }
-        const safePayload =
+        let safePayload =
           entityType === "users"
             ? (() => {
                 const {
@@ -2408,6 +2545,32 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
                 return rest;
               })()
             : payload;
+
+        if (entityType === "users") {
+          const payloadId = String(safePayload?.id || entityId || "").trim();
+          const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          const username = String(safePayload?.username || "").trim().toLowerCase();
+          const email = String(safePayload?.email || "").trim().toLowerCase();
+          const cachedCredential = username && email
+            ? deletedLegacyUserCredentials.get(`${username}::${email}`)
+            : undefined;
+          // A server deletion may precede the canonical UUID upsert in the same
+          // downloaded page. Transfer the old offline password only when both
+          // normalized username and email match exactly and the target is a UUID.
+          if (uuidPattern.test(payloadId) && cachedCredential && !String(safePayload.password || "").trim()) {
+            safePayload = {
+              ...safePayload,
+              password: cachedCredential.password,
+              ...(cachedCredential.password_changed_at
+                ? { password_changed_at: cachedCredential.password_changed_at }
+                : {}),
+              ...(cachedCredential.must_change_password !== undefined
+                ? { must_change_password: cachedCredential.must_change_password }
+                : {}),
+            };
+          }
+        }
+
         const idx = list.findIndex((item: any) => {
           const recId = String(item?.[idField] ?? item?.id ?? item?.code ?? item?.username ?? "");
           return recId === entityId;
@@ -2464,6 +2627,36 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
     sortTimestampOrderedStateCollections(state);
     if (localOrders !== null) {
       localOrders = sortTimestampedRecordsNewestFirst(localOrders);
+    }
+
+    if (touchedUsers && Array.isArray(state.users)) {
+      // Deltas can include historical duplicate UUID rows from older directories.
+      // Collapse only identical stable IDs, selecting the newest timestamp while
+      // preserving any locally cached password needed for offline sign-in.
+      const usersById = new Map<string, any>();
+      for (const user of state.users) {
+        if (!user || typeof user !== "object") continue;
+        const id = String(user.id || "").trim().toLowerCase();
+        const username = String(user.username || "").trim().toLowerCase();
+        const key = id ? `id:${id}` : username ? `username:${username}` : "";
+        if (!key) continue;
+        const previous = usersById.get(key);
+        if (!previous) {
+          usersById.set(key, user);
+          continue;
+        }
+        const previousTs = extractRecordTimestamp(previous);
+        const nextTs = extractRecordTimestamp(user);
+        const winner = nextTs >= previousTs ? user : previous;
+        const loser = winner === user ? previous : user;
+        const merged = { ...loser, ...winner };
+        if (!String(merged.password || "").trim() && String(loser.password || "").trim()) {
+          merged.password = loser.password;
+          merged.password_changed_at = loser.password_changed_at || merged.password_changed_at;
+        }
+        usersById.set(key, merged);
+      }
+      state.users = Array.from(usersById.values());
     }
 
     if (touchedFinancial && typeof erpStore.recalculateAccountBalances === "function") {
