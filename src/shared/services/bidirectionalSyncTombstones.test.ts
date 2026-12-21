@@ -103,6 +103,49 @@ describe("Bidirectional Multi-Device Sync & Deletion Tombstones", () => {
     expect(mergedAccounts).toHaveLength(0);
   });
 
+  it("derives a durable tombstone from a remote soft-deleted treasury before merging a newer stale local copy", () => {
+    const deletedAt = Date.now() - 60_000;
+    const staleLocalUpdatedAt = new Date(deletedAt + 30_000).toISOString();
+    const remoteDeletedUpdatedAt = new Date(deletedAt).toISOString();
+    const state = erpStore.getState() as any;
+    state.treasuries = [
+      {
+        id: "tr-legacy-remote-delete",
+        name_ar: "خزينة قديمة محذوفة من السحابة",
+        type: "cash",
+        currency: "USD",
+        balance: 0,
+        deleted: false,
+        updated_at: staleLocalUpdatedAt,
+      },
+    ];
+    state.deletedEntities = { treasuries: {}, accounts: {} };
+
+    const incoming = buildCompactErpPayload() as any;
+    incoming.treasuries = [
+      {
+        id: "tr-legacy-remote-delete",
+        name_ar: "خزينة قديمة محذوفة من السحابة",
+        type: "cash",
+        currency: "USD",
+        balance: 0,
+        deleted: true,
+        updated_at: remoteDeletedUpdatedAt,
+      },
+    ];
+    incoming.deletedEntities = { treasuries: {}, accounts: {} };
+
+    applyIncomingErpPayload(incoming);
+    const mergedState = erpStore.getState() as any;
+    expect(mergedState.deletedEntities.treasuries["tr-legacy-remote-delete"]).toBeGreaterThan(0);
+    expect(
+      mergedState.treasuries.some(
+        (treasury: any) => treasury.id === "tr-legacy-remote-delete" && !treasury.deleted,
+      ),
+    ).toBe(false);
+    expect(erpStore.getTreasuries().some((treasury) => treasury.id === "tr-legacy-remote-delete")).toBe(false);
+  });
+
   it("backfills a missing tombstone for legacy soft-deleted treasury rows before returning active safes", () => {
     const state = erpStore.getDefaultState() as any;
     const legacyDeletedTreasury = {
