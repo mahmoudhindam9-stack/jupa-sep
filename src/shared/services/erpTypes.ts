@@ -199,7 +199,13 @@ export interface CustomVoucherCategory {
 }
 
 export interface Voucher {
+  /** Immutable device-scoped internal identity; never shown as the paper number. */
   id: string;
+  /** Stable origin signature for the installation that first created this voucher. */
+  origin_device_id?: string;
+  /** Stable internal voucher code, unique across installations even if paper numbers collide. */
+  internal_code?: string;
+  /** Original locally issued paper reference; kept for audit and historical links. */
   reference_number?: string;
   expense_batch_id?: string;
   expense_batch_reference?: string;

@@ -3580,17 +3580,14 @@ async function performCloudSync(options?: { manual?: boolean }) {
         }
 
         // 3. Push durable outbox in bounded delta batches (NEVER full snapshot).
-        // Duplicate voucher references remain in the durable outbox for correction, but
-        // they must not block unrelated records behind them in the same pending queue.
+        // Paper voucher references may collide across offline devices; each voucher is
+        // independently identified by its device-scoped internal ID.
         const pushedEntityTypes = new Set<string>();
-        const deferredDuplicateVoucherChangeIds = new Set<string>();
         let pushRevision = Math.max(serverRevision, getServerSyncMetadata().revision);
         let pushFailed: { conflict?: boolean; retryable?: boolean; reason?: string } | null = null;
 
         while (getOutboxCount() > 0) {
-          const batch = getOutboxChanges().filter(
-            (change) => !deferredDuplicateVoucherChangeIds.has(String(change.changeId || "")),
-          );
+          const batch = getOutboxChanges();
           if (batch.length === 0) break;
           const currentEpoch = Number((erpStore.getState() as any)?.productionResetEpoch || localEpoch);
           const knownNumericRev = getServerSyncMetadata().revision;
@@ -3619,32 +3616,8 @@ async function performCloudSync(options?: { manual?: boolean }) {
               pushRevision = Math.max(pushRevision, Number(pushRes.revision));
             }
             const rejectedChanges = Array.isArray(pushRes.rejectedChanges) ? pushRes.rejectedChanges : [];
-            let duplicateVoucherRejections = rejectedChanges.filter(
-              (item) => String(item?.reason || "") === "duplicate-voucher-reference",
-            );
-            if (
-              duplicateVoucherRejections.length === 0 &&
-              pushRes.reason === "duplicate-voucher-reference"
-            ) {
-              // Defensive compatibility for older gateways that returned the reason
-              // without identifying each rejected change ID.
-              duplicateVoucherRejections = batch
-                .filter((change) => change.entityType === "vouchers" && change.operation === "upsert")
-                .map((change) => ({ changeId: change.changeId, reason: "duplicate-voucher-reference" }));
-            }
-            if (duplicateVoucherRejections.length > 0) {
-              for (const rejected of duplicateVoucherRejections) {
-                const changeId = String(rejected?.changeId || "");
-                if (changeId) deferredDuplicateVoucherChangeIds.add(changeId);
-              }
-              pushFailed = { reason: "duplicate-voucher-reference" };
-            }
-
-            const otherRejectedChanges = rejectedChanges.filter(
-              (item) => String(item?.reason || "") !== "duplicate-voucher-reference",
-            );
-            if (otherRejectedChanges.length > 0) {
-              const rejectedReason = String(otherRejectedChanges[0]?.reason || "server-rejected-change");
+            if (rejectedChanges.length > 0) {
+              const rejectedReason = String(rejectedChanges[0]?.reason || "server-rejected-change");
               pushFailed = {
                 reason: `delta-change-rejected:${rejectedReason}`,
               };
@@ -3704,25 +3677,12 @@ async function performCloudSync(options?: { manual?: boolean }) {
               didPullDelta = true;
             } else if (
               acceptedCount === 0 &&
-              (!pushRes.duplicateChangeIds || pushRes.duplicateChangeIds.length === 0) &&
-              duplicateVoucherRejections.length === 0
+              (!pushRes.duplicateChangeIds || pushRes.duplicateChangeIds.length === 0)
             ) {
               pushFailed = { reason: "delta-changes-rejected" };
               break;
             }
-            if (duplicateVoucherRejections.length > 0) {
-              // Accepted changes in this batch are already acknowledged by the gateway.
-              // Continue with later outbox batches while leaving only the duplicate voucher
-              // operation pending for a user to correct; never discard it automatically.
-              continue;
-            }
           } else {
-            const rejectedChanges = Array.isArray(pushRes.rejectedChanges) ? pushRes.rejectedChanges : [];
-            for (const rejected of rejectedChanges) {
-              if (String(rejected?.reason || "") !== "duplicate-voucher-reference") continue;
-              const changeId = String(rejected?.changeId || "");
-              if (changeId) deferredDuplicateVoucherChangeIds.add(changeId);
-            }
             if (pushRes.requiresBootstrap) {
               const reboot = await bootstrapViaCentralSyncGateway({
                 accessToken: session.access_token,
@@ -3885,15 +3845,13 @@ async function performCloudSync(options?: { manual?: boolean }) {
             didPush: didPushDelta,
             retryable: Boolean(pushFailed.retryable),
             conflict: Boolean(pushFailed.conflict),
-            message: pushFailed.reason === "duplicate-voucher-reference"
-              ? "رقم سند مستخدم بالفعل في سند آخر. لم نرفع هذا السند ولم نكرر حركته المالية؛ غيّر رقم السند المحلي إلى رقم غير مستخدم ثم أعد المزامنة."
-              : pushFailed.retryable
-                ? "هناك جهاز آخر ينفذ المزامنة الآن. احتفظنا بالحركات المتبقية محليًا وسنعيد المحاولة تلقائيًا."
-                : pushFailed.conflict
-                  ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
-                  : didPushDelta
-                    ? "تم تأكيد بعض الحركات فقط. بقيت حركات أخرى محفوظة محليًا ولم نعلن اكتمال المزامنة."
-                    : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
+            message: pushFailed.retryable
+              ? "هناك جهاز آخر ينفذ المزامنة الآن. احتفظنا بالحركات المتبقية محليًا وسنعيد المحاولة تلقائيًا."
+              : pushFailed.conflict
+                ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
+                : didPushDelta
+                  ? "تم تأكيد بعض الحركات فقط. بقيت حركات أخرى محفوظة محليًا ولم نعلن اكتمال المزامنة."
+                  : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
             mode: getAppSyncStatus().mode,
             usersCount: erpStore.getUsers().length,
             employeesCount: (erpStore.getState().employees || []).length,

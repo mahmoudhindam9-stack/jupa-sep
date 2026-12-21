@@ -100,6 +100,7 @@ import {
 } from "../../shared/services/aiImportUtils";
 
 import { exportSheetsToXlsx } from "../../shared/utils/financialReportDates";
+import { getVoucherDisplayReferenceNumber } from "../../shared/utils/voucherIdentity";
 
 function exportRowsToExcelCsv(filename: string, headers: string[], rows: string[][]) {
   const mappedRows = rows.map((r) => {
@@ -306,6 +307,8 @@ export function VouchersLedgerSection({
   const navigate = useNavigate();
   const [viewMode, setViewMode] = useViewMode("vouchers_ledger", "list");
   const [vouchers, setVouchers] = useState<Voucher[]>([]);
+  const getDisplayVoucherReference = (voucher: Voucher) =>
+    getVoucherDisplayReferenceNumber(voucher, vouchers);
   const [treasuries, setTreasuries] = useState<Treasury[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [mallShops, setMallShops] = useState<MallShop[]>([]);
@@ -1574,7 +1577,9 @@ export function VouchersLedgerSection({
         const matchDesc = v.description?.toLowerCase().includes(q);
         const matchCat = v.category?.toLowerCase().includes(q);
         const matchId = v.id?.toLowerCase().includes(q);
-        const matchRef = v.reference_number?.toLowerCase().includes(q);
+        const matchRef =
+          v.reference_number?.toLowerCase().includes(q) ||
+          getDisplayVoucherReference(v).toLowerCase().includes(q);
         const matchJe = v.journal_reference?.toLowerCase().includes(q);
         const matchSup = v.supplier_name?.toLowerCase().includes(q);
         const matchCust = v.customer_name?.toLowerCase().includes(q);
@@ -2101,7 +2106,7 @@ export function VouchersLedgerSection({
       const msg = buildVoucherWhatsAppMessage({
         voucherType: savedVoucher.type === "receipt" ? "receipt" : "payment",
         language: voucherLang,
-        referenceNumber: savedVoucher.reference_number,
+        referenceNumber: getDisplayVoucherReference(savedVoucher),
         entityTitle: preset.entityTitle,
         entityTitleEn: preset.entityTitleEn,
         partyName: partyDisplay,
@@ -2244,7 +2249,7 @@ export function VouchersLedgerSection({
             const treasuryObj = treasuries.find((t) => t.id === formTreasuryId);
             erpStore.createEmployeeCustody({
               voucher_id: updated.id,
-              voucher_reference: updated.reference_number,
+              voucher_reference: getDisplayVoucherReference(updated),
               employee_id: employeeObj.id,
               employee_name: employeeObj.name,
               employee_phone: effectivePhone || employeeObj.phone,
@@ -2312,7 +2317,7 @@ export function VouchersLedgerSection({
         }
 
         toast.success(
-          `تم تحديث وترحيل السند #${updated.reference_number || updated.id.substring(4, 9)} بنجاح`,
+          `تم تحديث وترحيل السند #${getDisplayVoucherReference(updated) || updated.id.substring(4, 9)} بنجاح`,
         );
         triggerVoucherWhatsApp(updated);
         setConfirmAction(null);
@@ -2390,7 +2395,7 @@ export function VouchersLedgerSection({
           const treasuryObj = treasuries.find((t) => t.id === formTreasuryId);
           createdCustody = erpStore.createEmployeeCustody({
             voucher_id: created.id,
-            voucher_reference: created.reference_number,
+            voucher_reference: getDisplayVoucherReference(created),
             employee_id: employeeObj.id,
             employee_name: employeeObj.name,
             employee_phone: effectivePhone || employeeObj.phone,
@@ -2484,7 +2489,7 @@ export function VouchersLedgerSection({
               issued_lang: activeVoucherLang,
               reservation_type: "event",
               linked_voucher_id: created.id,
-              linked_voucher_ref: created.reference_number,
+              linked_voucher_ref: getDisplayVoucherReference(created),
               linked_journal_ref: created.journal_reference,
               skipFinancialPosting: true,
             });
@@ -2500,10 +2505,10 @@ export function VouchersLedgerSection({
 
         toast.success(
           createdCustody
-            ? `تم صرف العهدة #${createdCustody.custody_number} للموظف ${employeeObj?.name} وترحيل سند الصرف #${created.reference_number} بنجاح`
+            ? `تم صرف العهدة #${createdCustody.custody_number} للموظف ${employeeObj?.name} وترحيل سند الصرف #${getDisplayVoucherReference(created)} بنجاح`
             : createdEventReservation
-              ? `تم حفظ سند القبض #${created.reference_number} وتسجيل حجز الإيفنت #${createdEventReservation.reservation_number} تلقائياً في مربع الحجوزات`
-              : `تم حفظ وترحيل ${formType === "receipt" ? "سند القبض" : "سند الصرف"} #${created.reference_number} بنجاح`,
+              ? `تم حفظ سند القبض #${getDisplayVoucherReference(created)} وتسجيل حجز الإيفنت #${createdEventReservation.reservation_number} تلقائياً في مربع الحجوزات`
+              : `تم حفظ وترحيل ${formType === "receipt" ? "سند القبض" : "سند الصرف"} #${getDisplayVoucherReference(created)} بنجاح`,
         );
         triggerVoucherWhatsApp(created);
         setConfirmAction(null);
@@ -2602,7 +2607,7 @@ export function VouchersLedgerSection({
   const handlePrintSingleVoucher = (v: Voucher) => {
     const linkedJe = getLinkedJournalEntry(v);
     const deptPreset = getVoucherDepartmentPreset(v);
-    const docRef = v.reference_number || v.id.substring(0, 10).toUpperCase();
+    const docRef = getDisplayVoucherReference(v) || v.id.substring(0, 10).toUpperCase();
     const hasPurchaseItems = Array.isArray(v.purchase_items) && v.purchase_items.length > 0;
     const hasSplitLines = Array.isArray(v.split_lines) && v.split_lines.length > 0;
 
@@ -2734,7 +2739,7 @@ export function VouchersLedgerSection({
         const dept = getVoucherDepartmentPreset(v);
         const party = v.supplier_name || v.customer_name || v.beneficiary;
         return [
-          v.reference_number || v.id.substring(4, 10).toUpperCase(),
+          getDisplayVoucherReference(v) || v.id.substring(4, 10).toUpperCase(),
           new Date(v.created_at).toLocaleDateString("ar-EG"),
           v.type === "receipt" ? "سند قبض" : "سند صرف",
           dept.entityTitle,
@@ -2774,7 +2779,7 @@ export function VouchersLedgerSection({
     const rows = filteredVouchers.map((v) => {
       const dept = getVoucherDepartmentPreset(v);
       return [
-        v.reference_number || v.id.substring(4, 10).toUpperCase(),
+        getDisplayVoucherReference(v) || v.id.substring(4, 10).toUpperCase(),
         new Date(v.created_at).toLocaleDateString("ar-EG"),
         v.type === "receipt" ? "سند قبض" : "سند صرف",
         dept.entityTitle,
@@ -3248,7 +3253,7 @@ export function VouchersLedgerSection({
             filteredVouchers.map((v) => {
               const isReceipt = v.type === "receipt";
               const dept = getVoucherDepartmentPreset(v);
-              const docRef = v.reference_number || `#${v.id.substring(4, 10).toUpperCase()}`;
+              const docRef = getDisplayVoucherReference(v) || `#${v.id.substring(4, 10).toUpperCase()}`;
               const hasPurchaseItems =
                 Array.isArray(v.purchase_items) && v.purchase_items.length > 0;
 
@@ -3510,7 +3515,7 @@ export function VouchersLedgerSection({
                     const linkedJe = getLinkedJournalEntry(v);
                     const dept = getVoucherDepartmentPreset(v);
                     const docRef =
-                      v.reference_number || `#${v.id.substring(4, 10).toUpperCase()}`;
+                      getDisplayVoucherReference(v) || `#${v.id.substring(4, 10).toUpperCase()}`;
                     const hasPurchaseItems =
                       Array.isArray(v.purchase_items) && v.purchase_items.length > 0;
 
@@ -3809,7 +3814,7 @@ export function VouchersLedgerSection({
                 </div>
                 <h3 className="text-sm sm:text-base font-black">
                   {editingVoucher
-                    ? `تعديل سند #${editingVoucher.reference_number || editingVoucher.id.substring(4, 9)}`
+                    ? `تعديل سند #${getDisplayVoucherReference(editingVoucher) || editingVoucher.id.substring(4, 9)}`
                     : wizardStep === "select_type"
                       ? "إصدار سند مالي — الخطوة 1: اختر نوع العملية"
                       : wizardStep === "currency_transfer"
@@ -3817,7 +3822,7 @@ export function VouchersLedgerSection({
                         : wizardStep === "select_dept"
                           ? `إصدار ${formType === "receipt" ? "سند قبض" : "سند صرف"} — الخطوة 2: اختر القسم المطلوب`
                           : wizardStep === "print_preview"
-                            ? `تم الحفظ والترحيل بنجاح — طباعة السند #${printedVoucherAfterPost?.reference_number || ""}`
+                            ? `تم الحفظ والترحيل بنجاح — طباعة السند #${printedVoucherAfterPost ? getDisplayVoucherReference(printedVoucherAfterPost) : ""}`
                             : `${formType === "receipt" ? "إيصال سند قبض" : "إيصال سند صرف"} — ${DEPARTMENT_PRESETS[formDepartment].entityTitle}`}
                 </h3>
               </div>
@@ -6115,7 +6120,7 @@ export function VouchersLedgerSection({
                           {printedVoucherAfterPost.type === "receipt"
                             ? "سند قبض معتمد ومرحّل"
                             : "سند صرف معتمد ومرحّل"}{" "}
-                          #{printedVoucherAfterPost.reference_number}
+                          #{getDisplayVoucherReference(printedVoucherAfterPost)}
                         </h4>
                         <span className="text-xs font-bold text-muted-foreground">
                           {new Date(printedVoucherAfterPost.created_at).toLocaleString("ar-EG")}
@@ -6260,7 +6265,7 @@ export function VouchersLedgerSection({
                             voucherType:
                               printedVoucherAfterPost.type === "receipt" ? "receipt" : "payment",
                             language: voucherLang,
-                            referenceNumber: printedVoucherAfterPost.reference_number,
+                            referenceNumber: getDisplayVoucherReference(printedVoucherAfterPost),
                             entityTitle: deptPreset.entityTitle,
                             entityTitleEn: deptPreset.entityTitleEn,
                             partyName:
@@ -6644,14 +6649,14 @@ export function VouchersLedgerSection({
                 )
                 .forEach((v) => {
                   const alreadyInJe = statementRows.some(
-                    (r) => r.ref === v.journal_reference || r.ref === v.reference_number,
+                    (r) => r.ref === v.journal_reference || r.ref === getDisplayVoucherReference(v),
                   );
                   if (!alreadyInJe) {
                     const invTotal = Number(v.invoice_total ?? v.amount ?? 0);
                     const paidNow = Number(v.amount ?? 0);
                     statementRows.push({
                       date: v.created_at.slice(0, 10),
-                      ref: v.reference_number || v.id.substring(0, 8),
+                      ref: getDisplayVoucherReference(v) || v.id.substring(0, 8),
                       description: extractManualVoucherStatement(v.description) || v.notes || "—",
                       debit: isSup ? paidNow : invTotal,
                       credit: isSup ? invTotal : paidNow,
@@ -6872,7 +6877,7 @@ export function VouchersLedgerSection({
                 <div>
                   <h3 className="text-base font-black">
                     تفاصيل القيد المحاسبي للسند #
-                    {selectedVoucherForJournal.reference_number ||
+                    {getDisplayVoucherReference(selectedVoucherForJournal) ||
                       selectedVoucherForJournal.id.substring(4, 10).toUpperCase()}
                   </h3>
                   <p className="text-xs text-slate-400">
@@ -6991,7 +6996,7 @@ export function VouchersLedgerSection({
                 <div>
                   <h3 className="text-base font-black">
                     سجل المراجعة والتدقيق التاريخي للسند #
-                    {selectedVoucherForAudit.reference_number ||
+                    {getDisplayVoucherReference(selectedVoucherForAudit) ||
                       selectedVoucherForAudit.id.substring(4, 10).toUpperCase()}
                   </h3>
                 </div>
@@ -7082,7 +7087,7 @@ export function VouchersLedgerSection({
               <RotateCcw className="w-6 h-6" />
               <h3 className="text-base font-black">
                 عكس وإلغاء الأثر المالي للسند #
-                {voucherToRevert.reference_number || voucherToRevert.id.substring(4, 9)}
+                {getDisplayVoucherReference(voucherToRevert) || voucherToRevert.id.substring(4, 9)}
               </h3>
             </div>
             <p className="text-xs text-slate-600 font-bold leading-relaxed">
@@ -7124,7 +7129,7 @@ export function VouchersLedgerSection({
               <Trash2 className="w-6 h-6" />
               <h3 className="text-base font-black">
                 حذف السند المالي #
-                {voucherToDelete.reference_number || voucherToDelete.id.substring(4, 9)}
+                {getDisplayVoucherReference(voucherToDelete) || voucherToDelete.id.substring(4, 9)}
               </h3>
             </div>
             <p className="text-xs text-slate-600 font-bold leading-relaxed">

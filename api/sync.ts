@@ -1464,94 +1464,46 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return null;
     })();
 
-    // Prefer the single-transaction PostgreSQL RPC (never transfers full global_erp_state over HTTP).
-    // A newly-added voucher can be rejected by the database uniqueness guard. Because the
-    // transaction is atomic, retry the remaining changes without only those duplicate vouchers
-    // so one invalid paper reference cannot block unrelated records in the same batch.
+    // Every paper reference is scoped to its source installation by an immutable
+    // internal voucher code. Keep the human-facing reference free to collide across
+    // offline copies; Vercel merges vouchers by their device-scoped entity IDs.
     const sanitizeDeltaChanges = (changes: IncomingDeltaChange[]) =>
-      changes.map((raw) => ({
-        ...raw,
-        payload:
+      changes.map((raw) => {
+        const payload =
           raw?.entityType && raw?.payload !== undefined
             ? sanitizeEntityPayload(String(raw.entityType), raw.payload)
-            : raw?.payload,
-      }));
-    let changesToApply = incomingChanges;
-    const duplicateVoucherRejections: Array<{ changeId: string; reason: string }> = [];
-    let applyRpc = await callSupabaseRpc(supabaseUrl, anonKey, bearer, "apply_erp_sync_deltas", {
+            : raw?.payload;
+        if (
+          raw?.entityType !== "vouchers" ||
+          raw?.operation !== "upsert" ||
+          !payload ||
+          typeof payload !== "object"
+        ) {
+          return { ...raw, payload };
+        }
+        const originDeviceId = sanitizeId(raw.deviceId || deviceId);
+        const originEntityId = sanitizeId(raw.entityId || payload.id);
+        const legacyPaperReference = String(
+          payload.reference_number ?? payload.reference ?? "",
+        ).trim();
+        return {
+          ...raw,
+          payload: {
+            ...payload,
+            ...(legacyPaperReference && !payload.reference_number
+              ? { reference_number: legacyPaperReference }
+              : {}),
+            origin_device_id: payload.origin_device_id || originDeviceId,
+            internal_code: payload.internal_code || `VCH-${originDeviceId}-${originEntityId}`,
+          },
+        };
+      });
+    const applyRpc = await callSupabaseRpc(supabaseUrl, anonKey, bearer, "apply_erp_sync_deltas", {
       p_device_id: deviceId,
       p_client_reset_epoch: clientResetEpoch,
       p_base_revision: parsedNumericBaseRev,
-      p_changes: sanitizeDeltaChanges(changesToApply),
+      p_changes: sanitizeDeltaChanges(incomingChanges),
     });
-
-    // Each failed RPC is atomic and writes nothing. Isolate the exact duplicate voucher
-    // change(s), then retry the rest. Bound retries by the original batch size.
-    for (let attempt = 0; !applyRpc.ok && !applyRpc.rpcUnavailable && attempt < incomingChanges.length; attempt += 1) {
-      const applyErrorText = typeof applyRpc.error === "string"
-        ? applyRpc.error
-        : JSON.stringify(applyRpc.error || "CLOUD_DELTA_APPLY_RPC_FAILED");
-      let applyErrorMessage = applyErrorText;
-      try {
-        const parsedError = JSON.parse(applyErrorText);
-        if (parsedError && typeof parsedError === "object") {
-          applyErrorMessage = [
-            parsedError.message,
-            parsedError.details,
-            parsedError.hint,
-            parsedError.code,
-          ].filter(Boolean).join(" ");
-        }
-      } catch {
-        // Some PostgREST/proxy errors are plain text rather than JSON.
-      }
-      if (!applyErrorMessage.includes("ERP_DUPLICATE_VOUCHER_REFERENCE")) break;
-
-      // Extract from the parsed PostgreSQL message where possible. The fallback also
-      // excludes JSON quotes/braces so a JSON-encoded error cannot corrupt the reference.
-      const match = applyErrorMessage.match(/ERP_DUPLICATE_VOUCHER_REFERENCE:\s*([^\s"'\]},;]+)/i);
-      const duplicateReference = String(match?.[1] || "").trim().toLowerCase();
-      const duplicateChanges = changesToApply.filter((change) => {
-        if (String(change?.entityType || "") !== "vouchers" || String(change?.operation || "") !== "upsert") {
-          return false;
-        }
-        const reference = String(
-          change?.payload?.reference_number ?? change?.payload?.reference ?? "",
-        ).trim().toLowerCase();
-        return !duplicateReference || reference === duplicateReference;
-      });
-      if (duplicateChanges.length === 0) break;
-
-      duplicateVoucherRejections.push(
-        ...duplicateChanges.map((change) => ({
-          changeId: sanitizeId(change?.changeId),
-          reason: "duplicate-voucher-reference",
-        })),
-      );
-      const rejectedIds = new Set(duplicateChanges.map((change) => String(change?.changeId || "")));
-      changesToApply = changesToApply.filter((change) => !rejectedIds.has(String(change?.changeId || "")));
-
-      if (changesToApply.length === 0) {
-        sendJson(res, 200, {
-          ok: true,
-          conflict: false,
-          acceptedChangeIds: [],
-          duplicateChangeIds: [],
-          rejectedChanges: duplicateVoucherRejections,
-          reason: "duplicate-voucher-reference",
-          serverTime,
-          atomicRpc: true,
-        });
-        return;
-      }
-
-      applyRpc = await callSupabaseRpc(supabaseUrl, anonKey, bearer, "apply_erp_sync_deltas", {
-        p_device_id: deviceId,
-        p_client_reset_epoch: clientResetEpoch,
-        p_base_revision: parsedNumericBaseRev,
-        p_changes: sanitizeDeltaChanges(changesToApply),
-      });
-    }
 
     if (applyRpc.ok && applyRpc.data && typeof applyRpc.data === "object") {
       const rpcData = applyRpc.data as Record<string, any>;
@@ -1563,7 +1515,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         : 0;
       const conflictCount = Array.isArray(rpcData.conflicts) ? rpcData.conflicts.length : 0;
       const serverRejectedChanges = Array.isArray(rpcData.rejectedChanges) ? rpcData.rejectedChanges : [];
-      const rejectedChanges = [...serverRejectedChanges, ...duplicateVoucherRejections];
+      const rejectedChanges = serverRejectedChanges;
       const rejectedCount = rejectedChanges.length;
       // Any record-level conflict requires the client to hydrate the current authoritative
       // snapshot before it can acknowledge the stale local outbox item.
@@ -1578,7 +1530,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         conflict: isConflict,
         conflicts: Array.isArray(rpcData.conflicts) ? rpcData.conflicts : [],
         rejectedChanges,
-        ...(duplicateVoucherRejections.length > 0 ? { reason: "duplicate-voucher-reference" } : {}),
         serverTime,
         atomicRpc: true,
       });
@@ -1590,21 +1541,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         ok: false,
         conflict: applyRpc.status === 409,
         error: applyRpc.error || "CLOUD_DELTA_APPLY_RPC_FAILED",
-        rejectedChanges: duplicateVoucherRejections,
-        ...(duplicateVoucherRejections.length > 0 ? { reason: "duplicate-voucher-reference" } : {}),
-        serverTime,
-      });
-      return;
-    }
-
-    if (applyRpc.rpcUnavailable && duplicateVoucherRejections.length > 0) {
-      // The atomic RPC was available for the original request, so never fall back to a
-      // legacy full-state write after isolating a duplicate voucher.
-      sendJson(res, 502, {
-        ok: false,
-        error: applyRpc.error || "CLOUD_DELTA_RPC_UNAVAILABLE_AFTER_VOUCHER_ISOLATION",
-        rejectedChanges: duplicateVoucherRejections,
-        reason: "duplicate-voucher-reference",
         serverTime,
       });
       return;
