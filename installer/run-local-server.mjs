@@ -1863,6 +1863,19 @@ function handleHttpRequest(req, res) {
     return;
   }
 
+  if (urlPath === "/api/scanner/devices" || urlPath === "/api/scanner/scan") {
+    // Physical scanners belong to the desktop running this local service. Do not
+    // expose WIA/SANE device enumeration or scan capture through the shared LAN server.
+    if (remoteIp !== "127.0.0.1" && remoteIp !== "::1") {
+      res.writeHead(403, {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(JSON.stringify({ ok: false, reason: "local_only", message: "Scanner access is available only on this desktop." }));
+      return;
+    }
+  }
+
   if (urlPath === "/api/scanner/devices" && req.method === "GET") {
     listConnectedScanners().then((result) => {
       res.writeHead(200, {
@@ -1875,7 +1888,7 @@ function handleHttpRequest(req, res) {
   }
 
   if (urlPath === "/api/scanner/scan" && req.method === "POST") {
-    readJsonBody(req)
+    readJsonBody(req, 4096)
       .then((body) => scanFromPhysicalScanner(body || {}))
       .then((result) => {
         res.writeHead(200, {

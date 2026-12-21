@@ -29,6 +29,8 @@ export interface TreasuryAccount {
   is_open: boolean;
   opening_balance: number;
   available_balance?: number;
+  balance_usd?: number;
+  currency_balances?: Record<string, number>;
   responsible_employee?: string;
   status?: "active" | "inactive" | "closed";
   deleted?: boolean;

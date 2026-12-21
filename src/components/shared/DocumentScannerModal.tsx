@@ -72,6 +72,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [devices, setDevices] = useState<ScannerDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState("");
+  const [isDetectingScanners, setIsDetectingScanners] = useState(false);
   const [scanMode, setScanMode] = useState<ScanColorMode>("color");
   const [scanDpi, setScanDpi] = useState<number>(200);
   const [isScanning, setIsScanning] = useState(false);
@@ -93,6 +94,8 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 
   pagesCountRef.current = pages.length;
   initialPagesRef.current = initialPages;
+  const selectedDeviceIdRef = useRef(selectedDeviceId);
+  selectedDeviceIdRef.current = selectedDeviceId;
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
@@ -109,6 +112,35 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
       videoRef.current.srcObject = null;
     }
     setCameraOpen(false);
+  }, []);
+
+  const refreshConnectedScanners = useCallback(async () => {
+    setIsDetectingScanners(true);
+    try {
+      const detected = await detectLocalScanners();
+      const availableDevices = Array.isArray(detected.devices) ? detected.devices : [];
+      setDevices(availableDevices);
+      setSelectedDeviceId((current) =>
+        availableDevices.some((device) => device.id === current)
+          ? current
+          : availableDevices[0]?.id || "",
+      );
+      setBridgeReason(
+        !detected.available
+          ? "no_local_bridge"
+          : availableDevices.length === 0
+            ? "no_scanner_found"
+            : null,
+      );
+      return { ...detected, devices: availableDevices };
+    } catch {
+      setDevices([]);
+      setSelectedDeviceId("");
+      setBridgeReason("no_local_bridge");
+      return { available: false, devices: [], reason: "no_local_bridge" as const };
+    } finally {
+      setIsDetectingScanners(false);
+    }
   }, []);
 
   const runPhysicalScan = useCallback(
@@ -128,7 +160,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 
       const startIdx = opts.replaceExisting ? 1 : pagesCountRef.current + 1;
       const res = await triggerHardwareScan({
-        deviceId: opts.deviceIdOverride ?? selectedDeviceId,
+        deviceId: opts.deviceIdOverride ?? selectedDeviceIdRef.current,
         mode: scanMode,
         dpi: scanDpi,
         batchAdf: Boolean(opts.batchAdf),
@@ -164,7 +196,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
         }
       }
     },
-    [isEn, scanDpi, scanMode, selectedDeviceId, stopCamera],
+    [isEn, scanDpi, scanMode, stopCamera],
   );
 
   // Initialize ONLY on open transition (false -> true) so scanned/imported pages are NEVER wiped
@@ -193,11 +225,11 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 
     let cancelled = false;
     (async () => {
-      const detected = await detectLocalScanners();
+      const detected = await refreshConnectedScanners();
       if (cancelled) return;
-      setDevices(detected.devices);
-      const firstId = detected.devices[0]?.id || "";
-      if (firstId) setSelectedDeviceId(firstId);
+      const preferredId = detected.devices.some((device) => device.id === selectedDeviceIdRef.current)
+        ? selectedDeviceIdRef.current
+        : detected.devices[0]?.id || "";
 
       if (seed.length === 0 && autoScanOnOpen) {
         if (!detected.available) {
@@ -211,7 +243,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
         await runPhysicalScan({
           replaceExisting: true,
           batchAdf: false,
-          deviceIdOverride: firstId,
+          deviceIdOverride: preferredId,
         });
       }
     })();
@@ -219,7 +251,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, autoScanOnOpen, runPhysicalScan, stopCamera]);
+  }, [open, autoScanOnOpen, refreshConnectedScanners, runPhysicalScan, stopCamera]);
 
   useEffect(() => {
     if (!open) return;
@@ -269,6 +301,32 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     setSelectedIndex(0);
     setZoomPercent(100);
     void runPhysicalScan({ replaceExisting: true, batchAdf: false });
+  };
+
+  // Retry must rediscover the physical device first. This handles scanners that were
+  // powered on or connected after the document scanner window was opened.
+  const handleRetryPhysicalScanner = async () => {
+    setPages([]);
+    setSelectedIndex(0);
+    setZoomPercent(100);
+    const detected = await refreshConnectedScanners();
+    if (!detected.available || detected.devices.length === 0) {
+      toast.error(
+        isEn
+          ? "No scanner is available through the local desktop scanner service."
+          : "لم يتم العثور على سكانر. تأكد من تشغيله وتوصيله ثم اضغط إعادة البحث.",
+      );
+      return;
+    }
+    const preferred =
+      detected.devices.find((device) => device.id === selectedDeviceId) || detected.devices[0];
+    if (!preferred) return;
+    setSelectedDeviceId(preferred.id);
+    await runPhysicalScan({
+      replaceExisting: true,
+      batchAdf: false,
+      deviceIdOverride: preferred.id,
+    });
   };
 
   // Action: إضافة ورقة لهذا الملف (Scan & append one more sheet)
@@ -552,11 +610,23 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
             className="hidden"
           />
 
-          {devices.length > 1 && (
+          <button
+            type="button"
+            disabled={isScanning || isDetectingScanners}
+            onClick={() => void refreshConnectedScanners()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-teal-600/40 bg-teal-500/10 px-2.5 text-xs font-bold text-teal-800 dark:text-teal-300 hover:bg-teal-500/20 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            title={isEn ? "Search connected scanners again" : "إعادة البحث عن أجهزة السكانر المتصلة"}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isDetectingScanners ? "animate-spin" : ""}`} />
+            <span>{isDetectingScanners ? (isEn ? "Searching..." : "جاري البحث") : isEn ? "Find Scanner" : "بحث عن السكانر"}</span>
+          </button>
+
+          {devices.length > 0 && (
             <select
               value={selectedDeviceId}
               onChange={(e) => setSelectedDeviceId(e.target.value)}
-              className="h-8 rounded-lg border border-border bg-background px-2 text-xs font-bold text-foreground"
+              disabled={isScanning}
+              className="h-8 max-w-52 rounded-lg border border-border bg-background px-2 text-xs font-bold text-foreground disabled:opacity-60"
               aria-label={isEn ? "Select scanner device" : "اختيار جهاز السكانر"}
             >
               {devices.map((d) => (
@@ -890,11 +960,16 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={handleNewFreshScan}
-                  className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-xs font-black text-white hover:bg-teal-800 cursor-pointer"
+                  onClick={() => void handleRetryPhysicalScanner()}
+                  disabled={isDetectingScanners || isScanning}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-xs font-black text-white hover:bg-teal-800 disabled:opacity-60 cursor-pointer"
                 >
-                  <ScanLine className="h-4 w-4" />
-                  <span>{isEn ? "Retry Physical Scanner" : "إعادة المسح من السكانر"}</span>
+                  {isDetectingScanners ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ScanLine className="h-4 w-4" />
+                  )}
+                  <span>{isDetectingScanners ? (isEn ? "Searching for scanner..." : "جاري البحث عن السكانر...") : isEn ? "Find and Scan" : "ابحث وابدأ المسح"}</span>
                 </button>
                 <button
                   type="button"

@@ -4205,20 +4205,30 @@ export class ERPStore {
         (this.state.treasuries || []).find(
           (treasury: any) => String(treasury?.account_code || "") === String(acc.code),
         );
-      const linkedTreasuryCurrency = String(linkedTreasury?.currency || "").toUpperCase();
-      const configuredInitialCurrency = String(
-        (acc as any).initial_balance_currency ||
-          (linkedTreasuryCurrency && linkedTreasuryCurrency !== "MULTI"
+      const linkedTreasuryCurrency = String(linkedTreasury?.currency || "").trim().toUpperCase();
+      const savedInitialCurrency = String((acc as any).initial_balance_currency || "")
+        .trim()
+        .toUpperCase();
+      // Preserve an explicitly recorded opening currency. Only legacy accounts with no
+      // opening-currency metadata inherit the currency from their linked active treasury.
+      const configuredInitialCurrency =
+        savedInitialCurrency && savedInitialCurrency !== "MULTI"
+          ? savedInitialCurrency
+          : linkedTreasuryCurrency && linkedTreasuryCurrency !== "MULTI"
             ? linkedTreasuryCurrency
-            : acc.currency || "USD"),
-      ).toUpperCase();
+            : String(acc.currency || "USD").trim().toUpperCase();
+      if (
+        (!savedInitialCurrency || savedInitialCurrency === "MULTI") &&
+        linkedTreasuryCurrency &&
+        linkedTreasuryCurrency !== "MULTI"
+      ) {
+        // Persist once so every other EXE receives the repair as an account-level delta.
+        (acc as any).initial_balance_currency = linkedTreasuryCurrency;
+      }
       const initCurr = configuredInitialCurrency === "MULTI" || !configuredInitialCurrency
         ? "USD"
         : configuredInitialCurrency;
-      // Legacy treasury accounts may already be normalized to MULTI. Recover their opening
-      // balance currency from the linked treasury exactly once, then retain it.
-      // Legacy accounts derive opening currency from their linked treasury on each recalculation.
-      // Avoid a local-only metadata mutation that would require a separate sync delta.
+      // Opening USD value uses the preserved opening currency; journal movements below use their own historical rates.
       balanceMap[acc.code] = initBal;
       currencyBalanceMap[acc.code] = {};
       if (initBal !== 0) {

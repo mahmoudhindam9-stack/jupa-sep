@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { erpStore } from "./erpStore";
+import { getTreasuryUsdEquivalent } from "@/shared/utils/treasuryBalance";
 import { getDefaultPermissionsForRole } from "./userAuthorization";
 import { calculatePosCashSettlement } from "../utils/posCashSettlement";
 
@@ -134,7 +135,7 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
 
   it("keeps an SSP treasury opening balance in SSP after repeated general-ledger recalculation", () => {
     const state = erpStore.getState() as any;
-    localStorage.setItem("app_exchange_rates", JSON.stringify({ USD: 1, SSP: 1000 }));
+    localStorage.setItem("app_exchange_rates", JSON.stringify({ USD: 1, SSP: 7600 }));
     state.treasuries = [
       {
         id: "tr-ssp-opening-currency",
@@ -182,22 +183,35 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
         total_credit: 2_637_600,
         status: "posted",
         lines: [
-          { id: "ssp-cash-credit", account_code: "13010196", debit: 0, credit: 2_637_600, currency: "SSP", rate: 1000 },
-          { id: "ssp-equity-debit", account_code: "301000", debit: 2_637_600, credit: 0, currency: "SSP", rate: 1000 },
+          { id: "ssp-cash-credit-7600", account_code: "13010196", debit: 0, credit: 1_017_600, currency: "SSP", rate: 7600 },
+          { id: "ssp-equity-debit-7600", account_code: "301000", debit: 1_017_600, credit: 0, currency: "SSP", rate: 7600 },
+          { id: "ssp-cash-credit-7700", account_code: "13010196", debit: 0, credit: 1_620_000, currency: "SSP", rate: 7700 },
+          { id: "ssp-equity-debit-7700", account_code: "301000", debit: 1_620_000, credit: 0, currency: "SSP", rate: 7700 },
         ],
       },
     ];
 
     erpStore.recalculateAccountBalances();
     let treasuryAccount = state.accounts.find((account: any) => account.code === "13010196");
+    expect(treasuryAccount.initial_balance_currency).toBe("SSP");
     expect(treasuryAccount.currency_balances).toEqual({ SSP: 2_498_900 });
     expect(treasuryAccount.balance).toBe(2_498_900);
-    expect(treasuryAccount.balance_usd).toBe(2_498.9);
+    expect(treasuryAccount.balance_usd).toBe(331.57);
+    expect(
+      getTreasuryUsdEquivalent(
+        { balance: 2_498_900, currency: "SSP", balance_usd: 331.57 },
+        () => 100,
+      ),
+    ).toBe(331.57);
 
+    // Once recorded, the original opening currency wins over a later change to the
+    // treasury's current operating currency.
+    state.treasuries[0].currency = "USD";
     erpStore.recalculateAccountBalances();
     treasuryAccount = state.accounts.find((account: any) => account.code === "13010196");
+    expect(treasuryAccount.initial_balance_currency).toBe("SSP");
     expect(treasuryAccount.currency_balances).toEqual({ SSP: 2_498_900 });
-    expect(treasuryAccount.balance_usd).toBe(2_498.9);
+    expect(treasuryAccount.balance_usd).toBe(331.57);
   });
 
   it("automatically links USD and SSP cashier wallets to their matching currency safes per department", () => {

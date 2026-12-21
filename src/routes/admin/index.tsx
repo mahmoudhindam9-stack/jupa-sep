@@ -33,6 +33,7 @@ import { AuditOperationsModal, AuditOperationsView } from "@/components/admin/Au
 import { ShiftAuditLogViewerModal } from "@/components/admin/ShiftAuditLogViewerModal";
 import { ShiftAuditLogViewer } from "@/components/admin/ShiftAuditLogViewer";
 import { TreasuryReportModal } from "@/components/admin/TreasuryReportModal";
+import { getTreasuryUsdEquivalent } from "@/shared/utils/treasuryBalance";
 import { printTreasuryMovementDocument } from "@/shared/utils/printAccountingDocument";
 import {
   UtensilsCrossed,
@@ -496,15 +497,14 @@ function AdminDashboard() {
             currentBranch.id === "all") &&
           t.type !== "bank",
       )
-      .reduce((sum, t) => {
-        const rate =
-          erpState.exchangeRates?.[t.currency] || erpStore.getExchangeRate(t.currency) || 1;
-        const baseValue =
-          t.currency === "USD" || t.currency === "MULTI"
-            ? Number(t.balance || 0)
-            : Number(t.balance || 0) / rate;
-        return sum + baseValue;
-      }, 0);
+      .reduce(
+        (sum, t) =>
+          sum +
+          getTreasuryUsdEquivalent(t, (currency) =>
+            Number(erpState.exchangeRates?.[currency] || erpStore.getExchangeRate(currency) || 1),
+          ),
+        0,
+      );
   }, [erpState.treasuries, (erpState as any).deletedEntities, currentBranch.id, erpState.exchangeRates]);
 
   const totalBankBalance = useMemo(() => {
@@ -517,15 +517,14 @@ function AdminDashboard() {
             currentBranch.id === "all") &&
           t.type === "bank",
       )
-      .reduce((sum, t) => {
-        const rate =
-          erpState.exchangeRates?.[t.currency] || erpStore.getExchangeRate(t.currency) || 1;
-        const baseValue =
-          t.currency === "USD" || t.currency === "MULTI"
-            ? Number(t.balance || 0)
-            : Number(t.balance || 0) / rate;
-        return sum + baseValue;
-      }, 0);
+      .reduce(
+        (sum, t) =>
+          sum +
+          getTreasuryUsdEquivalent(t, (currency) =>
+            Number(erpState.exchangeRates?.[currency] || erpStore.getExchangeRate(currency) || 1),
+          ),
+        0,
+      );
   }, [erpState.treasuries, (erpState as any).deletedEntities, currentBranch.id, erpState.exchangeRates]);
 
   const branchTreasuries = useMemo(() => {
