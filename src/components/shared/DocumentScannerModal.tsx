@@ -196,7 +196,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
         }
       }
     },
-    [isEn, scanDpi, scanMode, selectedDeviceId, stopCamera],
+    [isEn, scanDpi, scanMode, stopCamera],
   );
 
   // Initialize ONLY on open transition (false -> true) so scanned/imported pages are NEVER wiped
