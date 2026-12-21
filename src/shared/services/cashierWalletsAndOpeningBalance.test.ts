@@ -191,12 +191,20 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
 
     erpStore.recalculateAccountBalances();
     let treasuryAccount = state.accounts.find((account: any) => account.code === "13010196");
+    expect(treasuryAccount.initial_balance_currency).toBe("SSP");
     expect(treasuryAccount.currency_balances).toEqual({ SSP: 2_498_900 });
     expect(treasuryAccount.balance).toBe(2_498_900);
     expect(treasuryAccount.balance_usd).toBe(2_498.9);
+    expect(
+      getTreasuryUsdEquivalent(
+        { balance: 2_498_900, currency: "SSP", balance_usd: 331.57 },
+        () => 100,
+      ),
+    ).toBe(331.57);
 
     erpStore.recalculateAccountBalances();
     treasuryAccount = state.accounts.find((account: any) => account.code === "13010196");
+    expect(treasuryAccount.initial_balance_currency).toBe("SSP");
     expect(treasuryAccount.currency_balances).toEqual({ SSP: 2_498_900 });
     expect(treasuryAccount.balance_usd).toBe(2_498.9);
   });
