@@ -26,21 +26,20 @@ import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCat
 import { mergeMonotonicSyncScalar } from "./syncSchemaRegistry";
 function findActiveLocalUserForCloudSync() {
   if (typeof window === "undefined") return null;
-  // sessionStorage represents the current login even when a previous remembered
-  // account is still present in localStorage.
-  const identity = String(
-    window.sessionStorage.getItem("restocash_auth_user") ||
-      window.localStorage.getItem("restocash_auth_user") ||
-      erpStore.getState()?.currentUser ||
-      "",
-  )
-    .trim()
-    .toLowerCase();
-  if (!identity) return null;
+  const identities = [
+    window.sessionStorage.getItem("restocash_auth_user"),
+    window.localStorage.getItem("restocash_auth_user"),
+    erpStore.getState()?.currentUser,
+  ]
+    .map((value) => String(value || "").trim().toLowerCase())
+    .filter(Boolean);
+  const users = erpStore.getUsers();
 
-  const base = identity.includes("@") ? identity.split("@")[0] : identity;
-  return (
-    erpStore.getUsers().find((candidate: any) => {
+  // Try identities in priority order instead of combining them into one broad set.
+  // This prevents an old remembered account from winning over the current session.
+  for (const identity of identities) {
+    const base = identity.includes("@") ? identity.split("@")[0] : identity;
+    const match = users.find((candidate: any) => {
       const username = String(candidate?.username || "").trim().toLowerCase();
       const email = String(candidate?.email || "").trim().toLowerCase();
       const id = String(candidate?.id || "").trim().toLowerCase();
@@ -51,8 +50,10 @@ function findActiveLocalUserForCloudSync() {
         username === base ||
         (email && email.split("@")[0] === base)
       );
-    }) || null
-  );
+    });
+    if (match) return match;
+  }
+  return null;
 }
 
 const SYNC_ADMIN_USERNAME_ALIASES = new Set([
@@ -128,12 +129,11 @@ async function sessionMatchesActiveLocalUser(
     // when both the cached Users record and the UUID-bound profile are admins.
     const profileRole = String(profile.role || "").trim().toLowerCase();
     if (
-      isSyncAdminUser(localUser) &&
+      (SYNC_ADMIN_USERNAME_ALIASES.has(localUsername) ||
+        localEmail === "mahmoudhindam9@gmail.com") &&
       (profileRole === "admin" || profileRole === "super_admin") &&
       SYNC_ADMIN_USERNAME_ALIASES.has(profileUsername) &&
-      (profileEmail === "mahmoudhindam9@gmail.com" ||
-        localEmails.has(profileEmail) ||
-        SYNC_ADMIN_USERNAME_ALIASES.has(localUsername))
+      (profileEmail === "mahmoudhindam9@gmail.com" || localEmails.has(profileEmail))
     ) {
       return true;
     }
@@ -178,7 +178,10 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
 
   const username = String(localUser.username || "").trim().toLowerCase();
   const configuredEmail = String(localUser.email || "").trim().toLowerCase();
-  const isRootAdmin = isSyncAdminUser(localUser);
+  const localUsername = String(localUser.username || "").trim().toLowerCase();
+  const isRootAdmin =
+    SYNC_ADMIN_USERNAME_ALIASES.has(localUsername) ||
+    String(localUser.email || "").trim().toLowerCase() === "mahmoudhindam9@gmail.com";
   const candidates = [
     configuredEmail.includes("@") ? configuredEmail : "",
     username.includes("@") ? username : "",
