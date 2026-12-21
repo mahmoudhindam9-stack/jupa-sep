@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { buildCompactErpPayload, applyIncomingErpPayload } from "./appSync";
+import { buildCompactErpPayload, applyIncomingErpPayload, mergeById } from "./appSync";
 import { erpStore } from "./erpStore";
 import { localWarehouseStore } from "@/features/inventory/services/warehouseStore";
 
@@ -48,6 +48,120 @@ function resetFreshStoreState() {
 describe("Bidirectional Multi-Device Sync & Deletion Tombstones", () => {
   beforeEach(() => {
     resetFreshStoreState();
+  });
+
+  it("does not resurrect tombstoned treasuries or GL accounts from stale rows with later updated_at values", () => {
+    const deletedAt = Date.now() - 10_000;
+    const staleUpdatedAt = new Date(deletedAt + 5_000).toISOString();
+    const staleTreasury: Record<string, any> = {
+      id: "tr-retired-cache",
+      created_at: staleUpdatedAt,
+      updated_at: staleUpdatedAt,
+    };
+    const treasuryTombstones = { "tr-retired-cache": deletedAt };
+
+    const mergedTreasuries = mergeById(
+      [staleTreasury],
+      [],
+      new Set(),
+      undefined,
+      {
+        deletedTimestamps: treasuryTombstones,
+        preserveSoftDeleted: true,
+        requireExplicitRestore: true,
+      },
+    );
+    expect(mergedTreasuries).toHaveLength(1);
+    expect(mergedTreasuries[0].deleted).toBe(true);
+    expect(treasuryTombstones["tr-retired-cache"]).toBe(deletedAt);
+
+    const explicitlyRestoredTreasury = mergeById(
+      [{ ...staleTreasury, _syncRestoreAt: deletedAt + 20_000 }],
+      [],
+      new Set(),
+      undefined,
+      {
+        deletedTimestamps: { "tr-retired-cache": deletedAt },
+        preserveSoftDeleted: true,
+        requireExplicitRestore: true,
+      },
+    );
+    expect(explicitlyRestoredTreasury).toHaveLength(1);
+    expect((explicitlyRestoredTreasury[0] as any).deleted).not.toBe(true);
+
+    const mergedAccounts = mergeById(
+      [{ code: "13010101", created_at: staleUpdatedAt, updated_at: staleUpdatedAt }],
+      [],
+      new Set(),
+      undefined,
+      {
+        deletedTimestamps: { "13010101": deletedAt },
+        idExtractor: (account: any) => String(account?.code || ""),
+        requireExplicitRestore: true,
+      },
+    );
+    expect(mergedAccounts).toHaveLength(0);
+  });
+
+  it("derives a durable tombstone from a remote soft-deleted treasury before merging a newer stale local copy", () => {
+    const deletedAt = Date.now() - 60_000;
+    const staleLocalUpdatedAt = new Date(deletedAt + 30_000).toISOString();
+    const remoteDeletedUpdatedAt = new Date(deletedAt).toISOString();
+    const state = erpStore.getState() as any;
+    state.treasuries = [
+      {
+        id: "tr-legacy-remote-delete",
+        name_ar: "خزينة قديمة محذوفة من السحابة",
+        type: "cash",
+        currency: "USD",
+        balance: 0,
+        deleted: false,
+        updated_at: staleLocalUpdatedAt,
+      },
+    ];
+    state.deletedEntities = { treasuries: {}, accounts: {} };
+
+    const incoming = buildCompactErpPayload() as any;
+    incoming.treasuries = [
+      {
+        id: "tr-legacy-remote-delete",
+        name_ar: "خزينة قديمة محذوفة من السحابة",
+        type: "cash",
+        currency: "USD",
+        balance: 0,
+        deleted: true,
+        updated_at: remoteDeletedUpdatedAt,
+      },
+    ];
+    incoming.deletedEntities = { treasuries: {}, accounts: {} };
+
+    applyIncomingErpPayload(incoming);
+    const mergedState = erpStore.getState() as any;
+    expect(mergedState.deletedEntities.treasuries["tr-legacy-remote-delete"]).toBeGreaterThan(0);
+    expect(
+      mergedState.treasuries.some(
+        (treasury: any) => treasury.id === "tr-legacy-remote-delete" && !treasury.deleted,
+      ),
+    ).toBe(false);
+    expect(erpStore.getTreasuries().some((treasury) => treasury.id === "tr-legacy-remote-delete")).toBe(false);
+  });
+
+  it("backfills a missing tombstone for legacy soft-deleted treasury rows before returning active safes", () => {
+    const state = erpStore.getDefaultState() as any;
+    const legacyDeletedTreasury = {
+      ...state.treasuries[0],
+      id: "tr-legacy-soft-deleted",
+      deleted: true,
+      updated_at: new Date(Date.now() - 60_000).toISOString(),
+    };
+    state.treasuries = [legacyDeletedTreasury];
+    state.deletedEntities = { treasuries: {}, accounts: {} };
+    localStorage.setItem("erp_store_state", JSON.stringify(state));
+
+    erpStore.state = erpStore.loadState();
+    expect((erpStore.state as any).deletedEntities.treasuries[legacyDeletedTreasury.id]).toBeGreaterThan(0);
+    expect(erpStore.state.treasuries.some((treasury) => treasury.id === legacyDeletedTreasury.id)).toBe(true);
+    expect(erpStore.getTreasuries().some((treasury) => treasury.id === legacyDeletedTreasury.id)).toBe(false);
   });
 
   it("keeps a deleted treasury deleted when pulling stale DB state, persists the deletion tombstone, survives reload, and deletes it on Device B", () => {

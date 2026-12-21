@@ -288,6 +288,8 @@ export interface Account {
   level: number;
   status: "active" | "inactive";
   initial_balance?: number;
+  /** Original currency of the opening balance, retained when account.currency becomes MULTI. */
+  initial_balance_currency?: string;
   system_binding?:
     | "none"
     | "treasury_main"

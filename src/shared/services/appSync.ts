@@ -579,6 +579,8 @@ interface MergeByIdOptions<T> {
   deletedTimestamps?: Record<string, number>;
   idExtractor?: (item: T) => string;
   preserveSoftDeleted?: boolean;
+  /** Only an explicit restore watermark may supersede tombstones for protected entities. */
+  requireExplicitRestore?: boolean;
   forceRemoteIds?: Set<string>;
 }
 
@@ -602,7 +604,10 @@ export function mergeById<T extends Record<string, any>>(
     // A verified restore marker (or a later real edit) supersedes an older
     // timestamp tombstone. Clear the merged tombstone so it cannot re-hide
     // the record on the next bootstrap.
-    const itemTs = Math.max(getTs(item), extractRecordConflictTimestamp(item));
+    const explicitRestoreAt = Number(item?._syncRestoreAt || 0);
+    const itemTs = options?.requireExplicitRestore
+      ? (Number.isFinite(explicitRestoreAt) ? explicitRestoreAt : 0)
+      : Math.max(getTs(item), extractRecordConflictTimestamp(item));
     if (itemTs > delTs) {
       delete deletedTimestamps[id];
       return false;
@@ -1087,6 +1092,25 @@ export function applyIncomingErpPayload(
       current.deletedEntities,
       incoming.deletedEntities,
     );
+    // Legacy snapshots may retain a soft-deleted treasury row without a matching
+    // deletedEntities marker. Promote that archival flag before merge so a stale
+    // device cannot revive it merely because its cached updated_at is newer.
+    const softDeletedTreasuryRows = [
+      ...(Array.isArray(current.treasuries) ? current.treasuries : []),
+      ...(Array.isArray(incoming.treasuries) ? incoming.treasuries : []),
+    ];
+    for (const treasury of softDeletedTreasuryRows) {
+      const treasuryId = String(treasury?.id || "").trim();
+      const isSoftDeleted =
+        treasury?.deleted === true || String(treasury?.deleted || "").trim().toLowerCase() === "true";
+      if (!treasuryId || !isSoftDeleted) continue;
+      if (!mergedDeletedEntities.treasuries) mergedDeletedEntities.treasuries = {};
+      const deletedAt = extractRecordTimestamp(treasury) || Date.now();
+      mergedDeletedEntities.treasuries[treasuryId] = Math.max(
+        Number(mergedDeletedEntities.treasuries[treasuryId] || 0),
+        deletedAt,
+      );
+    }
     const forceRemoteIdsFor = (entityType: string) =>
       new Set((options?.forceRemoteEntityIds?.[entityType] || []).map((id) => String(id)));
 
@@ -1503,8 +1527,9 @@ export function applyIncomingErpPayload(
             preferLocalOnTie,
             deletedTimestamps: mergedDeletedEntities.treasuries,
             // Keep archived soft-deleted treasury rows in the snapshot while keeping them inactive.
-            // This prevents older local tombstones from hiding cloud history and shrinking full-state uploads.
+            // A stale local updated_at must never restore a treasury after a cleanup tombstone.
             preserveSoftDeleted: true,
+            requireExplicitRestore: true,
           },
         );
 
@@ -1524,6 +1549,8 @@ export function applyIncomingErpPayload(
               preferLocalOnTie,
               deletedTimestamps: mergedDeletedEntities.accounts,
               idExtractor: (a: any) => (a?.code ? String(a.code) : ""),
+              // Only an explicit restore watermark may revive a deleted ledger account.
+              requireExplicitRestore: true,
             },
           )
         : (current.accounts || []).filter(
@@ -2758,7 +2785,11 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
       } else if (payload && typeof payload === "object") {
         const existingDelTs = Number(colDeleted[entityId] || 0);
         const payloadTs = extractRecordConflictTimestamp(payload);
-        const incomingTs = payloadTs || Date.parse(String(chg.timestamp || "")) || 0;
+        const requiresExplicitRestore = entityType === "treasuries" || entityType === "accounts";
+        const explicitRestoreAt = Number(payload?._syncRestoreAt || 0);
+        const incomingTs = requiresExplicitRestore
+          ? (Number.isFinite(explicitRestoreAt) ? explicitRestoreAt : 0)
+          : payloadTs || Date.parse(String(chg.timestamp || "")) || 0;
         if (existingDelTs > 0 && (!incomingTs || incomingTs <= existingDelTs)) {
           continue;
         }
