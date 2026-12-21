@@ -53,7 +53,11 @@ describe("Bidirectional Multi-Device Sync & Deletion Tombstones", () => {
   it("does not resurrect tombstoned treasuries or GL accounts from stale rows with later updated_at values", () => {
     const deletedAt = Date.now() - 10_000;
     const staleUpdatedAt = new Date(deletedAt + 5_000).toISOString();
-    const staleTreasury = { id: "tr-retired-cache", created_at: staleUpdatedAt, updated_at: staleUpdatedAt };
+    const staleTreasury: Record<string, any> = {
+      id: "tr-retired-cache",
+      created_at: staleUpdatedAt,
+      updated_at: staleUpdatedAt,
+    };
     const treasuryTombstones = { "tr-retired-cache": deletedAt };
 
     const mergedTreasuries = mergeById(
