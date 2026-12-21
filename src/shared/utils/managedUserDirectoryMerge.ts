@@ -35,7 +35,7 @@ export function mergeDirectoryUsersByStableId<T>(
 
   for (const rawUser of users) {
     if (!rawUser || typeof rawUser !== "object") continue;
-    const user = rawUser as Record<string, any>;
+    const user = rawUser as unknown as Record<string, any>;
     const authId = String(user.id || "").trim().toLowerCase();
 
     if (!STABLE_AUTH_USER_ID_REGEX.test(authId)) {
@@ -50,7 +50,7 @@ export function mergeDirectoryUsersByStableId<T>(
       continue;
     }
 
-    const previous = result[existingIndex] as Record<string, any>;
+    const previous = result[existingIndex] as unknown as Record<string, any>;
     const incomingWins = recordTimestamp(user) > recordTimestamp(previous);
     const winner = incomingWins ? user : previous;
     const loser = incomingWins ? previous : user;
@@ -94,7 +94,7 @@ export function mergeDirectoryUsersByStableId<T>(
       delete merged.password;
     }
 
-    result[existingIndex] = merged as T;
+    result[existingIndex] = merged as unknown as T;
   }
 
   return result;
