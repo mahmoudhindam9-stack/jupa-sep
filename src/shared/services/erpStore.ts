@@ -4228,10 +4228,7 @@ export class ERPStore {
       const initCurr = configuredInitialCurrency === "MULTI" || !configuredInitialCurrency
         ? "USD"
         : configuredInitialCurrency;
-      // Legacy treasury accounts may already be normalized to MULTI. Recover their opening
-      // balance currency from the linked treasury exactly once, then retain it.
-      // Legacy accounts derive opening currency from their linked treasury on each recalculation.
-      // Avoid a local-only metadata mutation that would require a separate sync delta.
+      // Opening USD value uses the preserved opening currency; journal movements below use their own historical rates.
       balanceMap[acc.code] = initBal;
       currencyBalanceMap[acc.code] = {};
       if (initBal !== 0) {
