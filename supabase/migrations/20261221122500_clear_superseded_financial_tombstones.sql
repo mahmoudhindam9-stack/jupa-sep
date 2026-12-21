@@ -812,7 +812,7 @@ BEGIN
     'rejectedChanges', v_rejected
   );
 END;
-$function$
+$function$;
 
 REVOKE ALL ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb) TO authenticated, service_role;
