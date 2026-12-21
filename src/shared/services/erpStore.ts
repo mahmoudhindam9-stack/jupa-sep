@@ -4206,11 +4206,16 @@ export class ERPStore {
           (treasury: any) => String(treasury?.account_code || "") === String(acc.code),
         );
       const linkedTreasuryCurrency = String(linkedTreasury?.currency || "").toUpperCase();
+      // A linked cashbox is authoritative for the currency in which its opening balance
+      // was entered. Persist this metadata so future clients and incremental syncs do not
+      // reinterpret an SSP opening balance as USD after the account is normalized to MULTI.
+      if (linkedTreasuryCurrency && linkedTreasuryCurrency !== "MULTI") {
+        (acc as any).initial_balance_currency = linkedTreasuryCurrency;
+      }
       const configuredInitialCurrency = String(
-        (acc as any).initial_balance_currency ||
-          (linkedTreasuryCurrency && linkedTreasuryCurrency !== "MULTI"
-            ? linkedTreasuryCurrency
-            : acc.currency || "USD"),
+        linkedTreasuryCurrency && linkedTreasuryCurrency !== "MULTI"
+          ? linkedTreasuryCurrency
+          : (acc as any).initial_balance_currency || acc.currency || "USD",
       ).toUpperCase();
       const initCurr = configuredInitialCurrency === "MULTI" || !configuredInitialCurrency
         ? "USD"
