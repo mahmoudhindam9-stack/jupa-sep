@@ -973,7 +973,7 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const appSyncSource = fs.readFileSync(path.resolve("src/shared/services/appSync.ts"), "utf8");
-    const pullIdx = appSyncSource.indexOf("PULL & MERGE newer remote deltas FIRST");
+    const pullIdx = appSyncSource.indexOf("PULL & MERGE remote changes before pushing local edits");
     const pushIdx = appSyncSource.indexOf("Push durable outbox in bounded delta batches");
     expect(pullIdx).toBeGreaterThan(-1);
     expect(pushIdx).toBeGreaterThan(pullIdx);
