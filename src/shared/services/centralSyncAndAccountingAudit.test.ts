@@ -270,12 +270,25 @@ describe("Chart of Accounts Audit, AP/AR Reconciliation, Clean Start 2027, and O
         parent_code: "14030",
         level: 4,
         balance: 0,
-        initial_balance: 0,
+        initial_balance: 800,
+        initial_balance_currency: "USD",
         currency: "MULTI",
         status: "active",
       },
     ];
-    state.journalEntries = [];
+    state.journalEntries = [
+      {
+        id: "je-mall-account-type-test",
+        date: "2026-12-21",
+        reference: "TEST-MALL-ACCOUNT",
+        lines: [
+          { account_code: "14030102", debit: 0, credit: 50, currency: "USD", exchange_rate: 1 },
+          { account_code: "14030102", debit: 0, credit: 760000, currency: "SSP", exchange_rate: 7600 },
+          { account_code: "14030102", debit: 0, credit: 350000, currency: "SSP", exchange_rate: 7600 },
+          { account_code: "14030102", debit: 0, credit: 800, currency: "USD", exchange_rate: 1 },
+        ],
+      },
+    ];
 
     erpStore.syncMallAccountsWithChartOfAccounts();
 
@@ -284,6 +297,9 @@ describe("Chart of Accounts Audit, AP/AR Reconciliation, Clean Start 2027, and O
     );
     expect(corrected?.type).toBe("asset");
     expect(corrected?.category).toBe("current_assets");
+    expect(corrected?.currency_balances).toEqual({ USD: -50, SSP: -1110000 });
+    expect(corrected?.balance_usd).toBe(-196.05);
+    expect(corrected?.balance).toBe(-196.05);
   });
 
   it("retains shop customer references on rental payments and prevents deletion of linked customers", () => {
