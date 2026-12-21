@@ -251,7 +251,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [open, autoScanOnOpen, refreshConnectedScanners, runPhysicalScan, selectedDeviceId, stopCamera]);
+  }, [open, autoScanOnOpen, refreshConnectedScanners, runPhysicalScan, stopCamera]);
 
   useEffect(() => {
     if (!open) return;
