@@ -326,8 +326,6 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
         explicitPerms ||
         (hasExplicitPermissionMap(state.userPermissions?.["admin"]) ? state.userPermissions["admin"] : null);
       return {
-        id: undefined,
-        full_name: "Mahmoud Hendam",
         email: storedUser.includes("@") ? storedUser : "admin@restocash.com",
         username: username || "admin",
         role: "admin",
