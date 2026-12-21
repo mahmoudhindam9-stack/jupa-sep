@@ -311,9 +311,29 @@ function createInMemoryGatewayHarness() {
         const acceptedIds = args.p_changes.map((c: any) => c.changeId);
         const nowIso = new Date().toISOString();
         const prevState = globalRow?.state || { productionResetEpoch: 0 };
+        const nextState = structuredClone(prevState);
+        for (const change of args.p_changes) {
+          const entityType = String(change?.entityType || "");
+          if (change?.operation === "upsert" && Array.isArray(nextState[entityType])) {
+            const idField = entityType === "accounts" ? "code" : "id";
+            const list = nextState[entityType] as any[];
+            const index = list.findIndex((item) =>
+              String(item?.[idField] ?? item?.id ?? "") === String(change?.entityId || ""),
+            );
+            if (index >= 0) list[index] = { ...list[index], ...(change.payload || {}) };
+            else list.push(change.payload);
+          } else if (change?.operation === "delete" && Array.isArray(nextState[entityType])) {
+            const idField = entityType === "accounts" ? "code" : "id";
+            nextState[entityType] = (nextState[entityType] as any[]).filter(
+              (item) => String(item?.[idField] ?? item?.id ?? "") !== String(change?.entityId || ""),
+            );
+          } else if (change?.operation === "set") {
+            nextState[entityType] = change.payload;
+          }
+        }
         rows.set("global_erp_state", {
           id: "global_erp_state",
-          state: { ...prevState, _syncMeta: { ...(prevState._syncMeta || {}), revision: nextRev } },
+          state: { ...nextState, _syncMeta: { ...(prevState._syncMeta || {}), revision: nextRev } },
           updated_at: nowIso,
         });
         rows.set("erp_sync_delta_log", {
