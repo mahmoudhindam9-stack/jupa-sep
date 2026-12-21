@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { normalizeManagedDigits } from "@/features/auth/services/managedUserValidation";
+import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { readCentralProfile } from "@/features/auth/services/centralSyncUserApi";
 import { consolidateFirstAdminUsers } from "./erpDefaults";
 import {
@@ -39,18 +40,7 @@ function findActiveLocalUserForCloudSync() {
   // This prevents an old remembered account from winning over the current session.
   for (const identity of identities) {
     const base = identity.includes("@") ? identity.split("@")[0] : identity;
-    const match = users.find((candidate: any) => {
-      const username = String(candidate?.username || "").trim().toLowerCase();
-      const email = String(candidate?.email || "").trim().toLowerCase();
-      const id = String(candidate?.id || "").trim().toLowerCase();
-      return (
-        username === identity ||
-        email === identity ||
-        id === identity ||
-        username === base ||
-        (email && email.split("@")[0] === base)
-      );
-    });
+    const match = selectDirectoryUserByIdentity(users, identity);
     if (match) return match;
   }
   return null;
@@ -79,12 +69,13 @@ async function sessionMatchesActiveLocalUser(
   const cloudId = String(session.user.id || "").trim().toLowerCase();
   const cloudEmail = String(session.user.email || "").trim().toLowerCase();
 
-  if (
-    (!!localId && localId === cloudId) ||
-    (!!localEmail && localEmail === cloudEmail)
-  ) {
-    return true;
-  }
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const bothIdsAreStableUuids = uuidPattern.test(localId) && uuidPattern.test(cloudId);
+
+  // Different Auth UUIDs identify different accounts, even when legacy rows share an email.
+  if (bothIdsAreStableUuids) return localId === cloudId;
+  if (localId && localId === cloudId) return true;
+  if (localEmail && cloudEmail && localEmail === cloudEmail) return true;
 
   if (!resolveCentralSyncGatewayUrl() || !isNavigatorOnline()) return null;
   try {
