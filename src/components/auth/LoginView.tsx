@@ -167,7 +167,7 @@ export function LoginView() {
       sessionStorage.removeItem("restocash_auth_user");
       sessionStorage.removeItem("restocash_user_role");
       erpStore.setCurrentUser("");
-      void supabase.auth.signOut().catch(() => undefined);
+      void supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
     }
   }, []);
 
@@ -302,7 +302,7 @@ export function LoginView() {
         profile.role !== "admin" ||
         profile.permissions?.super_admin_full_access !== true
       ) {
-        await supabase.auth.signOut().catch(() => undefined);
+        await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
         throw new Error(
           "أنشأت Supabase حساب Auth، لكن لم يُنشأ ملف المدير الأول بصلاحياته. تحقق من تطبيق آخر ترحيل قاعدة بيانات.",
         );
