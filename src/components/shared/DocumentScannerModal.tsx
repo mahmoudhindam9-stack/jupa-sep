@@ -94,6 +94,8 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 
   pagesCountRef.current = pages.length;
   initialPagesRef.current = initialPages;
+  const selectedDeviceIdRef = useRef(selectedDeviceId);
+  selectedDeviceIdRef.current = selectedDeviceId;
 
   const stopCamera = useCallback(() => {
     if (streamRef.current) {
