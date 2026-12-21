@@ -4,6 +4,7 @@ import {
   consolidateFirstAdminUsers,
   ensureCurrentManagedUsers,
   isCanonicalFirstAdminCloudProfileMatch,
+  resolveCanonicalManagedUserRole,
   PRIMARY_ADMIN_EMAIL,
   PRIMARY_ADMIN_NAME_AR,
   ROOT_DEFAULT_ADMIN,
@@ -264,5 +265,30 @@ describe("offline Users directory login", () => {
       }),
     ).toBe(false);
   });
+
+  it("keeps the canonical first admin as super_admin when hosted profile hydration returns legacy admin", () => {
+    const staleHostedProfile = {
+      id: "ec634436-407f-4907-9383-e7addbe35fff",
+      username: "admin",
+      full_name: "محمود هندام",
+      email: "admin@juba.com",
+      role: "admin",
+    };
+
+    expect(resolveCanonicalManagedUserRole(staleHostedProfile)).toBe("super_admin");
+  });
+
+  it("does not promote an unrelated branch admin during hosted role hydration", () => {
+    const branchAdmin = user({
+      id: "branch-admin-uuid",
+      username: "branch_admin",
+      full_name: "مدير الفرع",
+      email: "branch@example.com",
+      role: "admin",
+    });
+
+    expect(resolveCanonicalManagedUserRole(branchAdmin)).toBe("admin");
+  });
+
 
 });
