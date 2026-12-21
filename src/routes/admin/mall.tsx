@@ -175,9 +175,13 @@ function MallManagementPage() {
     [state.mallCustomFieldDefinitions],
   );
   const payments: MallRentalPayment[] = state.mallPayments || [];
+  const mallCustomers = useMemo(
+    () => (state.parkCustomers || []).filter((customer: any) => customer?.id),
+    [state.parkCustomers],
+  );
   const gardenRevenues: MallGardenRevenue[] = state.mallGardenRevenues || [];
   const gardenExpenses: MallGardenExpense[] = state.mallGardenExpenses || [];
-  const treasuries = state.treasuries || [];
+  const treasuries = erpStore.getTreasuries();
 
   useEffect(() => {
     if (shops.length === 0) {
@@ -329,6 +333,7 @@ function MallManagementPage() {
     shop_number: "",
     name_ar: "",
     account_number: "",
+    customer_id: "",
     tenant_name: "",
     phone: "",
     monthly_rent: 1000,
@@ -343,6 +348,62 @@ function MallManagementPage() {
     id_image: "",
     treasury_account_id: "",
   });
+
+  const shopAccountOptions = useMemo(() => {
+    const accountsByCode = new Map<string, any>();
+    (state.accounts || []).forEach((account: any) => {
+      const code = String(account?.code || "").trim();
+      const parent = String(account?.parent_code || "").trim();
+      const isMallCustomerAccount =
+        code.startsWith("14010") ||
+        code.startsWith("14030") ||
+        parent === "14010" ||
+        parent === "14030";
+      if (
+        code &&
+        isMallCustomerAccount &&
+        account.status !== "inactive" &&
+        account.status !== "deleted"
+      ) {
+        accountsByCode.set(code, account);
+      }
+    });
+    const currentCode = String(shopForm.account_number || "").trim();
+    if (currentCode && !accountsByCode.has(currentCode)) {
+      const existing = (state.accounts || []).find(
+        (account: any) => String(account?.code || "").trim() === currentCode,
+      );
+      accountsByCode.set(currentCode, {
+        ...(existing || {}),
+        code: currentCode,
+        name_ar: existing
+          ? String(existing.name_ar || "الحساب الحالي") + " (الحساب المرتبط حاليًا)"
+          : "حساب جديد — سيتم إنشاؤه تلقائيًا عند حفظ المحل",
+      });
+    }
+    return [...accountsByCode.values()].sort((a, b) =>
+      String(a.code).localeCompare(String(b.code), "en"),
+    );
+  }, [state.accounts, shopForm.account_number]);
+
+  const resolveCustomerIdForShop = (shop: MallShop) => {
+    const existing = mallCustomers.find((customer: any) => customer.id === shop.customer_id);
+    if (existing) return existing.id;
+    const normalize = (value: any) =>
+      String(value || "")
+        .normalize("NFKC")
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, " ");
+    const tenantName = normalize(shop.tenant_name);
+    if (!tenantName || tenantName === "-") return "";
+    const matches = mallCustomers.filter((customer: any) =>
+      [customer.name_ar, customer.company].some(
+        (value: any) => normalize(value) === tenantName,
+      ),
+    );
+    return matches.length === 1 ? matches[0].id : "";
+  };
 
   // Modal states for Contract & Print
   const [isContractModalOpen, setIsContractModalOpen] = useState(false);
@@ -1251,7 +1312,8 @@ function MallManagementPage() {
     setShopForm({
       shop_number: defaultNum,
       name_ar: "",
-      account_number: `14030${shops.length + 100}`,
+      account_number: "14030" + String(shops.length + 100),
+      customer_id: "",
       tenant_name: "",
       phone: "-",
       monthly_rent: 500,
@@ -1275,6 +1337,7 @@ function MallManagementPage() {
       shop_number: shop.shop_number,
       name_ar: shop.name_ar,
       account_number: shop.account_number,
+      customer_id: resolveCustomerIdForShop(shop),
       tenant_name: shop.tenant_name,
       phone: shop.phone,
       monthly_rent: shop.monthly_rent,
@@ -1294,6 +1357,32 @@ function MallManagementPage() {
 
   const handleSaveShop = () => {
     if (!shopForm.name_ar || !shopForm.shop_number) return;
+    const accountCode = String(shopForm.account_number || "").trim();
+    if (!/^14[\d-]{4,}$/.test(accountCode)) {
+      toast.error("اختر حسابًا صحيحًا من دليل حسابات عملاء المول.");
+      return;
+    }
+    const selectedCustomer = mallCustomers.find(
+      (customer: any) => customer.id === shopForm.customer_id,
+    );
+    if (!selectedCustomer) {
+      toast.error("يجب ربط المحل بعميل موجود في دليل العملاء قبل الحفظ.");
+      return;
+    }
+    const conflictingShop = shops.find(
+      (shop) =>
+        shop.id !== editingShop?.id &&
+        String(shop.account_number || "").trim() === accountCode &&
+        shop.customer_id &&
+        shop.customer_id !== selectedCustomer.id,
+    );
+    if (conflictingShop) {
+      toast.error(
+        "الحساب " + accountCode + " مرتبط بالفعل بعميل آخر في المحل " +
+          conflictingShop.shop_number + ".",
+      );
+      return;
+    }
     const contractData =
       shopForm.contract_image || shopForm.id_image
         ? {
@@ -1320,9 +1409,10 @@ function MallManagementPage() {
     const payload = {
       shop_number: shopForm.shop_number,
       name_ar: shopForm.name_ar,
-      account_number: shopForm.account_number,
-      tenant_name: shopForm.tenant_name,
-      phone: shopForm.phone,
+      account_number: accountCode,
+      customer_id: selectedCustomer.id,
+      tenant_name: String(shopForm.tenant_name || "").trim() || selectedCustomer.name_ar,
+      phone: String(shopForm.phone || "").trim() || selectedCustomer.phone || "-",
       monthly_rent: shopForm.monthly_rent,
       status: shopForm.status,
       construction_status: shopForm.construction_status,
@@ -2584,13 +2674,22 @@ function MallManagementPage() {
                 />
               </div>
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-foreground">رقم الحساب *</label>
-                <Input
+                <label className="text-xs font-bold text-foreground">حساب المحل في دليل الحسابات *</label>
+                <Select
                   value={shopForm.account_number}
-                  onChange={(e) => setShopForm({ ...shopForm, account_number: e.target.value })}
-                  placeholder="14030102"
-                  className="rounded-xl font-mono"
-                />
+                  onValueChange={(value) => setShopForm({ ...shopForm, account_number: value })}
+                >
+                  <SelectTrigger className="rounded-xl font-mono">
+                    <SelectValue placeholder="اختر حساب المحل" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {shopAccountOptions.map((account: any) => (
+                      <SelectItem key={account.code} value={String(account.code)}>
+                        {account.code} — {account.name_ar || account.name_en || "حساب عميل"}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
@@ -2602,6 +2701,38 @@ function MallManagementPage() {
                 placeholder="مثال: صيدلية / مطعم / عطور"
                 className="rounded-xl font-bold"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-foreground">العميل المرتبط في دليل العملاء *</label>
+              <Select
+                value={shopForm.customer_id}
+                onValueChange={(customerId) => {
+                  const customer = mallCustomers.find((item: any) => item.id === customerId);
+                  setShopForm((prev) => ({
+                    ...prev,
+                    customer_id: customerId,
+                    tenant_name: customer?.name_ar || prev.tenant_name,
+                    phone: customer?.phone || prev.phone,
+                  }));
+                }}
+              >
+                <SelectTrigger className="rounded-xl">
+                  <SelectValue placeholder="اختر العميل المرتبط بالمحل" />
+                </SelectTrigger>
+                <SelectContent>
+                  {mallCustomers.map((customer: any) => (
+                    <SelectItem key={customer.id} value={String(customer.id)}>
+                      {customer.name_ar}
+                      {customer.company ? " — " + customer.company : ""}
+                      {customer.account_code ? " • " + customer.account_code : ""}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">
+                سيتم حفظ حساب المحل ورابط العميل معًا. إذا لم يظهر العميل، أضفه أولًا من دليل العملاء.
+              </p>
             </div>
 
             <div className="grid grid-cols-1 gap-3">
