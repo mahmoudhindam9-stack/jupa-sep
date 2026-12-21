@@ -223,11 +223,11 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 
     let cancelled = false;
     (async () => {
-      const detected = await detectLocalScanners();
+      const detected = await refreshConnectedScanners();
       if (cancelled) return;
-      setDevices(detected.devices);
-      const firstId = detected.devices[0]?.id || "";
-      if (firstId) setSelectedDeviceId(firstId);
+      const preferredId = detected.devices.some((device) => device.id === selectedDeviceId)
+        ? selectedDeviceId
+        : detected.devices[0]?.id || "";
 
       if (seed.length === 0 && autoScanOnOpen) {
         if (!detected.available) {
@@ -241,7 +241,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
         await runPhysicalScan({
           replaceExisting: true,
           batchAdf: false,
-          deviceIdOverride: firstId,
+          deviceIdOverride: preferredId,
         });
       }
     })();
