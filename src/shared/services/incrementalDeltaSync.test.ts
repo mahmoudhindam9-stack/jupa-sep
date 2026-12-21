@@ -26,6 +26,7 @@ import {
 import {
   applyIncomingDeltaChanges,
   applyIncomingErpPayload,
+  mergeCentralBootstrapSnapshot,
   pullAndMergeCentralDeltas,
   sortTimestampedRecordsNewestFirst,
   resetCloudSyncCaches,
@@ -2326,5 +2327,163 @@ describe("atomic delta RPC large-array performance safeguards", () => {
     expect(migrationSql).not.toMatch(
       /\b(DROP\s+TABLE|TRUNCATE\s+TABLE|DELETE\s+FROM)\b/i,
     );
+  });
+});
+
+
+describe("financial restore tombstone reconciliation", () => {
+  const oldDeleteAt = Date.parse("2026-12-18T20:51:49.985Z");
+  const restoreAt = Date.parse("2026-12-21T12:20:00.000Z");
+
+  beforeEach(() => {
+    localStorage.clear();
+    erpStore.state = erpStore.getDefaultState();
+    resetCloudSyncCaches();
+    clearEntityHashBaseline();
+    clearOutboxChanges();
+  });
+
+  it("lets a newer restore marker clear a stale tombstone during snapshot merge", () => {
+    const originalState = erpStore.state;
+    try {
+      erpStore.state = {
+        ...erpStore.getDefaultState(),
+        vouchers: [],
+        treasuryTransactions: [],
+        deletedEntities: {
+          vouchers: { "voucher-restored-1": oldDeleteAt },
+          treasuryTransactions: { "transaction-restored-1": oldDeleteAt },
+        },
+      } as any;
+
+      const snapshot = {
+        ...erpStore.getDefaultState(),
+        _updatedAt: restoreAt + 1,
+        vouchers: [{
+          id: "voucher-restored-1",
+          type: "payment",
+          amount: 30000,
+          created_at: "2026-12-16T14:37:19.295Z",
+          updated_at: "2026-12-16T14:37:19.295Z",
+          _syncRestoreAt: restoreAt,
+        }],
+        treasuryTransactions: [{
+          id: "transaction-restored-1",
+          type: "withdrawal",
+          amount: 30000,
+          created_at: "2026-12-16T14:37:19.295Z",
+          _syncRestoreAt: restoreAt,
+        }],
+        deletedEntities: { vouchers: {}, treasuryTransactions: {} },
+      };
+
+      // The local fingerprint baseline reflects the old cloud rows, while this
+      // device has only stale tombstones and no durable delete operation.
+      markSnapshotBaselineSynced({
+        ...snapshot,
+        vouchers: [...snapshot.vouchers],
+        treasuryTransactions: [...snapshot.treasuryTransactions],
+      });
+      const applied = mergeCentralBootstrapSnapshot(snapshot, "device-bootstrap-recovery", true);
+
+      expect(applied).toBe(true);
+      expect(erpStore.state.vouchers.map((row: any) => row.id)).toContain("voucher-restored-1");
+      expect(erpStore.state.treasuryTransactions.map((row: any) => row.id)).toContain("transaction-restored-1");
+      expect(erpStore.state.deletedEntities?.vouchers?.["voucher-restored-1"]).toBeUndefined();
+      expect(erpStore.state.deletedEntities?.treasuryTransactions?.["transaction-restored-1"]).toBeUndefined();
+      expect(getOutboxChanges().some((change) =>
+        change.operation === "delete" &&
+        ["voucher-restored-1", "transaction-restored-1"].includes(change.entityId),
+      )).toBe(false);
+    } finally {
+      erpStore.state = originalState;
+      erpStore.notify();
+      clearOutboxChanges();
+      clearEntityHashBaseline();
+    }
+  });
+
+  it("keeps a genuinely newer offline delete when a restored record is downloaded", () => {
+    const originalState = erpStore.state;
+    try {
+      const newerDeleteAt = restoreAt + 60_000;
+      erpStore.state = {
+        ...erpStore.getDefaultState(),
+        vouchers: [],
+        deletedEntities: {
+          vouchers: { "voucher-newer-local-delete": newerDeleteAt },
+          treasuryTransactions: {},
+        },
+      } as any;
+      const pendingDelete: SyncDeltaChange = {
+        changeId: "chg-newer-local-delete",
+        deviceId: "offline-device",
+        entityType: "vouchers",
+        entityId: "voucher-newer-local-delete",
+        operation: "delete",
+        payload: { deletedAt: newerDeleteAt },
+        timestamp: new Date(newerDeleteAt).toISOString(),
+      };
+      enqueueOutboxChanges([pendingDelete]);
+
+      const snapshot = {
+        ...erpStore.getDefaultState(),
+        _updatedAt: restoreAt + 1,
+        vouchers: [{
+          id: "voucher-newer-local-delete",
+          amount: 900,
+          created_at: "2026-12-16T14:37:19.295Z",
+          _syncRestoreAt: restoreAt,
+        }],
+        deletedEntities: { vouchers: {}, treasuryTransactions: {} },
+      };
+      const applied = mergeCentralBootstrapSnapshot(snapshot, "offline-device", true);
+
+      expect(applied).toBe(true);
+      expect(erpStore.state.vouchers.some((row: any) => row.id === "voucher-newer-local-delete")).toBe(false);
+      expect(erpStore.state.deletedEntities?.vouchers?.["voucher-newer-local-delete"]).toBe(newerDeleteAt);
+      expect(getOutboxChanges().some((change) => change.changeId === "chg-newer-local-delete")).toBe(true);
+    } finally {
+      erpStore.state = originalState;
+      erpStore.notify();
+      clearOutboxChanges();
+      clearEntityHashBaseline();
+    }
+  });
+
+  it("applies a restored financial delta above an older tombstone and removes only that tombstone", () => {
+    const originalState = erpStore.state;
+    try {
+      erpStore.state = {
+        ...erpStore.getDefaultState(),
+        vouchers: [],
+        deletedEntities: {
+          vouchers: { "voucher-delta-restore": oldDeleteAt },
+        },
+      } as any;
+      const applied = applyIncomingDeltaChanges([{
+        changeId: "chg-restore-financial-delta",
+        deviceId: "recovery-device",
+        entityType: "vouchers",
+        entityId: "voucher-delta-restore",
+        operation: "upsert",
+        payload: {
+          id: "voucher-delta-restore",
+          amount: 125,
+          created_at: "2026-12-16T14:37:19.295Z",
+          _syncRestoreAt: restoreAt,
+        },
+        timestamp: new Date(restoreAt).toISOString(),
+        revision: 10,
+      }]);
+
+      expect(applied.applied).toBe(true);
+      expect(erpStore.state.vouchers.some((row: any) => row.id === "voucher-delta-restore")).toBe(true);
+      expect(erpStore.state.deletedEntities?.vouchers?.["voucher-delta-restore"]).toBeUndefined();
+    } finally {
+      erpStore.state = originalState;
+      erpStore.notify();
+      clearOutboxChanges();
+    }
   });
 });
