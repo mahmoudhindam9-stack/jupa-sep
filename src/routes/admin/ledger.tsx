@@ -3805,6 +3805,12 @@ function LedgerPage() {
                                 tx.type === "transfer_out" ||
                                 (tx.note && tx.note.includes("تحويل")),
                             )
+                            .sort((a, b) => {
+                              const timeA = Date.parse(String(a.created_at || a.date || "")) || 0;
+                              const timeB = Date.parse(String(b.created_at || b.date || "")) || 0;
+                              if (timeA !== timeB) return timeB - timeA;
+                              return String(b.id || "").localeCompare(String(a.id || ""));
+                            })
                             .slice(0, 25)
                             .map((tx) => {
                               const tr = erpState.treasuries.find((t) => t.id === tx.treasury_id);
