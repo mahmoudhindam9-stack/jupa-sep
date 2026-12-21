@@ -12,7 +12,7 @@ describe("managed Users directory stable-ID merge", () => {
       full_name: "Boni Francis",
       role: "manager",
       updated_at: "2026-12-21T17:57:14.571Z",
-      permissions: { accounting: true, treasury: false },
+      permissions: { accounting: true, reports: false },
     };
     const oldLocalAlias = {
       id: authId,
@@ -23,7 +23,7 @@ describe("managed Users directory stable-ID merge", () => {
       updated_at: "2026-12-20T22:55:25.808Z",
       password: "cached-local-password",
       password_changed_at: "2026-12-16T13:42:21.000Z",
-      permissions: { accounting: false, treasury: true },
+      permissions: { accounting: false, treasury: true, reports: true },
     };
 
     const merged = mergeDirectoryUsersByStableId([latestProfile, oldLocalAlias]);
@@ -34,7 +34,7 @@ describe("managed Users directory stable-ID merge", () => {
       username: "bonny",
       role: "manager",
       password: "cached-local-password",
-      permissions: { accounting: true, treasury: true },
+      permissions: { accounting: true, treasury: true, reports: false },
     });
   });
 
