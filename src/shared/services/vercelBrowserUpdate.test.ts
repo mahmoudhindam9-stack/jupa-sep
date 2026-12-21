@@ -95,4 +95,12 @@ describe("Vercel browser updater deployment verification", () => {
     expect(buildScript).toContain('src: "^/api(?:/.*)?$"');
     expect(buildScript).toContain('https://myqtvbfibvgxkqwxvuru.supabase.co');
   });
+  it("declares Vercel output bundler dependencies and approves only esbuild's reviewed install script", () => {
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    expect(pkg.dependencies?.esbuild).toBeTruthy();
+    expect(pkg.allowScripts?.esbuild).toBe(true);
+    expect(pkg.engines?.node).toBe(">=22.0.0 <25.0.0");
+    expect(pkg.dependencies?.esbuild).not.toBe(pkg.devDependencies?.esbuild);
+  });
+
 });
