@@ -1581,6 +1581,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
+    if (applyRpc.rpcUnavailable && duplicateVoucherRejections.length > 0) {
+      // The atomic RPC was available for the original request, so never fall back to a
+      // legacy full-state write after isolating a duplicate voucher.
+      sendJson(res, 502, {
+        ok: false,
+        error: applyRpc.error || "CLOUD_DELTA_RPC_UNAVAILABLE_AFTER_VOUCHER_ISOLATION",
+        rejectedChanges: duplicateVoucherRejections,
+        reason: "duplicate-voucher-reference",
+        serverTime,
+      });
+      return;
+    }
+
     // Pre-migration fallback path (strictly verifies CAS + delta log HTTP responses)
     const [fetched, deltaRow] = await Promise.all([
       fetchGlobalStateRow(supabaseUrl, anonKey, bearer),
