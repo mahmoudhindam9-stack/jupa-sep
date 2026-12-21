@@ -151,12 +151,22 @@ export function groupEmployeeLoans(
   return Array.from(grouped.values())
     .map((group) => ({
       ...group,
-      loans: [...group.loans].sort((a, b) =>
-        String(a.date || a.created_at || "").localeCompare(String(b.date || b.created_at || "")),
-      ),
+      // Keep the individual advance history newest-first, using the original
+      // transaction timestamp rather than the order in which sync delivered it.
+      loans: [...group.loans].sort((a, b) => {
+        const timeA = Date.parse(String(a.created_at || a.date || a.timestamp || "")) || 0;
+        const timeB = Date.parse(String(b.created_at || b.date || b.timestamp || "")) || 0;
+        if (timeA !== timeB) return timeB - timeA;
+        return String(b.id || "").localeCompare(String(a.id || ""));
+      }),
       currencyTotals: Array.from(group.currencyMap.values()).sort((a, b) =>
         a.currency.localeCompare(b.currency),
       ),
     }))
-    .sort((a, b) => a.employeeName.localeCompare(b.employeeName, "ar"));
+    .sort((a, b) => {
+      const latestA = Date.parse(String(a.lastDate || "")) || 0;
+      const latestB = Date.parse(String(b.lastDate || "")) || 0;
+      if (latestA !== latestB) return latestB - latestA;
+      return a.employeeName.localeCompare(b.employeeName, "ar");
+    });
 }
