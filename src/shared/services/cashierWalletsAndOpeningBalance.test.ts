@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { erpStore } from "./erpStore";
+import { getTreasuryUsdEquivalent } from "@/shared/utils/treasuryBalance";
 import { getDefaultPermissionsForRole } from "./userAuthorization";
 import { calculatePosCashSettlement } from "../utils/posCashSettlement";
 
