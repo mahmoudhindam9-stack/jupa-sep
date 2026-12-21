@@ -811,7 +811,7 @@ function AdminLayout({ children }: { children?: ReactNode }) {
     sessionStorage.removeItem("restocash_user_role");
     erpStore.setCurrentUser("");
     try {
-      await supabase.auth.signOut();
+      await supabase.auth.signOut({ scope: "local" });
     } catch {
       // ignore
     }
