@@ -391,6 +391,61 @@ function extractRecordTimestamp(item: any): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+const TIMESTAMP_ORDERED_SYNC_COLLECTIONS = [
+  "vouchers",
+  "treasuryTransactions",
+  "journalEntries",
+  "employeeCustodies",
+  "attendance",
+  "loans",
+  "payrolls",
+  "restaurantShifts",
+  "restaurantRefundRecords",
+  "orders",
+  "localOrders",
+  "sales_invoices",
+  "salesInvoices",
+  "parkShifts",
+  "parkTicketTransactions",
+  "gateScanLogs",
+  "reservations",
+  "purchaseOrders",
+  "purchaseInvoices",
+  "inventoryDocuments",
+  "reconciliations",
+  "warehouseTransfers",
+  "warehouseTransactions",
+  "mallPayments",
+  "mallGardenRevenues",
+  "mallGardenExpenses",
+  "mallTerminatedContractsArchive",
+  "auditLogs",
+] as const;
+
+/** Sort chronological activity lists newest-first without changing equal-time order. */
+export function sortTimestampedRecordsNewestFirst<T>(records: readonly T[]): T[] {
+  return records
+    .map((record, originalIndex) => ({
+      record,
+      originalIndex,
+      timestamp: extractRecordTimestamp(record),
+    }))
+    .sort((left, right) => {
+      const timestampDifference = right.timestamp - left.timestamp;
+      return timestampDifference || left.originalIndex - right.originalIndex;
+    })
+    .map(({ record }) => record);
+}
+
+function sortTimestampOrderedStateCollections(state: Record<string, any>): void {
+  if (!state || typeof state !== "object") return;
+  for (const collection of TIMESTAMP_ORDERED_SYNC_COLLECTIONS) {
+    if (Array.isArray(state[collection])) {
+      state[collection] = sortTimestampedRecordsNewestFirst(state[collection]);
+    }
+  }
+}
+
 function mergeDeletedEntitiesMap(
   localMap?: Record<string, Record<string, number>> | null,
   remoteMap?: Record<string, Record<string, number>> | null,
@@ -1604,6 +1659,7 @@ export function applyIncomingErpPayload(
       menuRecipes: mergedMenuRecipes,
     };
 
+    sortTimestampOrderedStateCollections(nextState);
     erpStore.state = nextState;
     if (typeof erpStore.recalculateAccountBalances === "function") {
       erpStore.recalculateAccountBalances();
@@ -2345,6 +2401,11 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         }
       }
       state.customVoucherCategories = Array.from(seen.values());
+    }
+
+    sortTimestampOrderedStateCollections(state);
+    if (localOrders !== null) {
+      localOrders = sortTimestampedRecordsNewestFirst(localOrders);
     }
 
     if (touchedFinancial && typeof erpStore.recalculateAccountBalances === "function") {
