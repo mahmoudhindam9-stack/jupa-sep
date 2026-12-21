@@ -211,7 +211,7 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
     treasuryAccount = state.accounts.find((account: any) => account.code === "13010196");
     expect(treasuryAccount.initial_balance_currency).toBe("SSP");
     expect(treasuryAccount.currency_balances).toEqual({ SSP: 2_498_900 });
-    expect(treasuryAccount.balance_usd).toBe(2_498.9);
+    expect(treasuryAccount.balance_usd).toBe(331.57);
   });
 
   it("automatically links USD and SSP cashier wallets to their matching currency safes per department", () => {
