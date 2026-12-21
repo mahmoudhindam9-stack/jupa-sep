@@ -1491,9 +1491,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       // Any record-level conflict requires the client to hydrate the current authoritative
       // snapshot before it can acknowledge the stale local outbox item.
       const isConflict = Boolean(rpcData.conflict) || conflictCount > 0;
+      const isSyncBusy = rpcData.busy === true || rpcData.reason === "sync-busy";
       const isAllRejected =
         acceptedCount === 0 && duplicateCount === 0 && conflictCount === 0 && rejectedCount > 0;
-      const status = isConflict ? 409 : isAllRejected ? 403 : rpcData.ok ? 200 : 400;
+      const status = isSyncBusy ? 429 : isConflict ? 409 : isAllRejected ? 403 : rpcData.ok ? 200 : 400;
       sendJson(res, status, {
         ...rpcData,
         ok: status === 200,
