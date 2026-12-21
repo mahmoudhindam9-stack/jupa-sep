@@ -3167,13 +3167,13 @@ export function mergeCentralBootstrapSnapshot(
         .map((change) => `${change.entityType}::${change.entityId}`),
     );
     const localBefore = computeIncrementalChanges(buildCompactErpPayload(), deviceId)
-      .filter((change) => !(
-        change.operation === "delete" &&
-        (
-          restoredFinancialKeys.has(`${change.entityType}::${change.entityId}`) ||
-          alreadyPendingDeleteKeys.has(`${change.entityType}::${change.entityId}`)
-        )
-      ));
+      .filter((change) => {
+        const entityKey = `${change.entityType}::${change.entityId}`;
+        // Never let an upsert diff coalesce over an explicit pending offline delete.
+        // A stale delete is first acknowledged by the restore helper, so only
+        // genuinely pending/newer deletes reach this filter.
+        return !restoredFinancialKeys.has(entityKey) && !alreadyPendingDeleteKeys.has(entityKey);
+      });
     if (localBefore.length > 0) enqueueOutboxChanges(localBefore);
     if (hasLocalUnsyncedMutation || getOutboxCount() > 0 || localBefore.length > 0) {
       hasLocalUnsyncedMutation = true;
@@ -3188,7 +3188,13 @@ export function mergeCentralBootstrapSnapshot(
   // Compare the merged result against the downloaded snapshot, not the old local baseline.
   markSnapshotBaselineSynced(snapshot);
   if (preserveLocal) {
-    const mergedLocalChanges = computeIncrementalChanges(buildCompactErpPayload(), deviceId);
+    const pendingDeleteKeys = new Set(
+      getOutboxChanges()
+        .filter((change) => change.operation === "delete")
+        .map((change) => `${change.entityType}::${change.entityId}`),
+    );
+    const mergedLocalChanges = computeIncrementalChanges(buildCompactErpPayload(), deviceId)
+      .filter((change) => !pendingDeleteKeys.has(`${change.entityType}::${change.entityId}`));
     if (mergedLocalChanges.length > 0) enqueueOutboxChanges(mergedLocalChanges);
   }
 
