@@ -1483,10 +1483,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         }
         const originDeviceId = sanitizeId(raw.deviceId || deviceId);
         const originEntityId = sanitizeId(raw.entityId || payload.id);
+        const legacyPaperReference = String(
+          payload.reference_number ?? payload.reference ?? "",
+        ).trim();
         return {
           ...raw,
           payload: {
             ...payload,
+            ...(legacyPaperReference && !payload.reference_number
+              ? { reference_number: legacyPaperReference }
+              : {}),
             origin_device_id: payload.origin_device_id || originDeviceId,
             internal_code: payload.internal_code || `VCH-${originDeviceId}-${originEntityId}`,
           },
