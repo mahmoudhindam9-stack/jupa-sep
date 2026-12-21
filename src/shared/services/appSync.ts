@@ -3594,13 +3594,19 @@ async function performCloudSync(options?: { manual?: boolean }) {
           hasLocalUnsyncedMutation = false;
         }
 
-        // 3. Push durable outbox in bounded delta batches (NEVER full snapshot)
+        // 3. Push durable outbox in bounded delta batches (NEVER full snapshot).
+        // Duplicate voucher references remain in the durable outbox for correction, but
+        // they must not block unrelated records behind them in the same pending queue.
         const pushedEntityTypes = new Set<string>();
+        const deferredDuplicateVoucherChangeIds = new Set<string>();
         let pushRevision = Math.max(serverRevision, getServerSyncMetadata().revision);
         let pushFailed: { conflict?: boolean; retryable?: boolean; reason?: string } | null = null;
 
         while (getOutboxCount() > 0) {
-          const batch = getOutboxChanges();
+          const batch = getOutboxChanges().filter(
+            (change) => !deferredDuplicateVoucherChangeIds.has(String(change.changeId || "")),
+          );
+          if (batch.length === 0) break;
           const currentEpoch = Number((erpStore.getState() as any)?.productionResetEpoch || localEpoch);
           const knownNumericRev = getServerSyncMetadata().revision;
           const pushRes = await pushDeltasViaCentralSyncGateway({
@@ -3627,15 +3633,43 @@ async function performCloudSync(options?: { manual?: boolean }) {
             if (Number.isFinite(Number(pushRes.revision))) {
               pushRevision = Math.max(pushRevision, Number(pushRes.revision));
             }
-            if (Array.isArray(pushRes.rejectedChanges) && pushRes.rejectedChanges.length > 0) {
-              const firstRejected = pushRes.rejectedChanges[0];
-              const rejectedReason = String(firstRejected?.reason || "server-rejected-change");
+            const rejectedChanges = Array.isArray(pushRes.rejectedChanges) ? pushRes.rejectedChanges : [];
+            let duplicateVoucherRejections = rejectedChanges.filter(
+              (item) => String(item?.reason || "") === "duplicate-voucher-reference",
+            );
+            if (
+              duplicateVoucherRejections.length === 0 &&
+              pushRes.reason === "duplicate-voucher-reference"
+            ) {
+              // Defensive compatibility for older gateways that returned the reason
+              // without identifying each rejected change ID.
+              duplicateVoucherRejections = batch
+                .filter((change) => change.entityType === "vouchers" && change.operation === "upsert")
+                .map((change) => ({ changeId: change.changeId, reason: "duplicate-voucher-reference" }));
+            }
+            if (duplicateVoucherRejections.length > 0) {
+              for (const rejected of duplicateVoucherRejections) {
+                const changeId = String(rejected?.changeId || "");
+                if (changeId) deferredDuplicateVoucherChangeIds.add(changeId);
+              }
+              pushFailed = { reason: "duplicate-voucher-reference" };
+            }
+
+            const otherRejectedChanges = rejectedChanges.filter(
+              (item) => String(item?.reason || "") !== "duplicate-voucher-reference",
+            );
+            if (otherRejectedChanges.length > 0) {
+              const rejectedReason = String(otherRejectedChanges[0]?.reason || "server-rejected-change");
               pushFailed = {
-                reason: rejectedReason === "duplicate-voucher-reference"
-                  ? rejectedReason
-                  : `delta-change-rejected:${rejectedReason}`,
+                reason: `delta-change-rejected:${rejectedReason}`,
               };
               break;
+            }
+            if (duplicateVoucherRejections.length > 0) {
+              // Accepted changes in this batch are already acknowledged by the gateway.
+              // Continue with later outbox batches while leaving only the duplicate voucher
+              // operation pending for a user to correct; never discard it automatically.
+              continue;
             }
             if (Array.isArray(pushRes.conflicts) && pushRes.conflicts.length > 0) {
               // A partial commit can contain stale record conflicts even when some other
