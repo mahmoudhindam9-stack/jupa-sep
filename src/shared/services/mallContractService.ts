@@ -154,6 +154,16 @@ export interface MallContractDraft {
   data: Record<string, any>;
 }
 
+/** A contract can be saved or edited once the shop and tenant are identified.
+ * Scanned contract/ID attachments are optional and may be added later.
+ */
+export function canSaveMallContract(input: {
+  shop_id?: string | null;
+  tenant_name?: string | null;
+}): boolean {
+  return Boolean(String(input.shop_id || "").trim() && String(input.tenant_name || "").trim());
+}
+
 export function loadMallContractDrafts(): MallContractDraft[] {
   try {
     if (typeof window === "undefined" || !window.localStorage) return [];
