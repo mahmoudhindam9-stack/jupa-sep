@@ -653,7 +653,7 @@ function LoginPage() {
       username: newUsername,
       email: `${newUsername}@restocash.com`,
       phone: "",
-      role: "admin",
+      role: "super_admin",
       password: newPassword,
       permissions,
       created_at: new Date().toISOString(),
@@ -663,7 +663,7 @@ function LoginPage() {
     erpStore.setCurrentUser(newUsername);
     localStorage.setItem("remember_me", "true");
     localStorage.setItem("restocash_auth_user", `${newUsername}@restocash.com`);
-    localStorage.setItem("restocash_user_role", "admin");
+    localStorage.setItem("restocash_user_role", "super_admin");
     setHasLocalAccounts(true);
     navigate({ to: "/admin/users" });
   };
@@ -738,7 +738,7 @@ function LoginPage() {
       const profile = await authService.getProfile(data.session.user.id);
       if (
         !profile?.id ||
-        profile.role !== "admin" ||
+        (profile.role !== "admin" && profile.role !== "super_admin") ||
         profile.permissions?.super_admin_full_access !== true
       ) {
         await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
@@ -882,7 +882,7 @@ function LoginPage() {
       // This deliberately falls through to the awaited signInHostedUser path below.
       if (foundUser && passwordMatches && !hostedOnline) {
         const activeUsername = String(foundUser.username).trim().toLowerCase();
-        const activeRole = String(foundUser.role || "cashier").trim().toLowerCase();
+        const activeRole = isFirstAdminAliasUser(foundUser) ? "super_admin" : String(foundUser.role || "cashier").trim().toLowerCase();
         const activeEmail =
           foundUser.email ||
           (activeUsername.includes("@")
@@ -1109,7 +1109,7 @@ function LoginPage() {
           localStorage.removeItem("restocash_user_role");
           sessionStorage.removeItem("restocash_user_role");
           const existingLocal = findMatchingLocalUser(activeUsername, directoryUsers);
-          const activeRole = String(existingLocal?.role || profile.role || "cashier")
+          const activeRole = isFirstAdminAliasUser(existingLocal || profile) ? "super_admin" : String(existingLocal?.role || profile.role || "cashier")
             .trim()
             .toLowerCase();
           if (rememberMe) {
