@@ -112,7 +112,7 @@ fs.writeFileSync(path.join(distDir, "404.html"), rootIndexHtmlContent, "utf8");
 fs.writeFileSync(path.join(distDir, "_redirects"), "/*    /index.html   200\n", "utf8");
 
 // 6b. Write build-meta.json so desktop & web clients can accurately detect fresh builds
-let pkgVersion = "1.3.95";
+let pkgVersion = "1.3.96";
 try {
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
   if (pkg?.version) pkgVersion = String(pkg.version);
