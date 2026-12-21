@@ -142,7 +142,7 @@ export function TreasuryMovementsReportView({
       rows.push({
         id: tx.id,
         date: dateStr,
-        sortTimestamp: Date.parse(String(tx.date || tx.created_at || tx.timestamp || "")) || 0,
+        sortTimestamp: Date.parse(String(tx.date || tx.created_at || "")) || 0,
         treasury_id: tx.treasury_id,
         treasury_name: tr?.name_ar || tx.treasury_id,
         direction: isOut ? "out" : "in",
