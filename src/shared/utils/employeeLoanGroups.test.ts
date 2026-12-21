@@ -112,6 +112,7 @@ describe("employee loan summary groups", () => {
     const groups = groupEmployeeLoans(loans, [], (amount) => amount);
 
     expect(groups).toHaveLength(2);
+    expect(groups.map((group) => group.employeeId)).toEqual(["emp-2", "emp-1"]);
     expect(groups.find((group) => group.employeeId === "emp-1")?.paidLoanCount).toBe(1);
     expect(groups.find((group) => group.employeeId === "emp-2")?.activeLoanCount).toBe(1);
   });
