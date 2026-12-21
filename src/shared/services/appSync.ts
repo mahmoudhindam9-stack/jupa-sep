@@ -909,7 +909,22 @@ export function applyIncomingErpPayload(
               ? existing.password.trim()
               : String(cachedLocalCredential?.password || "").trim() || undefined;
         if (!existing) {
-          byUsername.set(uname, resolvedPassword ? { ...u, password: resolvedPassword } : { ...u });
+          const cachedLocalFields = cachedLocalCredential
+            ? {
+                ...(cachedLocalCredential.password_changed_at
+                  ? { password_changed_at: cachedLocalCredential.password_changed_at }
+                  : {}),
+                ...(cachedLocalCredential.must_change_password !== undefined
+                  ? { must_change_password: cachedLocalCredential.must_change_password }
+                  : {}),
+              }
+            : {};
+          byUsername.set(
+            uname,
+            resolvedPassword
+              ? { ...u, ...cachedLocalFields, password: resolvedPassword }
+              : { ...u, ...cachedLocalFields },
+          );
         } else {
           const localTs = extractRecordTimestamp(existing);
           const remoteTs = extractRecordTimestamp(u);
