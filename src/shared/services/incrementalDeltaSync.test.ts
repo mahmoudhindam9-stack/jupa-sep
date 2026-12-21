@@ -30,6 +30,7 @@ import {
   sortTimestampedRecordsNewestFirst,
   resetCloudSyncCaches,
   mergeManagedUsersByStableIdentity,
+  findLegacyUserAliasesCoveredByAuthUsers,
 } from "./appSync";
 import { erpStore } from "./erpStore";
 
@@ -2215,6 +2216,24 @@ describe("stable Auth identity user-directory merge", () => {
     );
 
     expect(merged).toHaveLength(0);
+  });
+
+  it("creates durable tombstones for legacy IDs and names superseded by a unique Auth profile", () => {
+    const aliases = findLegacyUserAliasesCoveredByAuthUsers(
+      [{
+        id: "legacy-user-1700000000",
+        username: "cashier_old",
+        email: "cashier@example.com",
+      }],
+      [{
+        id: authId,
+        username: "cashier_new",
+        email: "cashier@example.com",
+      }],
+    );
+
+    expect(aliases.userIds).toEqual(["legacy-user-1700000000"]);
+    expect(aliases.usernames).toEqual(["cashier_old"]);
   });
 
   it("respects deleted username tombstones while retaining the renamed Auth user", () => {
