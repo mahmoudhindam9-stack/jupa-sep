@@ -72,6 +72,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [devices, setDevices] = useState<ScannerDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState("");
+  const [isDetectingScanners, setIsDetectingScanners] = useState(false);
   const [scanMode, setScanMode] = useState<ScanColorMode>("color");
   const [scanDpi, setScanDpi] = useState<number>(200);
   const [isScanning, setIsScanning] = useState(false);
