@@ -1388,7 +1388,13 @@ export class ERPStore {
   getTreasuries() {
     const deletedTreasuryIds = (this.state as any).deletedEntities?.treasuries || {};
     return (this.state.treasuries || []).filter(
-      (t: any) => t && !t.deleted && !deletedTreasuryIds[String(t.id || "")],
+      (t: any) =>
+        t &&
+        !t.deleted &&
+        t.status !== "inactive" &&
+        t.status !== "closed" &&
+        t.status !== "archived" &&
+        !deletedTreasuryIds[String(t.id || "")],
     );
   }
   getCurrentBranch() {
@@ -4280,7 +4286,14 @@ export class ERPStore {
       });
       acc.currency_balances = cleanedMap;
       acc.balance_usd = Number(Number(usdBalanceMap[acc.code] || 0).toFixed(2));
-      acc.balance = balanceMap[acc.code] ?? acc.initial_balance ?? 0;
+      // Never add native amounts from different currencies together. For a
+      // multi-currency account, the summary balance is its USD equivalent;
+      // exact native amounts remain available in currency_balances.
+      const balanceCurrencies = Object.keys(cleanedMap);
+      acc.balance =
+        balanceCurrencies.length > 1
+          ? acc.balance_usd
+          : (balanceMap[acc.code] ?? acc.initial_balance ?? 0);
       if (acc.system_binding && acc.system_binding !== "none" && acc.sync_status !== "pending") {
         acc.sync_status = "synced";
       }
@@ -4338,6 +4351,23 @@ export class ERPStore {
         // Always track exact per-currency balances AND convert foreign-currency entries using their
         // recorded exchange rate so deposits/receipts in any currency never disappear or get overstated.
         const nativeByCurr: Record<string, number> = {};
+        const linkedTreasuryAccount = matchedCode ? accountMap.get(matchedCode) : undefined;
+        const savedOpeningCurrency = String(linkedTreasuryAccount?.initial_balance_currency || "")
+          .trim()
+          .toUpperCase();
+        const openingCurrency =
+          savedOpeningCurrency && savedOpeningCurrency !== "MULTI"
+            ? savedOpeningCurrency
+            : trCurr !== "MULTI"
+              ? trCurr
+              : "USD";
+        const openingRate = openingCurrency === "USD" ? 1 : this.getExchangeRate(openingCurrency);
+        const openingUsd = openingCurrency === "USD" ? opening : opening / (openingRate > 0 ? openingRate : 1);
+        if (Math.abs(opening) > 0.0001) nativeByCurr[openingCurrency] = opening;
+        const openingInTrCurr =
+          trCurr === "MULTI" || trCurr === "USD"
+            ? openingUsd
+            : openingUsd * (trRate > 0 ? trRate : 1);
         let totalNetInUsd = 0;
         let totalNetInTrCurr = 0;
 
@@ -4393,17 +4423,13 @@ export class ERPStore {
           }
         });
         (tr as any).currency_balances = cleanedNative;
-        const openingUsd =
-          trCurr === "USD" || trCurr === "MULTI"
-            ? opening
-            : opening / (trRate > 0 ? trRate : 1);
         (tr as any).balance_usd = Number((openingUsd + totalNetInUsd).toFixed(2));
 
         // Preserve opening_balance always and keep treasury balance strictly aligned with GL double-entry
         const finalBalance =
           trCurr === "MULTI"
-            ? Number((opening + totalNetInUsd).toFixed(2))
-            : Number((opening + totalNetInTrCurr).toFixed(2));
+            ? Number((openingUsd + totalNetInUsd).toFixed(2))
+            : Number((openingInTrCurr + totalNetInTrCurr).toFixed(2));
 
         tr.balance = finalBalance;
         tr.available_balance = finalBalance;
@@ -5372,11 +5398,38 @@ export class ERPStore {
     return val / r;
   }
 
+  setExchangeRates(rates: Record<string, number>) {
+    const current = (this.state as any).exchangeRates || {};
+    const next: Record<string, number> = { USD: 1 };
+    Object.entries({ ...current, ...(rates || {}) }).forEach(([rawCurrency, rawRate]) => {
+      const currency = String(rawCurrency || "").toUpperCase().trim();
+      const rate = Number(rawRate);
+      if (!currency) return;
+      if (currency === "USD") {
+        next.USD = 1;
+        return;
+      }
+      if (Number.isFinite(rate) && rate > 0) next[currency] = rate;
+    });
+    const keys = new Set([...Object.keys(current), ...Object.keys(next)]);
+    const changed = [...keys].some(
+      (key) => Number(current[key] || 0) !== Number(next[key] || 0),
+    );
+    if (!changed) return false;
+    (this.state as any).exchangeRates = next;
+    // Recompute opening-balance USD equivalents and all derived treasury totals
+    // immediately after the shared exchange rate changes.
+    this.recalculateAccountBalances();
+    return true;
+  }
+
   getExchangeRate(currency?: string): number {
     const curr = String(currency || "USD")
       .toUpperCase()
       .trim();
     if (curr === "USD" || !curr) return 1;
+    const sharedRate = Number((this.state as any).exchangeRates?.[curr] || 0);
+    if (Number.isFinite(sharedRate) && sharedRate > 0) return sharedRate;
     if (typeof window !== "undefined" && typeof localStorage !== "undefined") {
       try {
         const stored = localStorage.getItem("app_exchange_rates");
@@ -10473,6 +10526,7 @@ export class ERPStore {
     }
     let restoredCount = 0;
     let updatedCount = 0;
+    let accountTypeReclassified = false;
 
     this.ensureMallRentRevenueAccount();
 
@@ -10600,8 +10654,10 @@ export class ERPStore {
               : accCode.length >= 5
                 ? accCode.slice(0, 5)
                 : "14010");
-      const inferredType =
-        oracleAcc?.type || (accCode.startsWith("2") ? "liability" : "asset");
+      const isMallReceivableAccount = inferredParent === "14010" || inferredParent === "14030";
+      const inferredType = isMallReceivableAccount
+        ? "asset"
+        : oracleAcc?.type || (accCode.startsWith("2") ? "liability" : "asset");
 
       if (!this.state.accounts.some((a) => a.code === inferredParent)) {
         const l2Code = inferredParent.slice(0, 3);
@@ -10660,8 +10716,23 @@ export class ERPStore {
           existing.parent_code = inferredParent;
           changed = true;
         }
+        if (isMallReceivableAccount && existing.type !== "asset") {
+          existing.type = "asset";
+          existing.category = "current_assets";
+          accountTypeReclassified = true;
+          changed = true;
+        } else if (isMallReceivableAccount && existing.category !== "current_assets") {
+          existing.category = "current_assets";
+          changed = true;
+        }
         if (changed) updatedCount++;
       }
+    }
+
+    if (accountTypeReclassified) {
+      // Recalculate the historical ledger with the correct receivable debit/credit direction.
+      // Journal rows and amounts are left untouched.
+      this.recalculateAccountBalances();
     }
 
     return { restoredCount, updatedCount };
@@ -10748,6 +10819,7 @@ export class ERPStore {
     const newPayment: MallRentalPayment = {
       id: `pay-vch-${voucher.id}`,
       shop_id: shop.id,
+      customer_id: shop.customer_id,
       year,
       month,
       amount_due: due,
@@ -11410,21 +11482,33 @@ export class ERPStore {
     this.logAction("ADMIN", "حذف محل من المول", `تم حذف المحل وسجل مدفوعاته`, "DELETE");
   }
   recordMallPayment(payment, treasuryId) {
+    const linkedShop = (this.state.mallShops || []).find((shop) => shop.id === payment.shop_id);
+    const linkedCustomerId = String(linkedShop?.customer_id || payment.customer_id || "").trim();
+    const linkedCustomer = (this.state.parkCustomers || []).find(
+      (customer) => customer.id === linkedCustomerId,
+    );
+    const paymentWithCustomer = {
+      ...payment,
+      ...(linkedCustomerId ? { customer_id: linkedCustomerId } : {}),
+      ...(linkedCustomer?.account_code
+        ? { customer_account_code: linkedCustomer.account_code }
+        : {}),
+    };
     const existingIndex = (this.state.mallPayments || []).findIndex(
       (p) =>
         !p.voucher_id &&
-        p.shop_id === payment.shop_id &&
-        p.year === payment.year &&
-        p.month === payment.month,
+        p.shop_id === paymentWithCustomer.shop_id &&
+        p.year === paymentWithCustomer.year &&
+        p.month === paymentWithCustomer.month,
     );
     if (existingIndex >= 0)
       this.state.mallPayments[existingIndex] = {
         ...this.state.mallPayments[existingIndex],
-        ...payment,
+        ...paymentWithCustomer,
       };
     else {
       const newPayment = {
-        ...payment,
+        ...paymentWithCustomer,
         id: "pay-" + Date.now() + "-" + Math.random().toString(36).substr(2, 4),
       };
       this.state.mallPayments = [...(this.state.mallPayments || []), newPayment];
@@ -11768,6 +11852,7 @@ export class ERPStore {
         serial_number: primary.serial_number || secondary.serial_number,
         name_ar: primary.name_ar || secondary.name_ar,
         account_number: primary.account_number || secondary.account_number,
+        customer_id: primary.customer_id || secondary.customer_id,
         tenant_name: mergedTenant,
         phone: mergedPhone,
         monthly_rent: mergedRent,
@@ -12315,17 +12400,21 @@ export class ERPStore {
           (je.lines || []).some((l) => l.account_code === accCode),
         ).length
       : 0;
+    const linkedMallShops = (this.state.mallShops || []).filter(
+      (shop) => shop.customer_id === id,
+    ).length;
     const linkedAcc = accCode
       ? (this.state.accounts || []).find((a) => a.code === accCode)
       : undefined;
     const hasBalance = Math.abs(Number(linkedAcc?.balance || 0)) > 0.001;
-    const txCount = linkedVouchers + linkedTickets + linkedJournals;
+    const txCount = linkedVouchers + linkedTickets + linkedJournals + linkedMallShops;
 
     if (txCount > 0 || hasBalance) {
       const parts: string[] = [];
       if (linkedVouchers > 0) parts.push(`${linkedVouchers} سند مالي`);
       if (linkedTickets > 0) parts.push(`${linkedTickets} فاتورة/تذكرة`);
       if (linkedJournals > 0) parts.push(`${linkedJournals} قيد يومية`);
+      if (linkedMallShops > 0) parts.push(`${linkedMallShops} محل مرتبط`);
       if (hasBalance) parts.push(`رصيد قائم (${Number(linkedAcc?.balance || 0).toLocaleString()})`);
       return {
         allowed: false,

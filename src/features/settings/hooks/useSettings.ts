@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { translator } from "@/shared/services/translationService";
+import { erpStore } from "@/shared/services/erpStore";
 import {
   startLiveExchangeRateAutoSync,
   getStoredActualExchangeRates,
@@ -15,6 +16,19 @@ import {
 
 export type Currency = "EGP" | "USD" | "SSP";
 export type Language = "ar" | "en";
+
+function resolveSharedExchangeRates(): Record<Currency, number> {
+  const localRates = getEffectiveStoredExchangeRates();
+  const sharedRates = (erpStore.getState() as any)?.exchangeRates || {};
+  const merged: Record<string, number> = { ...localRates };
+  Object.entries(sharedRates).forEach(([rawCurrency, rawRate]) => {
+    const currency = String(rawCurrency || "").toUpperCase();
+    const rate = Number(rawRate);
+    if (Number.isFinite(rate) && rate > 0) merged[currency] = rate;
+  });
+  merged.USD = 1;
+  return merged as Record<Currency, number>;
+}
 
 export function formatTreasuryCurrency(amount: number, currencyCode?: string) {
   const num = Number(amount || 0);
@@ -69,7 +83,7 @@ export function useSettings(overridePageKey?: string) {
     getManualExchangeRateOverrides(),
   );
   const [exchangeRates, setExchangeRates] = useState<Record<Currency, number>>(() =>
-    getEffectiveStoredExchangeRates(),
+    resolveSharedExchangeRates(),
   );
 
   const currentPageKey = computePageKey(overridePageKey);
@@ -92,7 +106,12 @@ export function useSettings(overridePageKey?: string) {
       setActualExchangeRates(latestActuals);
       const latestOverrides = getManualExchangeRateOverrides();
       setManualRateOverrides(latestOverrides);
-      setExchangeRates(getEffectiveStoredExchangeRates());
+      const nextRates = resolveSharedExchangeRates();
+      setExchangeRates(nextRates);
+      // Bootstrap shared ERP rates from this device only when the cloud has no value.
+      // A shared rate always takes precedence over a stale localStorage value.
+      erpStore.setExchangeRates(nextRates);
+      localStorage.setItem("app_exchange_rates", JSON.stringify(nextRates));
     }
   }, [overridePageKey]);
 
@@ -101,7 +120,29 @@ export function useSettings(overridePageKey?: string) {
     startLiveExchangeRateAutoSync();
     loadSettings();
 
-    const handleCustomEvent = () => {
+    const handleCustomEvent = (event: any) => {
+      const detail = event?.detail || {};
+      const shared = (erpStore.getState() as any)?.exchangeRates || {};
+      if (detail.currency && Number(detail.rate) > 0) {
+        const currencyCode = String(detail.currency).toUpperCase();
+        erpStore.setExchangeRates({
+          ...getEffectiveStoredExchangeRates(),
+          ...shared,
+          [currencyCode]: Number(detail.rate),
+          USD: 1,
+        });
+      } else if (
+        (detail.liveSynced || event?.type === "app_live_rates_updated") &&
+        Number(detail.exchangeRates?.EGP) > 0
+      ) {
+        // Automatic live refresh updates EGP only; preserve the centrally fixed SSP rate.
+        erpStore.setExchangeRates({
+          ...getEffectiveStoredExchangeRates(),
+          ...shared,
+          EGP: Number(detail.exchangeRates.EGP),
+          USD: 1,
+        });
+      }
       loadSettings();
     };
 
@@ -188,9 +229,11 @@ export function useSettings(overridePageKey?: string) {
       setManualRateOverrides(nextOverrides);
     }
 
-    const latestEffective = getEffectiveStoredExchangeRates();
-    const newRates = { ...latestEffective, [curr]: cleanRate };
+    const sharedRates = (erpStore.getState() as any)?.exchangeRates || {};
+    const latestEffective = { ...getEffectiveStoredExchangeRates(), ...sharedRates };
+    const newRates = { ...latestEffective, [curr]: cleanRate, USD: 1 };
     setExchangeRates(newRates);
+    erpStore.setExchangeRates(newRates);
     if (typeof localStorage !== "undefined") {
       localStorage.setItem("app_exchange_rates", JSON.stringify(newRates));
       window.dispatchEvent(

@@ -195,6 +195,8 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
     let treasuryAccount = state.accounts.find((account: any) => account.code === "13010196");
     expect(treasuryAccount.initial_balance_currency).toBe("SSP");
     expect(treasuryAccount.currency_balances).toEqual({ SSP: 2_498_900 });
+    expect(state.treasuries[0].currency_balances).toEqual({ SSP: 2_498_900 });
+    expect(state.treasuries[0].balance).toBe(2_498_900);
     expect(treasuryAccount.balance).toBe(2_498_900);
     expect(treasuryAccount.balance_usd).toBe(331.57);
     expect(
@@ -211,6 +213,8 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
     treasuryAccount = state.accounts.find((account: any) => account.code === "13010196");
     expect(treasuryAccount.initial_balance_currency).toBe("SSP");
     expect(treasuryAccount.currency_balances).toEqual({ SSP: 2_498_900 });
+    expect(state.treasuries[0].currency_balances).toEqual({ SSP: 2_498_900 });
+    expect(state.treasuries[0].balance).toBe(331.57);
     expect(treasuryAccount.balance_usd).toBe(331.57);
   });
 
@@ -420,6 +424,17 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
     // Float clearing account 110199 is zero
     const acc110199 = erpStore.getState().accounts.find((a) => a.code === "110199");
     expect(acc110199?.balance || 0).toBeCloseTo(0, 2);
+  });
+
+  it("prefers centrally synced exchange rates over stale device-local rates", () => {
+    const state = erpStore.getState() as any;
+    state.exchangeRates = { USD: 1, SSP: 7600 };
+    localStorage.setItem("app_exchange_rates", JSON.stringify({ USD: 1, SSP: 100 }));
+
+    expect(erpStore.getExchangeRate("SSP")).toBe(7600);
+    erpStore.setExchangeRates({ USD: 1, SSP: 7700 });
+    expect((erpStore.getState() as any).exchangeRates.SSP).toBe(7700);
+    expect(erpStore.getExchangeRate("SSP")).toBe(7700);
   });
 
   it("reverses and re-applies dual-currency opening deductions cleanly when editing or deleting an open shift", () => {

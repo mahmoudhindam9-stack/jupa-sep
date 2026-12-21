@@ -713,6 +713,7 @@ export interface MallShop {
   shop_number: string;
   name_ar: string;
   account_number: string;
+  customer_id?: string;
   tenant_name: string;
   phone: string;
   monthly_rent: number;
@@ -815,6 +816,8 @@ export interface TerminatedContractRecord {
 export interface MallRentalPayment {
   id: string;
   shop_id: string;
+  customer_id?: string;
+  customer_account_code?: string;
   year: number;
   month: number;
   amount_due: number;
@@ -1250,6 +1253,7 @@ export interface ERPStoreState {
   employeeCustodies?: EmployeeCustody[];
   reservations?: FinancialReservation[];
   accounts: Account[];
+  exchangeRates?: Record<string, number>;
   journalEntries: JournalEntry[];
   auditLogs: AuditLog[];
   inventoryExpiry: {
