@@ -3114,6 +3114,12 @@ async function performCloudSync(options?: { manual?: boolean }) {
           }
         }
 
+        // Keep the server revision for the next push's baseRevision, but do NOT move
+        // the download cursor here. Only pullAndMergeCentralDeltas may advance that cursor.
+        if (didPushDelta && pushRevision > getServerSyncMetadata().revision) {
+          saveServerSyncMetadata({ revision: pushRevision });
+        }
+
         // Catch up again after a successful push. Another device may have committed between
         // our initial pull and this push; only a second download may move our cursor past it.
         let postPushPullFailed: string | null = null;
