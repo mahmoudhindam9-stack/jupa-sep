@@ -326,6 +326,8 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
         explicitPerms ||
         (hasExplicitPermissionMap(state.userPermissions?.["admin"]) ? state.userPermissions["admin"] : null);
       return {
+        id: undefined,
+        full_name: "Mahmoud Hendam",
         email: storedUser.includes("@") ? storedUser : "admin@restocash.com",
         username: username || "admin",
         role: "admin",
@@ -343,6 +345,8 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
 
   if (role === "admin" || role === "super_admin" || resolvedUsername === "admin") {
     return {
+      id: String(localRecord.id || ""),
+      full_name: String(localRecord.full_name || resolvedUsername),
       email: localRecord.email || storedUser,
       username: resolvedUsername,
       role: "admin",
@@ -354,6 +358,8 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
   }
 
   return {
+    id: String(localRecord.id || ""),
+    full_name: String(localRecord.full_name || resolvedUsername),
     email: localRecord.email || storedUser,
     username: resolvedUsername,
     role,
@@ -395,6 +401,8 @@ function AdminLayout({ children }: { children?: ReactNode }) {
   const navigate = useNavigate();
   const pathname = location.pathname;
   const [user, setUser] = useState<{
+    id?: string;
+    full_name?: string;
     email?: string;
     username?: string;
     role?: string;
@@ -487,7 +495,9 @@ function AdminLayout({ children }: { children?: ReactNode }) {
             : (explicitPerms || defaultPermissionsForRole(activeRole));
 
         const activeUser = {
-          email: session.user.email || profile.email || profile.username,
+          id: String(profile.id),
+          full_name: String(profile.full_name || activeUsername),
+          email: profile.email || session.user.email || profile.username,
           username: activeUsername,
           role: activeRole,
           permissions: resolvedPermissions,
@@ -675,14 +685,43 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         const local = readLocalUser(storedUser);
         if (local) {
           setUser((prev) => {
+            if (!prev) return local;
+
+            const prevId = String(prev.id || "").trim().toLowerCase();
+            const localId = String(local.id || "").trim().toLowerCase();
+            const prevUsername = String(prev.username || "").trim().toLowerCase();
+            const localUsername = String(local.username || "").trim().toLowerCase();
+            const prevEmail = String(prev.email || "").trim().toLowerCase();
+            const localEmail = String(local.email || "").trim().toLowerCase();
+            const sameActiveUser =
+              (!!prevId && !!localId && prevId === localId) ||
+              (!!prevUsername && prevUsername === localUsername) ||
+              (!!prevEmail && prevEmail === localEmail);
+
+            // An unrelated local-directory row must never replace the identity
+            // already validated against the active Supabase session.
+            if (!sameActiveUser) return prev;
+
+            const next = {
+              ...prev,
+              ...local,
+              id: local.id || prev.id,
+              full_name: local.full_name || prev.full_name,
+              username: local.username || prev.username,
+              email: local.email || prev.email,
+              role: local.role || prev.role,
+              permissions: local.permissions || prev.permissions,
+              permissionsManaged: local.permissionsManaged ?? prev.permissionsManaged,
+            };
             if (
-              prev &&
-              prev.username === local.username &&
-              JSON.stringify(prev.permissions) === JSON.stringify(local.permissions)
+              next.username === prev.username &&
+              next.full_name === prev.full_name &&
+              next.role === prev.role &&
+              JSON.stringify(next.permissions) === JSON.stringify(prev.permissions)
             ) {
               return prev;
             }
-            return local;
+            return next;
           });
         }
       }
