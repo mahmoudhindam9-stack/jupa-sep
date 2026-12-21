@@ -160,7 +160,11 @@ async function verifyOrRefreshExistingCloudSession(session: any): Promise<{
     await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
     return { session: null, invalid: true };
   } catch (error: any) {
-    return { session: null, invalid: isInvalidSupabaseSessionError(error) };
+    const invalid = isInvalidSupabaseSessionError(error);
+    if (invalid) {
+      await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+    }
+    return { session: null, invalid };
   }
 }
 
@@ -188,6 +192,10 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
         existingSession.user.user_metadata?.username || cloudEmail.split("@")[0] || "",
       ).trim().toLowerCase();
       if (activeIdentity === cloudId || activeIdentity === cloudEmail || activeBase === cloudUsername) {
+        if (options?.allowLocalCredentialLogin && isNavigatorOnline()) {
+          const verified = await verifyOrRefreshExistingCloudSession(existingSession);
+          return verified.session;
+        }
         return existingSession;
       }
       // A signed-in session cannot authorize another local identity when its Users row is missing.
