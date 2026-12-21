@@ -5,7 +5,7 @@
   "sideEffects": false,
   "type": "module",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.0.0 <25.0.0"
   },
   "scripts": {
     "dev": "vite --config config/vite.config.ts",
@@ -86,7 +86,8 @@
     "vaul": "^1.1.2",
     "vite-tsconfig-paths": "^6.0.2",
     "xlsx": "^0.18.5",
-    "zod": "^3.24.2"
+    "zod": "^3.24.2",
+    "esbuild": "^0.25.5"
   },
   "devDependencies": {
     "@eslint/js": "^9.32.0",
@@ -109,5 +110,8 @@
     "typescript-eslint": "^8.56.1",
     "vite": "^8.0.16",
     "vitest": "^1.4.5"
+  },
+  "allowScripts": {
+    "esbuild": true
   }
 }
