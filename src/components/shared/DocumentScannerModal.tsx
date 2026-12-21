@@ -301,6 +301,32 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     void runPhysicalScan({ replaceExisting: true, batchAdf: false });
   };
 
+  // Retry must rediscover the physical device first. This handles scanners that were
+  // powered on or connected after the document scanner window was opened.
+  const handleRetryPhysicalScanner = async () => {
+    setPages([]);
+    setSelectedIndex(0);
+    setZoomPercent(100);
+    const detected = await refreshConnectedScanners();
+    if (!detected.available || detected.devices.length === 0) {
+      toast.error(
+        isEn
+          ? "No scanner is available through the local desktop scanner service."
+          : "لم يتم العثور على سكانر. تأكد من تشغيله وتوصيله ثم اضغط إعادة البحث.",
+      );
+      return;
+    }
+    const preferred =
+      detected.devices.find((device) => device.id === selectedDeviceId) || detected.devices[0];
+    if (!preferred) return;
+    setSelectedDeviceId(preferred.id);
+    await runPhysicalScan({
+      replaceExisting: true,
+      batchAdf: false,
+      deviceIdOverride: preferred.id,
+    });
+  };
+
   // Action: إضافة ورقة لهذا الملف (Scan & append one more sheet)
   const handleAddPageFromScanner = () => {
     void runPhysicalScan({ replaceExisting: false, batchAdf: false });
