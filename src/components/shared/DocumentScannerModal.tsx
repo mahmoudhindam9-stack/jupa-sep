@@ -160,7 +160,7 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
 
       const startIdx = opts.replaceExisting ? 1 : pagesCountRef.current + 1;
       const res = await triggerHardwareScan({
-        deviceId: opts.deviceIdOverride ?? selectedDeviceId,
+        deviceId: opts.deviceIdOverride ?? selectedDeviceIdRef.current,
         mode: scanMode,
         dpi: scanDpi,
         batchAdf: Boolean(opts.batchAdf),
