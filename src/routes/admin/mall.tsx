@@ -12,6 +12,7 @@ import { ScannedDocumentsStrip } from "@/components/shared/ScannedDocumentsStrip
 import { stitchPagesIntoSingleImage } from "@/shared/services/documentScannerService";
 import {
   buildOfficialMallLeaseContractHtml,
+  canSaveMallContract,
   computeRentStartDate,
   loadSavedMallLessorDefaults,
   saveMallLessorDefaults,
@@ -655,7 +656,8 @@ function MallManagementPage() {
   };
 
   const handleSaveContract = () => {
-    if (!contractForm.shop_id || !contractForm.tenant_name) {
+    if (!canSaveMallContract(contractForm)) {
+      toast.error("يرجى اختيار المحل وإدخال اسم المستأجر لحفظ العقد");
       return;
     }
 
@@ -3725,20 +3727,19 @@ function MallManagementPage() {
               </div>
             </div>
 
-            {/* 6. Mandatory Document Uploads */}
-            <div className="space-y-3 bg-amber-500/10 border border-amber-500/30 p-4 rounded-2xl">
-              <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300 font-black text-xs">
+            {/* 6. Optional Document Attachments */}
+            <div className="space-y-3 bg-muted/40 border border-border p-4 rounded-2xl">
+              <div className="flex items-center gap-2 text-muted-foreground font-black text-xs">
                 <AlertCircle size={16} />
                 <span>
-                  شروط الحفظ الإجبارية: لا يمكن حفظ العقد بدون رفع صورة العقد المسحوظ ضوئياً وصورة
-                  تحقيق الشخصية للمستأجر.
+                  المرفقات اختيارية: يمكنك حفظ العقد أو تعديل بياناته دون مسح العقد أو الهوية، وإرفاقهما لاحقاً عند توفرهما.
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                 <div className="space-y-2">
                   <label className="text-xs font-black text-foreground flex items-center gap-1.5">
                     <Upload size={14} className="text-emerald-600" />
-                    صورة العقد (مسح ضوئي / موقع) *{" "}
+                    صورة العقد (اختياري — مسح ضوئي / نسخة موقعة){" "}
                     {contractForm.contract_image && (
                       <span className="text-emerald-600 font-bold">✓ تم الرفع</span>
                     )}
@@ -3819,7 +3820,7 @@ function MallManagementPage() {
                 <div className="space-y-2">
                   <label className="text-xs font-black text-foreground flex items-center gap-1.5">
                     <Upload size={14} className="text-emerald-600" />
-                    صورة تحقيق الشخصية (الهوية / الجواز) *{" "}
+                    صورة تحقيق الشخصية (اختياري — الهوية / الجواز){" "}
                     {contractForm.id_image && (
                       <span className="text-emerald-600 font-bold">✓ تم الرفع</span>
                     )}
@@ -3901,16 +3902,11 @@ function MallManagementPage() {
               </Button>
               <Button
                 variant="save"
-                disabled={
-                  !contractForm.shop_id ||
-                  !contractForm.tenant_name ||
-                  !contractForm.contract_image ||
-                  !contractForm.id_image
-                }
+                disabled={!canSaveMallContract(contractForm)}
                 onClick={handleSaveContract}
                 className="rounded-xl font-bold cursor-pointer"
               >
-                حفظ العقد وربطه بالمحل والاحتفاظ بالمرفقات
+                حفظ العقد / التعديلات وربطه بالمحل
               </Button>
             </div>
           </DialogFooter>
