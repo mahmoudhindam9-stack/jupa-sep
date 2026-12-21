@@ -958,11 +958,16 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={handleNewFreshScan}
-                  className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-xs font-black text-white hover:bg-teal-800 cursor-pointer"
+                  onClick={() => void handleRetryPhysicalScanner()}
+                  disabled={isDetectingScanners || isScanning}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-teal-700 px-4 py-2 text-xs font-black text-white hover:bg-teal-800 disabled:opacity-60 cursor-pointer"
                 >
-                  <ScanLine className="h-4 w-4" />
-                  <span>{isEn ? "Retry Physical Scanner" : "إعادة المسح من السكانر"}</span>
+                  {isDetectingScanners ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <ScanLine className="h-4 w-4" />
+                  )}
+                  <span>{isDetectingScanners ? (isEn ? "Searching for scanner..." : "جاري البحث عن السكانر...") : isEn ? "Find and Scan" : "ابحث وابدأ المسح"}</span>
                 </button>
                 <button
                   type="button"
