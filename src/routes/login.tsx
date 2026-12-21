@@ -11,6 +11,7 @@ import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { isFirstAdminAliasUser, isMahmoudHendamName } from "@/shared/services/erpDefaults";
 import { erpStore, SystemUser, ROOT_DEFAULT_ADMIN, type UserPermission } from "@/shared/services/erpStore";
+import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { authService } from "@/features/auth/services/authService";
 import { isSupabaseAuthUnavailable } from "@/features/auth/services/authErrors";
 import { verifyOfflineUserPassword } from "@/features/auth/services/offlineLogin";
@@ -133,27 +134,7 @@ function findMatchingLocalUser(
     .replace(/ة/g, "ه");
   const digitsOnly = normalized.replace(/\D/g, "");
 
-  const exactMatch = directoryUsers.find((user) => {
-    const storedUsername = String(user.username || "")
-      .trim()
-      .toLowerCase();
-    const storedEmail = String(user.email || "")
-      .trim()
-      .toLowerCase();
-    const storedCode = String(user.employee_code || "")
-      .trim()
-      .toLowerCase();
-    return (
-      storedUsername === normalized ||
-      storedUsername === inputBaseUsername ||
-      (Boolean(storedCode) && storedCode === normalized) ||
-      (Boolean(storedEmail) && storedEmail === normalized) ||
-      (Boolean(storedEmail) && storedEmail.split("@")[0] === inputBaseUsername) ||
-      `${storedUsername}@restocash.com` === normalized ||
-      `${storedUsername}@restocash.local` === normalized ||
-      `${storedUsername}@juba.com` === normalized
-    );
-  });
+  const exactMatch = selectDirectoryUserByIdentity(directoryUsers, normalized);
 
   if (exactMatch) return exactMatch;
 
