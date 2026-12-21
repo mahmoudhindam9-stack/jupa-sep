@@ -1862,6 +1862,10 @@ describe("bidirectional timestamp merge and legacy opening-balance cleanup", () 
     expect(erpStore.state.treasuries[0].balance).toBe(25);
     expect(erpStore.state.journalEntries.map((entry: any) => entry.id)).toEqual(["je-current-voucher"]);
     expect(erpStore.state.deletedEntities.journalEntries["je-1797431187797-e3yq"]).toBeGreaterThan(0);
+    expect((erpStore.state as any).deletedJournalEntries[0]).toMatchObject({
+      id: "je-1797431187797-e3yq",
+      deleted_reason: "تنظيف قيد افتتاحي تجريبي قديم أثناء مزامنة الإنتاج",
+    });
     expect(erpStore.state.vouchers.map((voucher: any) => voucher.id)).toEqual(["voucher-current"]);
   });
 });
