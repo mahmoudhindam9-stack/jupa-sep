@@ -1536,7 +1536,9 @@ export function VouchersLedgerSection({
     setPurchaseItems((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  // Filtered Vouchers
+  // Filter vouchers and always present the newest transaction timestamp first.
+  // Sorting by the transaction's own created_at/date keeps a late-arriving synced
+  // record in the correct chronological position instead of appending it to the bottom.
   const filteredVouchers = useMemo(() => {
     return vouchers.filter((v) => {
       if (!showDeleted && v.deleted) return false;
@@ -1590,6 +1592,11 @@ export function VouchersLedgerSection({
       }
 
       return true;
+    }).sort((a, b) => {
+      const timeA = Date.parse(String(a.created_at || a.date || a.timestamp || "")) || 0;
+      const timeB = Date.parse(String(b.created_at || b.date || b.timestamp || "")) || 0;
+      if (timeA !== timeB) return timeB - timeA;
+      return String(b.id || "").localeCompare(String(a.id || ""));
     });
   }, [
     vouchers,
