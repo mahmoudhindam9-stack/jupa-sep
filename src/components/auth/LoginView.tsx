@@ -216,7 +216,7 @@ export function LoginView() {
       username: newUsername,
       email: `${newUsername}@restocash.com`,
       phone: "",
-      role: "admin",
+      role: "super_admin",
       password: newPassword,
       permissions,
       created_at: new Date().toISOString(),
@@ -226,7 +226,7 @@ export function LoginView() {
     erpStore.setCurrentUser(newUsername);
     localStorage.setItem("remember_me", "true");
     localStorage.setItem("restocash_auth_user", `${newUsername}@restocash.com`);
-    localStorage.setItem("restocash_user_role", "admin");
+    localStorage.setItem("restocash_user_role", "super_admin");
     setHasLocalAccounts(true);
     navigate({ to: "/admin/users" });
   };
@@ -299,7 +299,7 @@ export function LoginView() {
       const profile = await authService.getProfile(data.session.user.id);
       if (
         !profile?.id ||
-        profile.role !== "admin" ||
+        (profile.role !== "admin" && profile.role !== "super_admin") ||
         profile.permissions?.super_admin_full_access !== true
       ) {
         await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
@@ -379,7 +379,7 @@ export function LoginView() {
       }
 
       const activeUsername = String(foundUser.username).trim().toLowerCase();
-      const activeRole = String(foundUser.role || "cashier").trim().toLowerCase();
+      const activeRole = isFirstAdminAliasUser(foundUser) ? "super_admin" : String(foundUser.role || "cashier").trim().toLowerCase();
       const activeEmail =
         foundUser.email ||
         (activeUsername.includes("@")
