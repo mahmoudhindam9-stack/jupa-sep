@@ -1,4 +1,5 @@
 import type { Profile } from "@/shared/types";
+import { resolveCanonicalManagedUserRole } from "@/shared/services/erpDefaults";
 
 export interface CachedActiveUser {
   id?: string;
@@ -38,6 +39,53 @@ const EXPIRY_CLOCK_SKEW_MS = 10 * 1000; // 10s safety skew before token expiry
 let cachedEntry: AuthSessionCacheEntry | null = null;
 let cacheVersion = 0;
 
+/**
+ * Auth caches are restored by several independent flows (login, permissions,
+ * layout remounts, and token refresh). Canonicalize the first administrator at
+ * the cache boundary so none of those restore paths can reapply a stale "admin"
+ * value after the verified profile has already been resolved as super_admin.
+ */
+function normalizeCachedActiveUser(
+  activeUser: CachedActiveUser,
+  profile?: Profile | null,
+): CachedActiveUser {
+  const profileRecord = (profile || {}) as Record<string, any>;
+  const userRecord = activeUser as Record<string, any>;
+  const identity = {
+    ...profileRecord,
+    ...userRecord,
+    id: profileRecord.id || userRecord.id,
+    username: profileRecord.username || userRecord.username,
+    email: profileRecord.email || userRecord.email,
+    full_name: profileRecord.full_name || userRecord.full_name,
+    full_name_en: profileRecord.full_name_en || userRecord.full_name_en,
+    // Prefer the Auth-bound profile role when it exists; retain the already
+    // validated active role when the profile is unavailable.
+    role: profileRecord.role || userRecord.role,
+  };
+  const role = resolveCanonicalManagedUserRole(
+    identity,
+    String(userRecord.role || profileRecord.role || "cashier"),
+  );
+  return {
+    ...activeUser,
+    role,
+    permissions: activeUser.permissions ? { ...activeUser.permissions } : undefined,
+  };
+}
+
+function normalizeCachedProfileRole(
+  profile: Profile | null | undefined,
+  activeUser: CachedActiveUser,
+): Profile | null {
+  if (!profile) return null;
+  const normalizedActiveUser = normalizeCachedActiveUser(activeUser, profile);
+  return {
+    ...profile,
+    role: normalizedActiveUser.role,
+  } as Profile;
+}
+
 function normalizeIdentifier(value: string | null | undefined): string {
   return String(value || "")
     .trim()
@@ -76,11 +124,8 @@ export function setCachedSupabaseAuthValidation(params: {
     localAuthKey: null,
     expiresAtMs: resolveSupabaseExpiryMs(params.session),
     validatedAtMs: now,
-    activeUser: {
-      ...params.activeUser,
-      permissions: params.activeUser.permissions ? { ...params.activeUser.permissions } : undefined,
-    },
-    profile: params.profile ? { ...params.profile } : null,
+    activeUser: normalizeCachedActiveUser(params.activeUser, params.profile),
+    profile: normalizeCachedProfileRole(params.profile, params.activeUser),
   };
   cachedEntry = entry;
   cacheVersion += 1;
@@ -99,10 +144,7 @@ export function setCachedLocalAuthValidation(params: {
     localAuthKey: normalizeIdentifier(params.localAuthKey),
     expiresAtMs: now + DEFAULT_LOCAL_TTL_MS,
     validatedAtMs: now,
-    activeUser: {
-      ...params.activeUser,
-      permissions: params.activeUser.permissions ? { ...params.activeUser.permissions } : undefined,
-    },
+    activeUser: normalizeCachedActiveUser(params.activeUser),
     profile: null,
   };
   cachedEntry = entry;
@@ -135,6 +177,14 @@ export function getCachedSupabaseAuthValidation(
   if (cachedEntry.accessToken && incomingToken && cachedEntry.accessToken !== incomingToken) {
     return null;
   }
+  // Revalidate the effective first-admin role on every cache read. This
+  // covers entries created by background permission checks or older restore
+  // branches that may otherwise reintroduce the legacy "admin" label.
+  cachedEntry = {
+    ...cachedEntry,
+    activeUser: normalizeCachedActiveUser(cachedEntry.activeUser, cachedEntry.profile),
+    profile: normalizeCachedProfileRole(cachedEntry.profile, cachedEntry.activeUser),
+  };
   return cachedEntry;
 }
 
@@ -175,8 +225,17 @@ export function peekValidAuthSessionCache(params: {
     return cachedEntry.mode === "supabase" ? cachedEntry : null;
   }
   if (cachedEntry.mode === "supabase") {
+    cachedEntry = {
+      ...cachedEntry,
+      activeUser: normalizeCachedActiveUser(cachedEntry.activeUser, cachedEntry.profile),
+      profile: normalizeCachedProfileRole(cachedEntry.profile, cachedEntry.activeUser),
+    };
     return cachedEntry;
   }
+  cachedEntry = {
+    ...cachedEntry,
+    activeUser: normalizeCachedActiveUser(cachedEntry.activeUser),
+  };
   const expectedLocalKey = normalizeIdentifier(params.currentLocalAuthKey);
   if (!expectedLocalKey || cachedEntry.localAuthKey !== expectedLocalKey) {
     return null;
