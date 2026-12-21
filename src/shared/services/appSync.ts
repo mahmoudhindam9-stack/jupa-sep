@@ -849,6 +849,24 @@ export function mergeManagedUsersByStableIdentity(
     return username ? "username:" + username : "";
   };
 
+  // Keep cached local credentials indexed before applying user-deletion tombstones.
+  // A legacy local ID may be tombstoned precisely because its UUID-backed cloud
+  // replacement exists; its password is still needed for offline login on this device.
+  const localCredentialByIdentity = new Map<string, { user: any; timestamp: number }>();
+  for (const user of currentList) {
+    const password = typeof user?.password === "string" ? user.password.trim() : "";
+    const key = identityKey(user);
+    if (!password || !key) continue;
+    const raw = user?.password_changed_at || user?.updated_at || user?.created_at || 0;
+    const timestamp = typeof raw === "number"
+      ? raw
+      : Date.parse(String(raw || "")) || 0;
+    const previous = localCredentialByIdentity.get(key);
+    if (!previous || timestamp >= previous.timestamp) {
+      localCredentialByIdentity.set(key, { user, timestamp });
+    }
+  }
+
   const groups = new Map<string, Array<{ user: any; incoming: boolean }>>();
   const addRecords = (records: any[], incoming: boolean) => {
     for (const user of records) {
@@ -939,6 +957,18 @@ export function mergeManagedUsersByStableIdentity(
       }
     } else {
       delete selected.password;
+    }
+
+    const cachedLocal = localCredentialByIdentity.get(key)?.user;
+    const cachedPassword = typeof cachedLocal?.password === "string" ? cachedLocal.password.trim() : "";
+    if (cachedPassword) {
+      selected.password = cachedPassword;
+      if (cachedLocal.password_changed_at) {
+        selected.password_changed_at = cachedLocal.password_changed_at;
+      }
+      if (cachedLocal.must_change_password !== undefined) {
+        selected.must_change_password = cachedLocal.must_change_password;
+      }
     }
 
     const finalUsername = String(selected.username || "").trim().toLowerCase();
