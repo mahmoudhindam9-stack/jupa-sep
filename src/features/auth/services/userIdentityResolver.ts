@@ -115,3 +115,25 @@ export function selectDirectoryUserByIdentity<T extends DirectoryIdentityRecord>
 
   return resolved as T;
 }
+
+
+/**
+ * Resolve the active local user for cloud sync.
+ *
+ * The explicitly selected local identity remains authoritative. When that
+ * identity no longer resolves because its username was renamed remotely, the
+ * same Supabase Auth UUID may recover the canonical Users row. This fallback
+ * must never override an active identity that resolves to a different user.
+ */
+export function selectDirectoryUserForCloudSync<T extends DirectoryIdentityRecord>(
+  users: readonly T[] | null | undefined,
+  rawIdentity: unknown,
+  authUserId: unknown,
+): T | null {
+  const identityMatch = selectDirectoryUserByIdentity(users, rawIdentity);
+  if (identityMatch) return identityMatch;
+
+  const stableAuthId = normalize(authUserId);
+  if (!isUuid(stableAuthId) || !Array.isArray(users)) return null;
+  return users.find((user) => normalize(user?.id) === stableAuthId) || null;
+}

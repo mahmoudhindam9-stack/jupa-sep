@@ -10,6 +10,7 @@ import {
   isDateInFreeGracePeriod,
 } from "./mallContractService";
 import type { PosCashSettlementResult } from "../utils/posCashSettlement";
+import { mergeDirectoryUsersByStableId } from "../utils/managedUserDirectoryMerge";
 import {
   addDenominationCounts,
   createEmptyDenominationCounts,
@@ -1479,13 +1480,17 @@ export class ERPStore {
       this.state.employees,
     ).filter((u) => !deletedSet.has(String(u.username || "").trim().toLowerCase()));
 
-    const cloudUsers = (Array.isArray(users) ? users : [])
-      .filter(
+    // A remote username rename can leave the previous local alias and the
+    // new Auth-profile row in the same reconciliation batch. Collapse only
+    // stable UUID duplicates before username/email normalization so one
+    // Supabase account never becomes two local Users records.
+    const cloudUsers = mergeDirectoryUsersByStableId(
+      (Array.isArray(users) ? users : []).filter(
         (user) =>
           Boolean(user?.id && user?.username) &&
           !deletedSet.has(String(user.username || "").trim().toLowerCase()),
-      )
-      .map((user) => {
+      ),
+    ).map((user) => {
         const normalizedUsername = String(user.username).trim().toLowerCase();
         const normalizedEmail = String(user.email || `${normalizedUsername}@restocash.com`)
           .trim()
