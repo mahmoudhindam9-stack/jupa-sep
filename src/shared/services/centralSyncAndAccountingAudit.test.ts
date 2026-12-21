@@ -224,6 +224,109 @@ describe("Chart of Accounts Audit, AP/AR Reconciliation, Clean Start 2027, and O
     expect(nextState.treasuries.every((t: any) => t.balance === 0)).toBe(true);
   });
 
+  it("returns only active, non-deleted treasuries while retaining tombstone guards", () => {
+    const state = erpStore.getState() as any;
+    state.treasuries = [
+      { id: "safe-usd-active", currency: "USD", status: "active" },
+      { id: "safe-ssp-active", currency: "SSP", status: "active" },
+      { id: "safe-soft-deleted", currency: "USD", status: "active", deleted: true },
+      { id: "safe-tombstoned", currency: "USD", status: "active" },
+      { id: "safe-inactive", currency: "USD", status: "inactive" },
+    ];
+    state.deletedEntities = {
+      ...(state.deletedEntities || {}),
+      treasuries: { "safe-tombstoned": true },
+    };
+
+    expect(erpStore.getTreasuries().map((treasury: any) => treasury.id)).toEqual([
+      "safe-usd-active",
+      "safe-ssp-active",
+    ]);
+    expect(state.deletedEntities.treasuries["safe-tombstoned"]).toBe(true);
+  });
+
+  it("reclassifies mall tenant subaccounts under receivables as assets", () => {
+    const state = erpStore.getState() as any;
+    state.mallShops = [
+      {
+        id: "shop-account-type-test",
+        shop_number: "D1",
+        name_ar: "محل اختبار",
+        account_number: "14030102",
+        tenant_name: "عميل اختبار",
+        phone: "",
+        monthly_rent: 0,
+        status: "rented",
+      },
+    ];
+    state.accounts = [
+      {
+        id: "acc-mall-account-type-test",
+        code: "14030102",
+        name_ar: "حساب عميل اختبار",
+        name_en: "Test tenant account",
+        type: "revenue",
+        category: "income",
+        parent_code: "14030",
+        level: 4,
+        balance: 0,
+        initial_balance: 0,
+        currency: "MULTI",
+        status: "active",
+      },
+    ];
+    state.journalEntries = [];
+
+    erpStore.syncMallAccountsWithChartOfAccounts();
+
+    const corrected = erpStore.getState().accounts.find(
+      (account: any) => account.code === "14030102",
+    );
+    expect(corrected?.type).toBe("asset");
+    expect(corrected?.category).toBe("current_assets");
+  });
+
+  it("retains shop customer references on rental payments and prevents deletion of linked customers", () => {
+    const state = erpStore.getState() as any;
+    state.parkCustomers = [
+      { id: "customer-mall-link-test", name_ar: "عميل مرتبط", account_code: "13020101" },
+    ];
+    state.mallShops = [
+      {
+        id: "shop-mall-link-test",
+        shop_number: "D9",
+        name_ar: "محل مرتبط",
+        tenant_name: "عميل مرتبط",
+        phone: "",
+        account_number: "14030109",
+        customer_id: "customer-mall-link-test",
+        monthly_rent: 100,
+        status: "rented",
+      },
+    ];
+    state.mallPayments = [];
+
+    erpStore.recordMallPayment(
+      {
+        shop_id: "shop-mall-link-test",
+        year: 2026,
+        month: 12,
+        amount_due: 100,
+        amount_paid: 100,
+        status: "paid",
+        currency: "USD",
+      },
+      null,
+    );
+
+    const savedPayment = erpStore.getState().mallPayments[0] as any;
+    expect(savedPayment.customer_id).toBe("customer-mall-link-test");
+    expect(savedPayment.customer_account_code).toBe("13020101");
+    const deletionCheck = erpStore.canDeleteCustomer("customer-mall-link-test");
+    expect(deletionCheck.allowed).toBe(false);
+    expect(deletionCheck.reason).toContain("محل مرتبط");
+  });
+
   it("builds balanced multi-currency Opening Balances entry effective 2027-01-01", () => {
     expect(() =>
       buildOpeningBalancesJournalEntry({
