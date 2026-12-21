@@ -547,7 +547,9 @@ export function TreasuryReportModal({
         totalOutflow: Number(outflowSum.toFixed(2)),
         netMovement: Number((inflowSum - outflowSum).toFixed(2)),
         closingBalance: Number(running.toFixed(2)),
-        sortedTxRows: rows,
+        // Calculate balances oldest-first above, then present the finished rows
+        // newest-first without changing their historically correct running balances.
+        sortedTxRows: [...rows].reverse(),
       };
     }, [filteredTransactions, perTreasuryPeriodSummaries, treasuries, selectedTreasury]);
 

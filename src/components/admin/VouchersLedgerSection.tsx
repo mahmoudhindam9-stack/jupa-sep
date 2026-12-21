@@ -1536,7 +1536,9 @@ export function VouchersLedgerSection({
     setPurchaseItems((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  // Filtered Vouchers
+  // Filter vouchers and always present the newest transaction timestamp first.
+  // Sorting by the transaction's own created_at/date keeps a late-arriving synced
+  // record in the correct chronological position instead of appending it to the bottom.
   const filteredVouchers = useMemo(() => {
     return vouchers.filter((v) => {
       if (!showDeleted && v.deleted) return false;
@@ -1590,6 +1592,11 @@ export function VouchersLedgerSection({
       }
 
       return true;
+    }).sort((a, b) => {
+      const timeA = Date.parse(String(a.created_at || "")) || 0;
+      const timeB = Date.parse(String(b.created_at || "")) || 0;
+      if (timeA !== timeB) return timeB - timeA;
+      return String(b.id || "").localeCompare(String(a.id || ""));
     });
   }, [
     vouchers,
@@ -6605,6 +6612,16 @@ export function VouchersLedgerSection({
                   }
                 });
 
+              // Build the running balance in true chronological order first.
+              // The resulting history is then displayed newest-first for consistency
+              // with the live voucher and treasury movement lists.
+              statementRows.sort((a, b) => {
+                const timeA = Date.parse(String(a.date || "")) || 0;
+                const timeB = Date.parse(String(b.date || "")) || 0;
+                if (timeA !== timeB) return timeA - timeB;
+                return String(a.ref || "").localeCompare(String(b.ref || ""));
+              });
+
               let runningBal = 0;
               let totalDebit = 0;
               let totalCredit = 0;
@@ -6620,6 +6637,7 @@ export function VouchersLedgerSection({
                   runningBalance: Number(runningBal.toFixed(2)),
                 };
               });
+              const newestFirstEnrichedRows = [...enrichedRows].reverse();
 
               const handlePrintStatement = () => {
                 printProfessionalReport({
@@ -6643,7 +6661,7 @@ export function VouchersLedgerSection({
                     "الرصيد التراكمي",
                     "العملة",
                   ],
-                  rows: enrichedRows.map((r, i) => [
+                  rows: newestFirstEnrichedRows.map((r, i) => [
                     String(i + 1),
                     r.date,
                     r.ref,
@@ -6668,7 +6686,7 @@ export function VouchersLedgerSection({
                     "الرصيد التراكمي",
                     "العملة",
                   ],
-                  enrichedRows.map((r) => [
+                  newestFirstEnrichedRows.map((r) => [
                     r.date,
                     r.ref,
                     r.description,
@@ -6734,7 +6752,7 @@ export function VouchersLedgerSection({
                               </td>
                             </tr>
                           ) : (
-                            enrichedRows.map((row, idx) => (
+                            newestFirstEnrichedRows.map((row, idx) => (
                               <tr key={idx} className="hover:bg-muted/40">
                                 <td className="py-2 px-3 font-mono font-bold">{row.date}</td>
                                 <td className="py-2 px-3 font-mono font-black text-indigo-600">

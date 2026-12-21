@@ -49,7 +49,7 @@ describe("employee loan summary groups", () => {
 
     expect(groups).toHaveLength(1);
     expect(groups[0].loans).toHaveLength(2);
-    expect(groups[0].loans.map((loan) => loan.id)).toEqual(["loan-usd", "loan-ssp"]);
+    expect(groups[0].loans.map((loan) => loan.id)).toEqual(["loan-ssp", "loan-usd"]);
     expect(groups[0].currencyTotals).toEqual([
       { currency: "SSP", amount: 3000, paidAmount: 1000, remainingAmount: 2000 },
       { currency: "USD", amount: 100, paidAmount: 20, remainingAmount: 80 },
@@ -112,6 +112,7 @@ describe("employee loan summary groups", () => {
     const groups = groupEmployeeLoans(loans, [], (amount) => amount);
 
     expect(groups).toHaveLength(2);
+    expect(groups.map((group) => group.employeeId)).toEqual(["emp-2", "emp-1"]);
     expect(groups.find((group) => group.employeeId === "emp-1")?.paidLoanCount).toBe(1);
     expect(groups.find((group) => group.employeeId === "emp-2")?.activeLoanCount).toBe(1);
   });

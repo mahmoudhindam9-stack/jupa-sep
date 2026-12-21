@@ -142,9 +142,18 @@ export function EmployeeCustodiesPanel({
   );
 
   const visibleCustodies = useMemo(() => {
-    if (statusFilter === "open") return openCustodies;
-    if (statusFilter === "settled") return settledCustodies;
-    return custodies;
+    const selected =
+      statusFilter === "open"
+        ? openCustodies
+        : statusFilter === "settled"
+          ? settledCustodies
+          : custodies;
+    return [...selected].sort((a, b) => {
+      const timeA = Date.parse(String(a.created_at || a.updated_at || "")) || 0;
+      const timeB = Date.parse(String(b.created_at || b.updated_at || "")) || 0;
+      if (timeA !== timeB) return timeB - timeA;
+      return String(b.id || "").localeCompare(String(a.id || ""));
+    });
   }, [custodies, openCustodies, settledCustodies, statusFilter]);
 
   const expenseAccounts = useMemo(

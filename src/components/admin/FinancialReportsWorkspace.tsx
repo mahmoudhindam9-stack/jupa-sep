@@ -118,6 +118,7 @@ export function TreasuryMovementsReportView({
     const rows: Array<{
       id: string;
       date: string;
+      sortTimestamp: number;
       treasury_id: string;
       treasury_name: string;
       direction: "in" | "out";
@@ -141,6 +142,7 @@ export function TreasuryMovementsReportView({
       rows.push({
         id: tx.id,
         date: dateStr,
+        sortTimestamp: Date.parse(String(tx.date || tx.created_at || "")) || 0,
         treasury_id: tx.treasury_id,
         treasury_name: tr?.name_ar || tx.treasury_id,
         direction: isOut ? "out" : "in",
@@ -183,7 +185,10 @@ export function TreasuryMovementsReportView({
         }
         return true;
       })
-      .sort((a, b) => a.date.localeCompare(b.date));
+      .sort((a, b) => {
+        if (a.sortTimestamp !== b.sortTimestamp) return b.sortTimestamp - a.sortTimestamp;
+        return String(b.id || "").localeCompare(String(a.id || ""));
+      });
   }, [allCombinedTransactions, treasuries, dateRange, selectedTreasuryId, currencyFilter, searchQuery]);
 
   const totalsByCurrency = useMemo(() => {

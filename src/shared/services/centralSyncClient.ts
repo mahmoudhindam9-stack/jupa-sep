@@ -99,6 +99,8 @@ export interface ServerSyncMetadata {
   resetEpoch: number;
   lastDeviceId: string | null;
   lastRevisionCheckedAt: string | null;
+  /** Local protocol marker; forces one safe snapshot re-merge after older cursor logic. */
+  mergeVersion: number;
 }
 
 export interface GatewayCheckResponse {
@@ -312,6 +314,7 @@ export function getServerSyncMetadata(): ServerSyncMetadata {
     resetEpoch: 0,
     lastDeviceId: null,
     lastRevisionCheckedAt: null,
+    mergeVersion: 0,
   };
   if (typeof window === "undefined") return empty;
   try {
@@ -330,6 +333,9 @@ export function getServerSyncMetadata(): ServerSyncMetadata {
       lastDeviceId: typeof parsed?.lastDeviceId === "string" ? parsed.lastDeviceId : null,
       lastRevisionCheckedAt:
         typeof parsed?.lastRevisionCheckedAt === "string" ? parsed.lastRevisionCheckedAt : null,
+      mergeVersion: Number.isFinite(Number(parsed?.mergeVersion))
+        ? Math.max(0, Number(parsed.mergeVersion))
+        : 0,
     };
   } catch {
     return empty;
@@ -356,6 +362,10 @@ export function saveServerSyncMetadata(meta: Partial<ServerSyncMetadata>): void 
         meta.lastRevisionCheckedAt !== undefined
           ? meta.lastRevisionCheckedAt
           : current.lastRevisionCheckedAt,
+      mergeVersion:
+        meta.mergeVersion !== undefined
+          ? Math.max(0, Number(meta.mergeVersion) || 0)
+          : current.mergeVersion,
     };
     window.localStorage.setItem(CENTRAL_SYNC_META_KEY, JSON.stringify(next));
   } catch {
