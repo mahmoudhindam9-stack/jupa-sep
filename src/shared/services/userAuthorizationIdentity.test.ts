@@ -69,4 +69,24 @@ describe("active user identity source of truth", () => {
     expect(identity.userId).toBe("missing");
     expect(identity.role).toBe("cashier");
   });
+  it("keeps the canonical Mahmoud account on super_admin regardless of legacy admin labels", () => {
+    erpStore.state.users = [
+      {
+        id: "root-admin-stable-id",
+        username: "admin",
+        email: "admin@juba.com",
+        full_name: "محمود هندام",
+        role: "admin",
+        permissions: { super_admin_full_access: true },
+      } as any,
+    ];
+    sessionStorage.setItem("restocash_auth_user", "admin@juba.com");
+    sessionStorage.setItem("restocash_user_role", "admin");
+
+    const identity = getCurrentUserIdentitySync();
+
+    expect(identity.username).toBe("admin");
+    expect(identity.role).toBe("super_admin");
+  });
+
 });
