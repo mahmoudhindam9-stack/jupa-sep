@@ -4234,13 +4234,23 @@ export class ERPStore {
       for (const id of removedJournalIds) {
         this.recordEntityDeletion("journalEntries", id, nowMs);
       }
-      const deletedJournalEntries = new Set<string>(
-        Array.isArray((this.state as any).deletedJournalEntries)
-          ? (this.state as any).deletedJournalEntries.map((id: any) => String(id))
-          : [],
+      const deletedJournalEntries: any[] = Array.isArray((this.state as any).deletedJournalEntries)
+        ? [...(this.state as any).deletedJournalEntries]
+        : [];
+      const archivedJournalIds = new Set(
+        deletedJournalEntries.map((entry: any) => String(entry?.id || "")),
       );
-      removedJournalIds.forEach((id) => deletedJournalEntries.add(id));
-      (this.state as any).deletedJournalEntries = Array.from(deletedJournalEntries);
+      for (const entry of currentJournalEntries) {
+        const id = String(entry?.id || "");
+        if (!testOpeningJournalIds.has(id) || archivedJournalIds.has(id)) continue;
+        deletedJournalEntries.unshift({
+          ...JSON.parse(JSON.stringify(entry)),
+          deleted_at: nowIso,
+          deleted_by: this.state.currentUser || "ADMIN",
+          deleted_reason: "تنظيف قيد افتتاحي تجريبي قديم أثناء مزامنة الإنتاج",
+        });
+      }
+      (this.state as any).deletedJournalEntries = deletedJournalEntries;
       this.state.journalEntries = currentJournalEntries.filter(
         (entry: any) => !testOpeningJournalIds.has(String(entry?.id || "")),
       );
