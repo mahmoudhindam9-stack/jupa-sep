@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import syncHandler from "../../../api/sync";
@@ -2036,5 +2037,42 @@ describe("user identity reconciliation deltas", () => {
       .toBe("bfransias");
     expect(JSON.parse(localStorage.getItem("restocash_deleted_usernames_v1") || "[]"))
       .toEqual(["hesham"]);
+  });
+});
+
+
+describe("server-side user reconciliation migration safeguards", () => {
+  it("rejects stale records before accepted-ID, revision, and delta-log bookkeeping", () => {
+    const migration = readFileSync(
+      "supabase/migrations/20261221110228_fix_user_identity_delta_conflict_reconciliation.sql",
+      "utf8",
+    );
+    const conflictCheck = migration.indexOf("IF v_record_conflicted THEN");
+    const outerAccept = migration.indexOf("v_accepted_ids := v_accepted_ids || to_jsonb(v_change_id)", conflictCheck);
+    const revisionBump = migration.indexOf("v_next_rev := v_next_rev + 1", conflictCheck);
+    const deltaAppend = migration.indexOf("v_new_entries := v_new_entries || jsonb_build_array", conflictCheck);
+
+    expect(migration).toContain("v_record_conflicted boolean := false");
+    expect(migration).toContain("v_record_conflicted := true");
+    expect(conflictCheck).toBeGreaterThan(-1);
+    expect(outerAccept).toBeGreaterThan(conflictCheck);
+    expect(revisionBump).toBeGreaterThan(conflictCheck);
+    expect(deltaAppend).toBeGreaterThan(conflictCheck);
+  });
+
+  it("reconciles only the reviewed legacy identity and preserves Auth, profiles, and HR tables", () => {
+    const migration = readFileSync(
+      "supabase/migrations/20261221110228_fix_user_identity_delta_conflict_reconciliation.sql",
+      "utf8",
+    );
+
+    expect(migration).toContain("u-1797839911755");
+    expect(migration).toContain("441fda29-4914-4f26-952e-7ba3aaa8eb77");
+    expect(migration).toContain("a.deleted_at IS NULL");
+    expect(migration).toContain("public.profiles");
+    expect(migration).toContain("v_directory_state -> 'employees' IS DISTINCT FROM v_directory_employees");
+    expect(migration).not.toMatch(/DELETE\\s+FROM\\s+auth\\.users/i);
+    expect(migration).not.toMatch(/DELETE\\s+FROM\\s+public\\.profiles/i);
+    expect(migration).not.toMatch(/UPDATE\\s+public\\.employees/i);
   });
 });
