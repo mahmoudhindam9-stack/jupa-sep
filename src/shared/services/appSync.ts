@@ -748,6 +748,159 @@ export function buildCompactErpPayload() {
   };
 }
 
+
+const STABLE_AUTH_USER_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Merge directory records by immutable Auth UUID, not mutable username.
+ * Legacy local rows are attached to a UUID row only when their email uniquely
+ * identifies that UUID. This prevents a username rename from creating a second
+ * user while avoiding accidental merges of two separate Auth accounts.
+ */
+export function mergeManagedUsersByStableIdentity(
+  currentUsers: any[],
+  incomingUsers: any[],
+  options?: {
+    deletedUsernames?: Set<string>;
+    deletedUserIds?: Set<string>;
+    preferLocalOnTie?: boolean;
+  },
+): any[] {
+  const currentList = Array.isArray(currentUsers) ? currentUsers.filter(Boolean) : [];
+  const incomingList = Array.isArray(incomingUsers) ? incomingUsers.filter(Boolean) : [];
+  const allRecords = [...currentList, ...incomingList];
+  const deletedNames = options?.deletedUsernames || new Set<string>();
+  const deletedIds = options?.deletedUserIds || new Set<string>();
+  const preferLocalOnTie = Boolean(options?.preferLocalOnTie);
+
+  const uuidIdsByEmail = new Map<string, Set<string>>();
+  for (const user of allRecords) {
+    const id = String(user?.id || "").trim().toLowerCase();
+    const email = String(user?.email || "").trim().toLowerCase();
+    if (!STABLE_AUTH_USER_ID_REGEX.test(id) || !email) continue;
+    const ids = uuidIdsByEmail.get(email) || new Set<string>();
+    ids.add(id);
+    uuidIdsByEmail.set(email, ids);
+  }
+
+  const identityKey = (user: any): string => {
+    const id = String(user?.id || "").trim().toLowerCase();
+    if (STABLE_AUTH_USER_ID_REGEX.test(id)) return "auth:" + id;
+
+    const email = String(user?.email || "").trim().toLowerCase();
+    const matchingIds = email ? uuidIdsByEmail.get(email) : undefined;
+    // A unique Auth email is the safe bridge from an old local ID to its
+    // current Supabase UUID, even when the username has since changed.
+    if (matchingIds?.size === 1) return "auth:" + Array.from(matchingIds)[0];
+    if (email) return "email:" + email;
+    if (id) return "legacy:" + id;
+    const username = String(user?.username || "").trim().toLowerCase();
+    return username ? "username:" + username : "";
+  };
+
+  const groups = new Map<string, Array<{ user: any; incoming: boolean }>>();
+  const addRecords = (records: any[], incoming: boolean) => {
+    for (const user of records) {
+      const username = String(user?.username || "").trim().toLowerCase();
+      const id = String(user?.id || "").trim().toLowerCase();
+      const key = identityKey(user);
+      if (!key || !username) continue;
+      if (deletedNames.has(username) || (id && deletedIds.has(id))) continue;
+      const canonicalId = key.startsWith("auth:") ? key.slice(5) : "";
+      if (canonicalId && deletedIds.has(canonicalId)) continue;
+      const items = groups.get(key) || [];
+      items.push({ user, incoming });
+      groups.set(key, items);
+    }
+  };
+  addRecords(currentList, false);
+  addRecords(incomingList, true);
+
+  const merged: any[] = [];
+  for (const [key, entries] of groups) {
+    let selected: any = {};
+    let selectedTimestamp = -1;
+    let selectedIsIncoming = false;
+    let bestAuthRecord: any = null;
+    let bestAuthTimestamp = -1;
+    let bestCredential: any = null;
+    let bestCredentialTimestamp = -1;
+
+    for (const entry of entries) {
+      const user = entry.user;
+      const timestamp = extractRecordTimestamp(user);
+      const remoteWins = timestamp > selectedTimestamp ||
+        (timestamp === selectedTimestamp && entry.incoming && !preferLocalOnTie) ||
+        (timestamp === selectedTimestamp && !entry.incoming && preferLocalOnTie && selectedIsIncoming);
+
+      if (timestamp > bestAuthTimestamp &&
+          STABLE_AUTH_USER_ID_REGEX.test(String(user?.id || "").trim())) {
+        bestAuthRecord = user;
+        bestAuthTimestamp = timestamp;
+      } else if (
+        bestAuthRecord &&
+        timestamp === bestAuthTimestamp &&
+        STABLE_AUTH_USER_ID_REGEX.test(String(user?.id || "").trim()) &&
+        entry.incoming &&
+        !preferLocalOnTie
+      ) {
+        bestAuthRecord = user;
+      }
+
+      const password = typeof user?.password === "string" ? user.password.trim() : "";
+      if (password) {
+        const credentialRaw = user?.password_changed_at || user?.updated_at || user?.created_at || 0;
+        const credentialTimestamp = typeof credentialRaw === "number"
+          ? credentialRaw
+          : Date.parse(String(credentialRaw || "")) || 0;
+        if (!bestCredential || credentialTimestamp >= bestCredentialTimestamp) {
+          bestCredential = user;
+          bestCredentialTimestamp = credentialTimestamp;
+        }
+      }
+
+      if (remoteWins || selectedTimestamp < 0) {
+        selected = { ...selected, ...user };
+        selectedTimestamp = timestamp;
+        selectedIsIncoming = entry.incoming;
+      } else {
+        selected = { ...user, ...selected };
+      }
+    }
+
+    // The Auth-backed row is canonical for mutable identity fields. Other
+    // fields still merge by timestamp and cached local credentials are retained.
+    if (bestAuthRecord) {
+      selected.id = bestAuthRecord.id;
+      if (String(bestAuthRecord.username || "").trim()) selected.username = bestAuthRecord.username;
+      if (String(bestAuthRecord.email || "").trim()) selected.email = bestAuthRecord.email;
+    } else if (key.startsWith("auth:")) {
+      selected.id = key.slice(5);
+    }
+
+    if (bestCredential) {
+      selected.password = bestCredential.password;
+      if (bestCredential.password_changed_at) {
+        selected.password_changed_at = bestCredential.password_changed_at;
+      }
+      if (bestCredential.must_change_password !== undefined) {
+        selected.must_change_password = bestCredential.must_change_password;
+      }
+    } else {
+      delete selected.password;
+    }
+
+    const finalUsername = String(selected.username || "").trim().toLowerCase();
+    const finalId = String(selected.id || "").trim().toLowerCase();
+    if (!finalUsername || deletedNames.has(finalUsername) || (finalId && deletedIds.has(finalId))) {
+      continue;
+    }
+    merged.push(selected);
+  }
+
+  return merged;
+}
+
 export function applyIncomingErpPayload(
   incoming: Record<string, any> | null | undefined,
   options?: {
@@ -866,96 +1019,13 @@ export function applyIncomingErpPayload(
         : (current.employees || []).filter((e: any) => !deletedEmpIds.has(String(e.id)));
 
     // 3. Merge Users & Permissions
-    let mergedUsers = Array.isArray(current.users) ? [...current.users] : [];
-    if (Array.isArray(incoming.users)) {
-      const byUsername = new Map<string, any>();
-      const localCredentialByIdentity = new Map<string, any>();
-      for (const localUser of mergedUsers) {
-        const localUsername = String(localUser?.username || "").trim().toLowerCase();
-        const localEmail = String(localUser?.email || "").trim().toLowerCase();
-        const cachedPassword = String(localUser?.password || "").trim();
-        if (!localUsername || !localEmail || !cachedPassword) continue;
-        const identityKey = `${localUsername}::${localEmail}`;
-        const previous = localCredentialByIdentity.get(identityKey);
-        const previousChanged = Date.parse(String(previous?.password_changed_at || previous?.updated_at || "")) || 0;
-        const nextChanged = Date.parse(String(localUser?.password_changed_at || localUser?.updated_at || "")) || 0;
-        if (!previous || nextChanged >= previousChanged) {
-          localCredentialByIdentity.set(identityKey, {
-            password: cachedPassword,
-            password_changed_at: localUser.password_changed_at,
-            must_change_password: localUser.must_change_password,
-          });
-        }
-      }
-      for (const u of mergedUsers) {
-        const uname = String(u?.username || "").trim().toLowerCase();
-        const id = String(u?.id || "").trim();
-        if (!uname || deletedUsernames.has(uname) || (id && deletedUserIds.has(id))) continue;
-        byUsername.set(uname, u);
-      }
-      for (const u of incoming.users) {
-        const uname = String(u?.username || "").trim().toLowerCase();
-        const id = String(u?.id || "").trim();
-        if (!uname || deletedUsernames.has(uname) || (id && deletedUserIds.has(id))) continue;
-        const existing = byUsername.get(uname);
-        const email = String(u?.email || "").trim().toLowerCase();
-        const cachedLocalCredential = email
-          ? localCredentialByIdentity.get(`${uname}::${email}`)
-          : undefined;
-        const resolvedPassword =
-          typeof u?.password === "string" && u.password.trim().length > 0
-            ? u.password.trim()
-            : typeof existing?.password === "string" && existing.password.trim().length > 0
-              ? existing.password.trim()
-              : String(cachedLocalCredential?.password || "").trim() || undefined;
-        if (!existing) {
-          const cachedLocalFields = cachedLocalCredential
-            ? {
-                ...(cachedLocalCredential.password_changed_at
-                  ? { password_changed_at: cachedLocalCredential.password_changed_at }
-                  : {}),
-                ...(cachedLocalCredential.must_change_password !== undefined
-                  ? { must_change_password: cachedLocalCredential.must_change_password }
-                  : {}),
-              }
-            : {};
-          byUsername.set(
-            uname,
-            resolvedPassword
-              ? { ...u, ...cachedLocalFields, password: resolvedPassword }
-              : { ...u, ...cachedLocalFields },
-          );
-        } else {
-          const localTs = extractRecordTimestamp(existing);
-          const remoteTs = extractRecordTimestamp(u);
-          const remoteWins = remoteTs > localTs || (remoteTs === localTs && !preferLocalOnTie);
-          const nextPwd =
-            existing.password && (!remoteWins || !(typeof u?.password === "string" && u.password.trim().length > 0))
-              ? existing.password
-              : resolvedPassword;
-          const baseRecord = remoteWins ? { ...existing, ...u } : { ...u, ...existing };
-          const cachedMustChange = existing.must_change_password ?? cachedLocalCredential?.must_change_password;
-          byUsername.set(
-            uname,
-            nextPwd
-              ? {
-                  ...baseRecord,
-                  password: nextPwd,
-                  ...(baseRecord.password_changed_at || cachedLocalCredential?.password_changed_at
-                    ? { password_changed_at: baseRecord.password_changed_at || cachedLocalCredential?.password_changed_at }
-                    : {}),
-                  ...(cachedMustChange !== undefined ? { must_change_password: cachedMustChange } : {}),
-                }
-              : baseRecord,
-          );
-        }
-      }
-      mergedUsers = Array.from(byUsername.values());
-    } else {
-      mergedUsers = mergedUsers.filter(
-        (u: any) => !deletedUsernames.has(String(u?.username || "").trim().toLowerCase()),
-      );
-    }
+    // Stable Auth UUIDs prevent renamed users and stale local aliases from
+    // being treated as separate accounts or reintroduced by older snapshots.
+    let mergedUsers = mergeManagedUsersByStableIdentity(
+      Array.isArray(current.users) ? current.users : [],
+      Array.isArray(incoming.users) ? incoming.users : [],
+      { deletedUsernames, deletedUserIds, preferLocalOnTie },
+    );
 
     const consolidatedAppSyncUsers = consolidateFirstAdminUsers(mergedUsers);
     mergedUsers = consolidatedAppSyncUsers.users;
