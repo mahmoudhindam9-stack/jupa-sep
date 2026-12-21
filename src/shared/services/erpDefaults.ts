@@ -1388,6 +1388,19 @@ export function isFirstAdminAliasUser(
  * Both sides must be privileged first-admin records; the hosted username must
  * already be normalized to "admin". Display-name equality alone is not enough.
  */
+/**
+ * Keep the first administrator's effective role canonical across local and hosted
+ * hydration paths. Hosted profile reads can briefly contain the legacy "admin"
+ * role while the Users directory has already normalized the same account.
+ */
+export function resolveCanonicalManagedUserRole(
+  user: Partial<SystemUser> | null | undefined,
+  fallbackRole = "cashier",
+): string {
+  if (isFirstAdminAliasUser(user)) return "super_admin";
+  return normalizeIdentityText(user?.role) || normalizeIdentityText(fallbackRole) || "cashier";
+}
+
 export function isCanonicalFirstAdminCloudProfileMatch(
   localUser: Partial<SystemUser> | null | undefined,
   cloudProfile: Partial<SystemUser> | null | undefined,

@@ -31,6 +31,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { authService } from "@/features/auth/services/authService";
 import { erpStore, SystemUser } from "@/shared/services/erpStore";
+import { resolveCanonicalManagedUserRole } from "@/shared/services/erpDefaults";
 import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { Button } from "@/components/ui/button";
 import { RestocashLogo } from "@/components/RestocashLogo";
@@ -363,7 +364,10 @@ function getInitialCachedAdminUser() {
     const deleted = new Set(readDeletedUsernames());
     const uname = String(cached.activeUser.username || "").trim().toLowerCase();
     if (!uname || !deleted.has(uname)) {
-      return cached.activeUser;
+      return {
+        ...cached.activeUser,
+        role: resolveCanonicalManagedUserRole(cached.activeUser),
+      };
     }
   }
   if (localUser) {
@@ -462,7 +466,9 @@ function AdminLayout({ children }: { children?: ReactNode }) {
           return false;
         }
         const activeUsername = String(profile.username).toLowerCase();
-        const activeRole = String(profile.role || "cashier").toLowerCase();
+        // Use the same root-admin identity rule as local login/directory hydration.
+        // A stale hosted "admin" role must not downgrade the canonical owner label.
+        const activeRole = resolveCanonicalManagedUserRole(profile);
         const rawPerms = (profile.permissions || {}) as Record<string, any>;
         const explicitPerms = hasExplicitPermissionMap(rawPerms)
           ? rawPerms
@@ -501,7 +507,7 @@ function AdminLayout({ children }: { children?: ReactNode }) {
         setCachedSupabaseAuthValidation({
           session,
           activeUser,
-          profile,
+          profile: { ...profile, role: activeRole },
         });
         setUser(activeUser);
         return true;
