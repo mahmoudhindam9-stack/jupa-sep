@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { normalizeManagedDigits } from "@/features/auth/services/managedUserValidation";
+import { readCentralProfile } from "@/features/auth/services/centralSyncUserApi";
 import { consolidateFirstAdminUsers } from "./erpDefaults";
 import {
   erpStore,
@@ -26,44 +27,110 @@ import { mergeMonotonicSyncScalar } from "./syncSchemaRegistry";
 function findActiveLocalUserForCloudSync() {
   if (typeof window === "undefined") return null;
   const identities = [
-    window.localStorage.getItem("restocash_auth_user"),
     window.sessionStorage.getItem("restocash_auth_user"),
+    window.localStorage.getItem("restocash_auth_user"),
     erpStore.getState()?.currentUser,
   ]
     .map((value) => String(value || "").trim().toLowerCase())
     .filter(Boolean);
-  if (identities.length === 0) return null;
-  const identityKeys = new Set(
-    identities.flatMap((identity) => [
-      identity,
-      identity.includes("@") ? identity.split("@")[0] : identity,
-    ]),
-  );
-  return (
-    erpStore.getUsers().find((candidate: any) => {
+  const users = erpStore.getUsers();
+
+  // Try identities in priority order instead of combining them into one broad set.
+  // This prevents an old remembered account from winning over the current session.
+  for (const identity of identities) {
+    const base = identity.includes("@") ? identity.split("@")[0] : identity;
+    const match = users.find((candidate: any) => {
       const username = String(candidate?.username || "").trim().toLowerCase();
       const email = String(candidate?.email || "").trim().toLowerCase();
       const id = String(candidate?.id || "").trim().toLowerCase();
-      return identityKeys.has(username) || identityKeys.has(email) || identityKeys.has(id);
-    }) || null
-  );
+      return (
+        username === identity ||
+        email === identity ||
+        id === identity ||
+        username === base ||
+        (email && email.split("@")[0] === base)
+      );
+    });
+    if (match) return match;
+  }
+  return null;
 }
 
-function sessionMatchesActiveLocalUser(session: any, localUser: any): boolean {
+const SYNC_ADMIN_USERNAME_ALIASES = new Set([
+  "admin",
+  "mahmoud.admin",
+  "mahmoud.hendam",
+  "mahmoudhindam9",
+]);
+
+/**
+ * true = verified same user; false = verified different user; null = identity
+ * could not be checked (offline/network issue). A transient check must never
+ * sign out the active account or send its outbox under an uncertain identity.
+ */
+async function sessionMatchesActiveLocalUser(
+  session: any,
+  localUser: any,
+): Promise<boolean | null> {
   if (!session?.user?.id || !localUser) return false;
   const localId = String(localUser.id || "").trim().toLowerCase();
   const localUsername = String(localUser.username || "").trim().toLowerCase();
   const localEmail = String(localUser.email || "").trim().toLowerCase();
   const cloudId = String(session.user.id || "").trim().toLowerCase();
   const cloudEmail = String(session.user.email || "").trim().toLowerCase();
-  const cloudUsername = String(
-    session.user.user_metadata?.username || cloudEmail.split("@")[0] || "",
-  ).trim().toLowerCase();
-  return (
+
+  if (
     (!!localId && localId === cloudId) ||
-    (!!localEmail && localEmail === cloudEmail) ||
-    (!!localUsername && localUsername === cloudUsername)
-  );
+    (!!localEmail && localEmail === cloudEmail)
+  ) {
+    return true;
+  }
+
+  if (!resolveCentralSyncGatewayUrl() || !isNavigatorOnline()) return null;
+  try {
+    // The email can legitimately differ for consolidated/legacy login aliases.
+    // Verify the UUID-bound public profile through the same Vercel gateway used
+    // for ERP data; do not relax authorization based only on a display name.
+    const profile = await readCentralProfile(cloudId);
+    if (!profile?.id || String(profile.id).trim().toLowerCase() !== cloudId) return false;
+
+    const profileUsername = String(profile.username || "").trim().toLowerCase();
+    const profileEmail = String(profile.email || "").trim().toLowerCase();
+    const localEmails = new Set(
+      [
+        localEmail,
+        localUsername.includes("@") ? localUsername : "",
+        localUsername && !localUsername.includes("@") ? `${localUsername}@restocash.com` : "",
+        localUsername && !localUsername.includes("@") ? `${localUsername}@juba.com` : "",
+        localUsername && !localUsername.includes("@") ? `${localUsername}@restocash.local` : "",
+      ].filter(Boolean),
+    );
+
+    if (
+      (!!localId && localId === cloudId) ||
+      (!!localUsername && localUsername === profileUsername) ||
+      (!!localEmail && localEmail === profileEmail) ||
+      (!!profileEmail && localEmails.has(profileEmail))
+    ) {
+      return true;
+    }
+
+    // The first-admin account has historical email/username aliases. Accept only
+    // when both the cached Users record and the UUID-bound profile are admins.
+    const profileRole = String(profile.role || "").trim().toLowerCase();
+    if (
+      (SYNC_ADMIN_USERNAME_ALIASES.has(localUsername) ||
+        localEmail === "mahmoudhindam9@gmail.com") &&
+      (profileRole === "admin" || profileRole === "super_admin") &&
+      SYNC_ADMIN_USERNAME_ALIASES.has(profileUsername) &&
+      (profileEmail === "mahmoudhindam9@gmail.com" || localEmails.has(profileEmail))
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -80,10 +147,12 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
   const localUser = findActiveLocalUserForCloudSync();
 
   if (existingSession?.user?.id) {
-    if (!localUser || sessionMatchesActiveLocalUser(existingSession, localUser)) {
-      return existingSession;
-    }
-    // Do not sync under a different cloud identity than the local Users-table user.
+    const sessionMatch = localUser
+      ? await sessionMatchesActiveLocalUser(existingSession, localUser)
+      : true;
+    if (sessionMatch === true) return existingSession;
+    if (sessionMatch === null) return null;
+    // Sign out only after Vercel has positively confirmed that this is another user.
     await supabase.auth.signOut().catch(() => undefined);
   }
 
@@ -99,14 +168,19 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
 
   const username = String(localUser.username || "").trim().toLowerCase();
   const configuredEmail = String(localUser.email || "").trim().toLowerCase();
+  const localUsername = String(localUser.username || "").trim().toLowerCase();
+  const isRootAdmin =
+    SYNC_ADMIN_USERNAME_ALIASES.has(localUsername) ||
+    String(localUser.email || "").trim().toLowerCase() === "mahmoudhindam9@gmail.com";
   const candidates = [
     configuredEmail.includes("@") ? configuredEmail : "",
     username.includes("@") ? username : "",
+    ...(isRootAdmin ? ["mahmoudhindam9@gmail.com", "admin@restocash.com", "admin@juba.com"] : []),
     username && !username.includes("@") ? `${username}@restocash.com` : "",
     username && !username.includes("@") ? `${username}@juba.com` : "",
     username && !username.includes("@") ? `${username}@restocash.local` : "",
   ].filter(Boolean);
-  const uniqueCandidates = Array.from(new Set(candidates)).slice(0, 4);
+  const uniqueCandidates = Array.from(new Set(candidates)).slice(0, 6);
 
   for (const email of uniqueCandidates) {
     try {
@@ -115,11 +189,14 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
         password: normalizeManagedDigits(String(localUser.password)),
       });
       if (error || !data?.session?.user?.id) continue;
-      if (!sessionMatchesActiveLocalUser(data.session, localUser)) {
+      const match = await sessionMatchesActiveLocalUser(data.session, localUser);
+      if (match === true) return data.session;
+      if (match === false) {
         await supabase.auth.signOut().catch(() => undefined);
         continue;
       }
-      return data.session;
+      // Keep the local login and durable outbox when identity verification times out.
+      return null;
     } catch {
       // Try the next legacy email alias; failures never alter the local login.
     }

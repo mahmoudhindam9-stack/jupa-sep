@@ -888,16 +888,16 @@ export function getCurrentUserIdentitySync(): ActiveUserIdentity {
   const storedAuthRaw =
     typeof window !== "undefined"
       ? (
-          localStorage.getItem("restocash_auth_user") ||
           sessionStorage.getItem("restocash_auth_user") ||
+          localStorage.getItem("restocash_auth_user") ||
           ""
         ).trim()
       : "";
   const storedRoleRaw =
     typeof window !== "undefined"
       ? (
-          localStorage.getItem("restocash_user_role") ||
           sessionStorage.getItem("restocash_user_role") ||
+          localStorage.getItem("restocash_user_role") ||
           ""
         )
           .trim()
