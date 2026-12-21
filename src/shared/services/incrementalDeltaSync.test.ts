@@ -2218,6 +2218,40 @@ describe("stable Auth identity user-directory merge", () => {
     expect(merged).toHaveLength(0);
   });
 
+  it("sends a retired user-ID tombstone as an explicit cloud delete delta", () => {
+    const previous = {
+      users: [{
+        id: "legacy-user-1700000000",
+        username: "cashier_old",
+        email: "cashier@example.com",
+      }],
+      deletedEntities: {},
+      deletedUsernames: [],
+    };
+    markSnapshotBaselineSynced(previous);
+
+    const current = {
+      users: [{
+        id: authId,
+        username: "cashier_new",
+        email: "cashier@example.com",
+      }],
+      deletedEntities: {
+        users: {
+          "legacy-user-1700000000": Date.parse("2026-12-21T09:00:00.000Z"),
+        },
+      },
+      deletedUsernames: ["cashier_old"],
+    };
+
+    const changes = computeIncrementalChanges(current, "user-cleanup-device");
+    expect(changes).toContainEqual(expect.objectContaining({
+      entityType: "users",
+      entityId: "legacy-user-1700000000",
+      operation: "delete",
+    }));
+  });
+
   it("creates durable tombstones for legacy IDs and names superseded by a unique Auth profile", () => {
     const aliases = findLegacyUserAliasesCoveredByAuthUsers(
       [{
