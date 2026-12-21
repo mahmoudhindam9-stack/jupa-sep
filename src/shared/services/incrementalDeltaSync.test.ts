@@ -847,6 +847,54 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     );
   });
 
+  it("serializes deletes per entity type so large removals cannot trip the anti-shrink guard", async () => {
+    harness.setAtomicRpcsEnabled(true);
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      treasuries: Array.from({ length: 28 }, (_, index) => ({
+        id: `treasury-${index + 1}`,
+        name_ar: `Treasury ${index + 1}`,
+      })),
+      vouchers: [],
+      _syncMeta: { revision: 0, resetEpoch: 2, oldestDeltaRevision: 0, recentIdempotencyKeys: [] },
+    });
+
+    const deletes: SyncDeltaChange[] = Array.from({ length: 24 }, (_, index) => ({
+      changeId: `chg-treasury-delete-${index + 1}`,
+      deviceId: "dev-treasury-delete-batch",
+      entityType: "treasuries",
+      entityId: `treasury-${index + 1}`,
+      operation: "delete",
+      payload: { deletedAt: Date.now() + index + 1 },
+      timestamp: new Date().toISOString(),
+    }));
+    const unrelatedUpserts: SyncDeltaChange[] = Array.from({ length: 10 }, (_, index) => ({
+      changeId: `chg-voucher-upsert-${index + 1}`,
+      deviceId: "dev-treasury-delete-batch",
+      entityType: "vouchers",
+      entityId: `voucher-${index + 1}`,
+      operation: "upsert",
+      payload: { id: `voucher-${index + 1}`, amount: index + 1 },
+      timestamp: new Date().toISOString(),
+    }));
+    const changes = [...deletes, ...unrelatedUpserts];
+    enqueueOutboxChanges(changes);
+
+    const result = await pushDeltasViaCentralSyncGateway({
+      accessToken: "valid-admin-jwt",
+      changes: getOutboxChanges(),
+      clientResetEpoch: 2,
+      baseRevision: "0",
+    });
+
+    expect(result.ok).toBe(true);
+    expect((result.acceptedChangeIds || []).filter((id) => id.startsWith("chg-treasury-delete-"))).toHaveLength(1);
+    expect((result.acceptedChangeIds || []).filter((id) => id.startsWith("chg-voucher-upsert-"))).toHaveLength(10);
+    expect(getOutboxChanges().filter((change) => change.entityType === "treasuries" && change.operation === "delete"))
+      .toHaveLength(23);
+    expect(getOutboxChanges().some((change) => change.changeId === "chg-treasury-delete-2")).toBe(true);
+  });
+
   it("8. durable offline outbox survives interrupted push and measures tiny Realtime revision payload", async () => {
     const outboxOp: SyncDeltaChange = {
       changeId: "chg-offline-1",
