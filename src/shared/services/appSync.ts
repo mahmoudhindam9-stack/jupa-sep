@@ -3653,13 +3653,23 @@ async function performCloudSync(options?: { manual?: boolean }) {
           touchedUserDir = true;
         }
 
-        // 2. Capture any unsynced local mutations as record-level incremental deltas
+        // 2. Capture any unsynced local mutations as record-level incremental deltas.
+        // On upgraded EXEs the constructor may have repaired a legacy opening currency
+        // before this sync listener was attached. In that case enqueue only linked active
+        // treasury account records whose currency differs from the confirmed baseline.
+        const currentPayloadForDeltaSync = buildCompactErpPayload();
+        const deltaDiff = computeIncrementalChanges(currentPayloadForDeltaSync, deviceId);
         if (hasLocalUnsyncedMutation) {
-          const deltaDiff = computeIncrementalChanges(buildCompactErpPayload(), deviceId);
-          if (deltaDiff.length > 0) {
-            enqueueOutboxChanges(deltaDiff);
-          }
+          if (deltaDiff.length > 0) enqueueOutboxChanges(deltaDiff);
           hasLocalUnsyncedMutation = false;
+        } else {
+          const treasuryOpeningCurrencyRepairs = getTreasuryOpeningCurrencyRepairChanges(
+            currentPayloadForDeltaSync,
+            deltaDiff,
+          );
+          if (treasuryOpeningCurrencyRepairs.length > 0) {
+            enqueueOutboxChanges(treasuryOpeningCurrencyRepairs);
+          }
         }
 
         // 3. Push durable outbox in bounded delta batches (NEVER full snapshot).
