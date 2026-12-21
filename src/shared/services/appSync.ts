@@ -78,14 +78,10 @@ async function sessionMatchesActiveLocalUser(
   const localEmail = String(localUser.email || "").trim().toLowerCase();
   const cloudId = String(session.user.id || "").trim().toLowerCase();
   const cloudEmail = String(session.user.email || "").trim().toLowerCase();
-  const cloudUsername = String(
-    session.user.user_metadata?.username || cloudEmail.split("@")[0] || "",
-  ).trim().toLowerCase();
 
   if (
     (!!localId && localId === cloudId) ||
-    (!!localEmail && localEmail === cloudEmail) ||
-    (!!localUsername && localUsername === cloudUsername)
+    (!!localEmail && localEmail === cloudEmail)
   ) {
     return true;
   }
