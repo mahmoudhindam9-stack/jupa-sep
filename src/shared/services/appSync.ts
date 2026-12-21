@@ -3665,12 +3665,6 @@ async function performCloudSync(options?: { manual?: boolean }) {
               };
               break;
             }
-            if (duplicateVoucherRejections.length > 0) {
-              // Accepted changes in this batch are already acknowledged by the gateway.
-              // Continue with later outbox batches while leaving only the duplicate voucher
-              // operation pending for a user to correct; never discard it automatically.
-              continue;
-            }
             if (Array.isArray(pushRes.conflicts) && pushRes.conflicts.length > 0) {
               // A partial commit can contain stale record conflicts even when some other
               // changes were accepted. Hydrate the central row before acknowledging them.
@@ -3725,10 +3719,17 @@ async function performCloudSync(options?: { manual?: boolean }) {
               didPullDelta = true;
             } else if (
               acceptedCount === 0 &&
-              (!pushRes.duplicateChangeIds || pushRes.duplicateChangeIds.length === 0)
+              (!pushRes.duplicateChangeIds || pushRes.duplicateChangeIds.length === 0) &&
+              duplicateVoucherRejections.length === 0
             ) {
               pushFailed = { reason: "delta-changes-rejected" };
               break;
+            }
+            if (duplicateVoucherRejections.length > 0) {
+              // Accepted changes in this batch are already acknowledged by the gateway.
+              // Continue with later outbox batches while leaving only the duplicate voucher
+              // operation pending for a user to correct; never discard it automatically.
+              continue;
             }
           } else {
             const rejectedChanges = Array.isArray(pushRes.rejectedChanges) ? pushRes.rejectedChanges : [];
