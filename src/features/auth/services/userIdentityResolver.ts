@@ -70,5 +70,45 @@ export function selectDirectoryUserByIdentity<T extends DirectoryIdentityRecord>
       return left.stableId.localeCompare(right.stableId);
     });
 
-  return ranked[0]?.user ?? null;
+  const selected = ranked[0];
+  if (!selected) return null;
+
+  // Keep the Auth UUID as the stable identity, but do not discard local-only
+  // credentials required for offline login when a duplicate Auth row has no
+  // cached password. Display names use the newest non-empty Users record.
+  const resolved: Record<string, any> = { ...(selected.user as any) };
+  const newestDisplayRecord = ranked
+    .filter((entry) => normalize((entry.user as any)?.full_name))
+    .sort((left, right) => right.timestamp - left.timestamp)[0];
+  if (newestDisplayRecord) {
+    resolved.full_name = (newestDisplayRecord.user as any).full_name;
+  }
+
+  if (!normalize(resolved.password)) {
+    const passwordRecord = [...ranked]
+      .filter((entry) => normalize((entry.user as any)?.password))
+      .sort((left, right) => {
+        const leftChanged = recordTimestamp({
+          password_changed_at: (left.user as any).password_changed_at,
+          updated_at: (left.user as any).updated_at,
+        });
+        const rightChanged = recordTimestamp({
+          password_changed_at: (right.user as any).password_changed_at,
+          updated_at: (right.user as any).updated_at,
+        });
+        if (leftChanged !== rightChanged) return rightChanged - leftChanged;
+        return left.stableId.localeCompare(right.stableId);
+      })[0];
+    if (passwordRecord) {
+      resolved.password = (passwordRecord.user as any).password;
+      resolved.password_changed_at =
+        (passwordRecord.user as any).password_changed_at ||
+        resolved.password_changed_at;
+      resolved.must_change_password =
+        resolved.must_change_password ??
+        (passwordRecord.user as any).must_change_password;
+    }
+  }
+
+  return resolved as T;
 }
