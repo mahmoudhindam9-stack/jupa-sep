@@ -1149,7 +1149,20 @@ export async function pushDeltasViaCentralSyncGateway(params: {
   if (!params.accessToken) {
     return { ok: false, error: "missing-access-token" };
   }
-  const batch = (params.changes || []).slice(0, MAX_DELTA_PUSH_BATCH);
+  // The database has an intentional 20% anti-shrink guard on every protected
+  // collection. Never combine multiple deletes for the same collection in one
+  // transaction; drain those durable deletes one-by-one across acknowledged calls.
+  // This still lets unrelated upserts/deletes share the same bounded request.
+  const batch: SyncDeltaChange[] = [];
+  const deleteEntityTypesInBatch = new Set<string>();
+  for (const change of params.changes || []) {
+    if (batch.length >= MAX_DELTA_PUSH_BATCH) break;
+    if (change.operation === "delete") {
+      if (deleteEntityTypesInBatch.has(change.entityType)) continue;
+      deleteEntityTypesInBatch.add(change.entityType);
+    }
+    batch.push(change);
+  }
   if (batch.length === 0) {
     return { ok: true, acceptedChangeIds: [], duplicateChangeIds: [], rejectedChanges: [] };
   }
