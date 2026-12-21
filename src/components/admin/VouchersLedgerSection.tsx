@@ -2106,7 +2106,7 @@ export function VouchersLedgerSection({
       const msg = buildVoucherWhatsAppMessage({
         voucherType: savedVoucher.type === "receipt" ? "receipt" : "payment",
         language: voucherLang,
-        referenceNumber: savedVoucher.reference_number,
+        referenceNumber: getDisplayVoucherReference(savedVoucher),
         entityTitle: preset.entityTitle,
         entityTitleEn: preset.entityTitleEn,
         partyName: partyDisplay,
@@ -2249,7 +2249,7 @@ export function VouchersLedgerSection({
             const treasuryObj = treasuries.find((t) => t.id === formTreasuryId);
             erpStore.createEmployeeCustody({
               voucher_id: updated.id,
-              voucher_reference: updated.reference_number,
+              voucher_reference: getDisplayVoucherReference(updated),
               employee_id: employeeObj.id,
               employee_name: employeeObj.name,
               employee_phone: effectivePhone || employeeObj.phone,
@@ -2317,7 +2317,7 @@ export function VouchersLedgerSection({
         }
 
         toast.success(
-          `تم تحديث وترحيل السند #${updated.reference_number || updated.id.substring(4, 9)} بنجاح`,
+          `تم تحديث وترحيل السند #${getDisplayVoucherReference(updated) || updated.id.substring(4, 9)} بنجاح`,
         );
         triggerVoucherWhatsApp(updated);
         setConfirmAction(null);
@@ -2395,7 +2395,7 @@ export function VouchersLedgerSection({
           const treasuryObj = treasuries.find((t) => t.id === formTreasuryId);
           createdCustody = erpStore.createEmployeeCustody({
             voucher_id: created.id,
-            voucher_reference: created.reference_number,
+            voucher_reference: getDisplayVoucherReference(created),
             employee_id: employeeObj.id,
             employee_name: employeeObj.name,
             employee_phone: effectivePhone || employeeObj.phone,
@@ -2489,7 +2489,7 @@ export function VouchersLedgerSection({
               issued_lang: activeVoucherLang,
               reservation_type: "event",
               linked_voucher_id: created.id,
-              linked_voucher_ref: created.reference_number,
+              linked_voucher_ref: getDisplayVoucherReference(created),
               linked_journal_ref: created.journal_reference,
               skipFinancialPosting: true,
             });
@@ -2505,10 +2505,10 @@ export function VouchersLedgerSection({
 
         toast.success(
           createdCustody
-            ? `تم صرف العهدة #${createdCustody.custody_number} للموظف ${employeeObj?.name} وترحيل سند الصرف #${created.reference_number} بنجاح`
+            ? `تم صرف العهدة #${createdCustody.custody_number} للموظف ${employeeObj?.name} وترحيل سند الصرف #${getDisplayVoucherReference(created)} بنجاح`
             : createdEventReservation
-              ? `تم حفظ سند القبض #${created.reference_number} وتسجيل حجز الإيفنت #${createdEventReservation.reservation_number} تلقائياً في مربع الحجوزات`
-              : `تم حفظ وترحيل ${formType === "receipt" ? "سند القبض" : "سند الصرف"} #${created.reference_number} بنجاح`,
+              ? `تم حفظ سند القبض #${getDisplayVoucherReference(created)} وتسجيل حجز الإيفنت #${createdEventReservation.reservation_number} تلقائياً في مربع الحجوزات`
+              : `تم حفظ وترحيل ${formType === "receipt" ? "سند القبض" : "سند الصرف"} #${getDisplayVoucherReference(created)} بنجاح`,
         );
         triggerVoucherWhatsApp(created);
         setConfirmAction(null);
@@ -2779,7 +2779,7 @@ export function VouchersLedgerSection({
     const rows = filteredVouchers.map((v) => {
       const dept = getVoucherDepartmentPreset(v);
       return [
-        v.reference_number || v.id.substring(4, 10).toUpperCase(),
+        getDisplayVoucherReference(v) || v.id.substring(4, 10).toUpperCase(),
         new Date(v.created_at).toLocaleDateString("ar-EG"),
         v.type === "receipt" ? "سند قبض" : "سند صرف",
         dept.entityTitle,
@@ -6649,7 +6649,7 @@ export function VouchersLedgerSection({
                 )
                 .forEach((v) => {
                   const alreadyInJe = statementRows.some(
-                    (r) => r.ref === v.journal_reference || r.ref === v.reference_number,
+                    (r) => r.ref === v.journal_reference || r.ref === getDisplayVoucherReference(v),
                   );
                   if (!alreadyInJe) {
                     const invTotal = Number(v.invoice_total ?? v.amount ?? 0);
