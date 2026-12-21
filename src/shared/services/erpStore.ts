@@ -4185,9 +4185,14 @@ export class ERPStore {
     (this.state.accounts || []).forEach((acc) => {
       accountMap.set(acc.code, acc);
       const initBal = Number(acc.initial_balance || 0);
-      const linkedTreasury = (this.state.treasuries || []).find(
-        (treasury: any) => String(treasury?.account_code || "") === String(acc.code),
-      );
+      const linkedTreasury =
+        (this.state.treasuries || []).find(
+          (treasury: any) =>
+            String(treasury?.account_code || "") === String(acc.code) && !treasury?.deleted,
+        ) ||
+        (this.state.treasuries || []).find(
+          (treasury: any) => String(treasury?.account_code || "") === String(acc.code),
+        );
       const linkedTreasuryCurrency = String(linkedTreasury?.currency || "").toUpperCase();
       const configuredInitialCurrency = String(
         (acc as any).initial_balance_currency ||
