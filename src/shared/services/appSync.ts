@@ -3096,7 +3096,8 @@ function clearSupersededFinancialTombstonesFromBootstrap(
     const remoteById = new Map<string, any>();
     for (const row of remoteRows) {
       const id = String(row?.id || "").trim();
-      if (id && row?.deleted !== true) remoteById.set(id, row);
+      const softDeleted = row?.deleted === true || String(row?.deleted || "").trim().toLowerCase() === "true";
+      if (id && !softDeleted) remoteById.set(id, row);
     }
 
     const localMap = localDeleted[entityType] && typeof localDeleted[entityType] === "object"
@@ -3160,10 +3161,18 @@ export function mergeCentralBootstrapSnapshot(
   const restoredFinancialKeys = clearSupersededFinancialTombstonesFromBootstrap(snapshot);
 
   if (preserveLocal) {
+    const alreadyPendingDeleteKeys = new Set(
+      getOutboxChanges()
+        .filter((change) => change.operation === "delete")
+        .map((change) => `${change.entityType}::${change.entityId}`),
+    );
     const localBefore = computeIncrementalChanges(buildCompactErpPayload(), deviceId)
       .filter((change) => !(
         change.operation === "delete" &&
-        restoredFinancialKeys.has(`${change.entityType}::${change.entityId}`)
+        (
+          restoredFinancialKeys.has(`${change.entityType}::${change.entityId}`) ||
+          alreadyPendingDeleteKeys.has(`${change.entityType}::${change.entityId}`)
+        )
       ));
     if (localBefore.length > 0) enqueueOutboxChanges(localBefore);
     if (hasLocalUnsyncedMutation || getOutboxCount() > 0 || localBefore.length > 0) {
