@@ -995,5 +995,5 @@ export async function signOutCurrentUser(): Promise<void> {
     sessionStorage.removeItem("restocash_user_role");
   }
   erpStore.setCurrentUser("");
-  await supabase.auth.signOut().catch(() => undefined);
+  await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
 }

@@ -575,7 +575,7 @@ function ResetPasswordPage() {
 
       // For email recovery links, sign out the one-time recovery session so the user signs in cleanly
       if (resetMode === "recovery") {
-        await supabase.auth.signOut().catch(() => undefined);
+        await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
       }
     } catch (cause: any) {
       setError(
