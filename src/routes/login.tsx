@@ -440,7 +440,7 @@ function LoginPage() {
       sessionStorage.removeItem("restocash_user_role");
       sessionStorage.removeItem(FORCE_PASSWORD_RESET_SESSION_KEY);
       erpStore.setCurrentUser("");
-      void supabase.auth.signOut().catch(() => undefined);
+      void supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
       return;
     }
 
@@ -741,7 +741,7 @@ function LoginPage() {
         profile.role !== "admin" ||
         profile.permissions?.super_admin_full_access !== true
       ) {
-        await supabase.auth.signOut().catch(() => undefined);
+        await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
         throw new Error(
           "أنشأت Supabase حساب Auth، لكن لم يُنشأ ملف المدير الأول بصلاحياته. تحقق من تطبيق آخر ترحيل قاعدة بيانات.",
         );
@@ -921,7 +921,7 @@ function LoginPage() {
                   sessionUname === activeUsername ||
                   (!!localId && localId === cloudId);
               if (!sameIdentity) {
-                await supabase.auth.signOut().catch(() => undefined);
+                await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
               }
             }
           } catch {
@@ -1094,7 +1094,7 @@ function LoginPage() {
 
           // Never allow a deleted Users-table account to re-enter via a leftover cloud Auth record
           if (isDeletedDirectoryUsername(activeUsername) || isDeletedDirectoryUsername(email)) {
-            void supabase.auth.signOut().catch(() => undefined);
+            void supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
             setError(
               lang === "en"
                 ? "This user account has been removed from the Users directory."
