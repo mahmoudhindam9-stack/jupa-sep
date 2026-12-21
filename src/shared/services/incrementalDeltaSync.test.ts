@@ -1863,6 +1863,46 @@ describe("bidirectional timestamp merge and legacy opening-balance cleanup", () 
 });
 
 
+describe("applied delta ordering", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    erpStore.state = erpStore.getDefaultState();
+    clearEntityHashBaseline();
+    clearOutboxChanges();
+  });
+
+  it("applies older records first but persists the newest voucher at the top", () => {
+    const older = {
+      changeId: "voucher-older",
+      deviceId: "remote-device",
+      entityType: "vouchers",
+      entityId: "voucher-older",
+      operation: "upsert" as const,
+      payload: { id: "voucher-older", updated_at: "2026-12-18T10:00:00.000Z", amount: 10 },
+      timestamp: "2026-12-18T10:00:00.000Z",
+      revision: 1,
+    };
+    const newest = {
+      changeId: "voucher-newest",
+      deviceId: "remote-device",
+      entityType: "vouchers",
+      entityId: "voucher-newest",
+      operation: "upsert" as const,
+      payload: { id: "voucher-newest", updated_at: "2026-12-21T10:00:00.000Z", amount: 20 },
+      timestamp: "2026-12-21T10:00:00.000Z",
+      revision: 2,
+    };
+
+    const result = applyIncomingDeltaChanges([newest, older]);
+
+    expect(result.applied).toBe(true);
+    expect(erpStore.getState().vouchers.map((voucher: any) => voucher.id)).toEqual([
+      "voucher-newest",
+      "voucher-older",
+    ]);
+  });
+});
+
 describe("merged chronological list ordering", () => {
   it("places the newest synced financial and order records at the top", () => {
     const records = [
