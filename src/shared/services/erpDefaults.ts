@@ -1382,6 +1382,26 @@ export function isFirstAdminAliasUser(
   return false;
 }
 
+/**
+ * Match a legacy/local first-admin identity to the canonical hosted profile.
+ * Call only after the profile has been fetched by the authenticated Auth UUID.
+ * Both sides must be privileged first-admin records; the hosted username must
+ * already be normalized to "admin". Display-name equality alone is not enough.
+ */
+export function isCanonicalFirstAdminCloudProfileMatch(
+  localUser: Partial<SystemUser> | null | undefined,
+  cloudProfile: Partial<SystemUser> | null | undefined,
+): boolean {
+  const localRole = normalizeIdentityText(localUser?.role);
+  const cloudRole = normalizeIdentityText(cloudProfile?.role);
+  const isAdminRole = (role: string) => role === "admin" || role === "super_admin";
+
+  if (!isAdminRole(localRole) || !isAdminRole(cloudRole)) return false;
+  if (normalizeIdentityText(cloudProfile?.username) !== "admin") return false;
+
+  return isFirstAdminAliasUser(localUser) && isFirstAdminAliasUser(cloudProfile);
+}
+
 export function consolidateFirstAdminUsers(
   users: SystemUser[],
   options?: { preferredUserId?: string },

@@ -3,7 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { normalizeManagedDigits } from "@/features/auth/services/managedUserValidation";
 import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { readCentralProfile } from "@/features/auth/services/centralSyncUserApi";
-import { consolidateFirstAdminUsers } from "./erpDefaults";
+import { consolidateFirstAdminUsers, isFirstAdminAliasUser, isCanonicalFirstAdminCloudProfileMatch } from "./erpDefaults";
 import {
   erpStore,
   LEGACY_DEFAULT_EMPLOYEE_IDS,
@@ -40,13 +40,6 @@ function findActiveLocalUserForCloudSync() {
   // be resolved locally, do not fall back to a remembered or stale store account.
   return selectDirectoryUserByIdentity(erpStore.getUsers(), activeIdentity);
 }
-
-const SYNC_ADMIN_USERNAME_ALIASES = new Set([
-  "admin",
-  "mahmoud.admin",
-  "mahmoud.hendam",
-  "mahmoudhindam9",
-]);
 
 /**
  * true = verified same user; false = verified different user; null = identity
@@ -101,16 +94,10 @@ async function sessionMatchesActiveLocalUser(
       return true;
     }
 
-    // The first-admin account has historical email/username aliases. Accept only
-    // when both the cached Users record and the UUID-bound profile are admins.
-    const profileRole = String(profile.role || "").trim().toLowerCase();
-    if (
-      (SYNC_ADMIN_USERNAME_ALIASES.has(localUsername) ||
-        localEmail === "mahmoudhindam9@gmail.com") &&
-      (profileRole === "admin" || profileRole === "super_admin") &&
-      SYNC_ADMIN_USERNAME_ALIASES.has(profileUsername) &&
-      (profileEmail === "mahmoudhindam9@gmail.com" || localEmails.has(profileEmail))
-    ) {
+    // The local first-admin consolidation rule is also used for the hosted
+    // profile, but only after the profile was fetched by this Auth UUID.
+    // This accepts legacy Mahmoud aliases without trusting a display name alone.
+    if (isCanonicalFirstAdminCloudProfileMatch(localUser, profile)) {
       return true;
     }
     return false;
@@ -233,9 +220,7 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
   const username = String(localUser.username || "").trim().toLowerCase();
   const configuredEmail = String(localUser.email || "").trim().toLowerCase();
   const localUsername = String(localUser.username || "").trim().toLowerCase();
-  const isRootAdmin =
-    SYNC_ADMIN_USERNAME_ALIASES.has(localUsername) ||
-    String(localUser.email || "").trim().toLowerCase() === "mahmoudhindam9@gmail.com";
+  const isRootAdmin = isFirstAdminAliasUser(localUser);
   const candidates = [
     configuredEmail.includes("@") ? configuredEmail : "",
     username.includes("@") ? username : "",
