@@ -2883,26 +2883,6 @@ async function performCloudSync(options?: { manual?: boolean }) {
           if (pullResult.touchedUsers) touchedUserDir = true;
         }
 
-        // One-time cleanup of confirmed legacy opening/test balances. Current voucher,
-        // custody, loan and payroll movements are deliberately retained.
-        const maintenanceState = erpStore.getState() as any;
-        const maintenanceUsername = String(maintenanceState.currentUser || "").trim().toLowerCase();
-        const maintenanceUser = (maintenanceState.users || []).find(
-          (user: any) => String(user?.username || "").trim().toLowerCase() === maintenanceUsername,
-        );
-        const maintenanceRole = String(
-          maintenanceUser?.role || maintenanceUser?.baseRole || "",
-        ).trim().toLowerCase();
-        if (maintenanceRole === "admin" || maintenanceRole === "super_admin") {
-          const financialCleanup = (erpStore as any).cleanLegacyFinancialOpeningBalances?.({
-            save: false,
-          });
-          if (financialCleanup?.changed) {
-            erpStore.saveState();
-            hasLocalUnsyncedMutation = true;
-          }
-        }
-
         // Replay queued POS orders idempotently after remote changes have been merged
         if (isNavigatorOnline()) {
           await tableOrdersStore.flushOfflineOrderQueue();
