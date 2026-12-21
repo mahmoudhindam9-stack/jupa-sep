@@ -3,6 +3,7 @@ import { verifyOfflineUserPassword } from "./offlineLogin";
 import {
   consolidateFirstAdminUsers,
   ensureCurrentManagedUsers,
+  isCanonicalFirstAdminCloudProfileMatch,
   PRIMARY_ADMIN_EMAIL,
   PRIMARY_ADMIN_NAME_AR,
   ROOT_DEFAULT_ADMIN,
@@ -214,4 +215,54 @@ describe("offline Users directory login", () => {
       erpStore.state.currentUser = originalCurrent;
     }
   });
+  it("matches a legacy local Mahmoud admin alias to the canonical Vercel admin profile", () => {
+    const localLegacyAdmin = user({
+      id: "legacy-mahmoud-admin",
+      username: "mahmoud.hendam",
+      full_name: "محمود هندام",
+      full_name_en: "Mahmoud Hindam",
+      email: PRIMARY_ADMIN_EMAIL,
+      role: "super_admin",
+    });
+    const canonicalCloudProfile = {
+      id: "ec634436-407f-4907-9383-e7addbe35fff",
+      username: "admin",
+      full_name: "محمود هندام",
+      full_name_en: "Mahmoud Hindam",
+      email: "admin@juba.com",
+      role: "super_admin",
+    };
+
+    expect(
+      isCanonicalFirstAdminCloudProfileMatch(localLegacyAdmin, canonicalCloudProfile),
+    ).toBe(true);
+  });
+
+  it("does not match a cashier or a non-canonical hosted username as the first admin", () => {
+    const localAdmin = user({
+      username: "mahmoud.hendam",
+      full_name: "محمود هندام",
+      role: "super_admin",
+    });
+    const canonicalCloudProfile = {
+      username: "admin",
+      full_name: "محمود هندام",
+      email: "admin@juba.com",
+      role: "super_admin",
+    };
+
+    expect(
+      isCanonicalFirstAdminCloudProfileMatch(
+        { ...localAdmin, role: "cashier" },
+        canonicalCloudProfile,
+      ),
+    ).toBe(false);
+    expect(
+      isCanonicalFirstAdminCloudProfileMatch(localAdmin, {
+        ...canonicalCloudProfile,
+        username: "other_admin",
+      }),
+    ).toBe(false);
+  });
+
 });
