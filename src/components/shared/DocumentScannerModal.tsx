@@ -227,8 +227,8 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     (async () => {
       const detected = await refreshConnectedScanners();
       if (cancelled) return;
-      const preferredId = detected.devices.some((device) => device.id === selectedDeviceId)
-        ? selectedDeviceId
+      const preferredId = detected.devices.some((device) => device.id === selectedDeviceIdRef.current)
+        ? selectedDeviceIdRef.current
         : detected.devices[0]?.id || "";
 
       if (seed.length === 0 && autoScanOnOpen) {
