@@ -2487,3 +2487,47 @@ describe("financial restore tombstone reconciliation", () => {
     }
   });
 });
+
+
+describe("financial restore migration safety", () => {
+  const tombstoneSql = readFileSync(
+    "supabase/migrations/20261221122500_clear_superseded_financial_tombstones.sql",
+    "utf8",
+  );
+  const recoverySql = readFileSync(
+    "supabase/migrations/20261221122600_recover_financial_records_without_replacing_cloud_state.sql",
+    "utf8",
+  );
+
+  it("uses a monotonic restore marker and clears tombstones only after conflict validation", () => {
+    expect(tombstoneSql).toContain("_syncRestoreAt");
+    expect(tombstoneSql).toContain("GREATEST(");
+    expect(tombstoneSql).toContain("record-newer-on-server");
+    expect(tombstoneSql).toContain("v_col_del := v_col_del - v_entity_id;");
+    expect(tombstoneSql.indexOf("IF v_record_conflicted THEN")).toBeLessThan(
+      tombstoneSql.indexOf("v_col_del := v_col_del - v_entity_id;"),
+    );
+    expect(tombstoneSql).toContain("FOR UPDATE NOWAIT");
+    expect(tombstoneSql).toContain("SECURITY DEFINER");
+    expect(tombstoneSql).toContain(
+      "GRANT EXECUTE ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb) TO authenticated, service_role",
+    );
+    expect(tombstoneSql).not.toMatch(/\b(DROP\s+TABLE|TRUNCATE\s+TABLE|DELETE\s+FROM)\b/i);
+  });
+
+  it("recovers only the reviewed active records and publishes them through the delta log", () => {
+    expect(recoverySql).toContain("2026-12-20T21:55:00.199495+00:00");
+    expect(recoverySql).toContain("v_voucher_count <> 36");
+    expect(recoverySql).toContain("v_transaction_count <> 133");
+    expect(recoverySql).toContain("COALESCE((v.value ->> 'deleted')::boolean, false) = false");
+    expect(recoverySql).toContain("COALESCE((t.value ->> 'deleted')::boolean, false) = false");
+    expect(recoverySql).toContain("|| v_restored_vouchers");
+    expect(recoverySql).toContain("|| v_restored_transactions");
+    expect(recoverySql).toContain("recovery-restore-20261221");
+    expect(recoverySql).toContain("backup_private.daily_snapshots");
+    expect(recoverySql).toContain("app.erp_sync_delta_apply");
+    expect(recoverySql).toContain("FOR UPDATE");
+    expect(recoverySql).not.toMatch(/\b(DROP\s+TABLE|TRUNCATE\s+TABLE|DELETE\s+FROM|UPDATE\s+public\.employees)\b/i);
+  });
+});
+
