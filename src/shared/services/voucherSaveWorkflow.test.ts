@@ -31,13 +31,14 @@ describe("Voucher save and treasury movement integrity", () => {
 
     expect(first.reference_number).toBe(`PV-${year}-0083`);
     expect(second.reference_number).toBe(`RV-${year}-0084`);
-    expect(() =>
-      erpStore.createVoucher(
-        "payment", "مصروفات نثرية وإدارية", 10, treasury!.id, "رفض رقم مستخدم",
-        "الإدارة (Administration)", undefined, "USD", 1, "31010160",
-        { department: "admin", reference_number: first.reference_number },
-      ),
-    ).toThrow("مستخدم بالفعل");
+    const samePaperNumberFromAnotherOfflineCopy = erpStore.createVoucher(
+      "payment", "مصروفات نثرية وإدارية", 10, treasury!.id, "تكرار رقم ورقي من نسخة أخرى",
+      "الإدارة (Administration)", undefined, "USD", 1, "31010160",
+      { department: "admin", reference_number: first.reference_number },
+    );
+    expect(samePaperNumberFromAnotherOfflineCopy.reference_number).toBe(first.reference_number);
+    expect(samePaperNumberFromAnotherOfflineCopy.id).not.toBe(first.id);
+    expect(samePaperNumberFromAnotherOfflineCopy.internal_code).toContain("VCH-");
   });
   it("does not create a second treasury movement when voucher-linked journals are saved", () => {
     const treasury = erpStore.getState().treasuries.find(
