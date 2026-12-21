@@ -608,11 +608,23 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
             className="hidden"
           />
 
-          {devices.length > 1 && (
+          <button
+            type="button"
+            disabled={isScanning || isDetectingScanners}
+            onClick={() => void refreshConnectedScanners()}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-teal-600/40 bg-teal-500/10 px-2.5 text-xs font-bold text-teal-800 dark:text-teal-300 hover:bg-teal-500/20 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            title={isEn ? "Search connected scanners again" : "إعادة البحث عن أجهزة السكانر المتصلة"}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isDetectingScanners ? "animate-spin" : ""}`} />
+            <span>{isDetectingScanners ? (isEn ? "Searching..." : "جاري البحث") : isEn ? "Find Scanner" : "بحث عن السكانر"}</span>
+          </button>
+
+          {devices.length > 0 && (
             <select
               value={selectedDeviceId}
               onChange={(e) => setSelectedDeviceId(e.target.value)}
-              className="h-8 rounded-lg border border-border bg-background px-2 text-xs font-bold text-foreground"
+              disabled={isScanning}
+              className="h-8 max-w-52 rounded-lg border border-border bg-background px-2 text-xs font-bold text-foreground disabled:opacity-60"
               aria-label={isEn ? "Select scanner device" : "اختيار جهاز السكانر"}
             >
               {devices.map((d) => (
