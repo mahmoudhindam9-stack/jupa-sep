@@ -2717,7 +2717,7 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
       } else if (payload && typeof payload === "object") {
         const existingDelTs = Number(colDeleted[entityId] || 0);
         const payloadTs = extractRecordConflictTimestamp(payload);
-        const incomingTs = Math.max(payloadTs, Date.parse(String(chg.timestamp || "")) || 0);
+        const incomingTs = payloadTs || Date.parse(String(chg.timestamp || "")) || 0;
         if (existingDelTs > 0 && (!incomingTs || incomingTs <= existingDelTs)) {
           continue;
         }
