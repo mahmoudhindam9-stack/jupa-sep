@@ -1888,7 +1888,7 @@ function handleHttpRequest(req, res) {
   }
 
   if (urlPath === "/api/scanner/scan" && req.method === "POST") {
-    readJsonBody(req)
+    readJsonBody(req, 4096)
       .then((body) => scanFromPhysicalScanner(body || {}))
       .then((result) => {
         res.writeHead(200, {
