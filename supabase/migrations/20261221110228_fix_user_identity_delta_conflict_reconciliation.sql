@@ -438,8 +438,6 @@ BEGIN
 
     ELSIF v_entity_type = ANY(v_allowed_sets) THEN
       IF v_entity_type = 'deletedUsernames' AND v_op = 'delete' THEN
-        -- A reactivated UUID-backed user can be removed from this tombstone set.
-        -- Other string sets remain monotonic and can only be extended via SET.
         SELECT COALESCE(jsonb_agg(DISTINCT val ORDER BY val), '[]'::jsonb)
           INTO v_arr
         FROM jsonb_array_elements_text(
@@ -628,9 +626,8 @@ BEGIN
           END IF;
         END LOOP;
 
-        -- A stale record conflict is rejected, not accepted or added to the
-        -- idempotency/delta ring. This prevents the same obsolete user (or ERP
-        -- record) from advancing revisions and being re-broadcast forever.
+        -- A timestamp conflict rejects the entire incoming record change. It must
+        -- not be marked accepted, increment revision, or enter the delta ring.
         IF v_record_conflicted THEN
           CONTINUE;
         END IF;
@@ -780,7 +777,7 @@ $function$;
 REVOKE ALL ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb) TO authenticated, service_role;
 COMMENT ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb)
-IS 'Atomic authenticated delta sync. Rejects stale record conflicts without accepted-ID/revision/delta-log bookkeeping, supports reactivated deletedUsernames, validates actor permissions and tombstones, and uses transaction-local guard marker plus fail-fast row locks.';
+IS 'Atomic authenticated delta sync. Rejects stale record conflicts without accepted-ID, revision, or delta-log bookkeeping; supports deletion of reactivated deletedUsernames; validates actor permissions and uses transaction-local anti-shrink bypass plus fail-fast locks.';
 
 DO $reconcile$
 DECLARE
@@ -788,16 +785,15 @@ DECLARE
   v_original_global_state jsonb;
   v_directory_state jsonb;
   v_directory_employees jsonb;
+  v_directory_permissions jsonb;
   v_clean_users jsonb;
   v_deleted_usernames jsonb;
   v_deleted_entities jsonb;
-  v_meta jsonb;
   v_delta_state jsonb;
   v_entries jsonb;
   v_new_entries jsonb := '[]'::jsonb;
-  v_recent_ids jsonb;
-  v_cleaned_recent_ids jsonb;
   v_cleaned_entries jsonb;
+  v_cleaned_recent_ids jsonb;
   v_user jsonb;
   v_change_id text;
   v_legacy_id constant text := 'u-1797839911755';
@@ -812,8 +808,6 @@ DECLARE
   v_auth_count integer;
   v_total_active_auth_count integer;
   v_clean_count integer;
-  v_sequence integer := 0;
-  v_employee_snapshot jsonb;
 BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('restocash-user-identity-reconciliation-v1'));
 
@@ -827,7 +821,8 @@ BEGIN
   END IF;
   v_original_global_state := v_global_state;
 
-  SELECT count(*) INTO v_total_active_auth_count
+  SELECT count(*)
+    INTO v_total_active_auth_count
     FROM auth.users a
    WHERE a.deleted_at IS NULL;
 
@@ -859,81 +854,106 @@ BEGIN
   END IF;
 
   IF NOT EXISTS (
-    SELECT 1 FROM public.profiles p
-    JOIN auth.users a ON a.id = p.id
-    WHERE p.id::text = v_gohn_uuid
-      AND a.deleted_at IS NULL
-      AND COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true)
+    SELECT 1
+      FROM public.profiles p
+      JOIN auth.users a ON a.id = p.id
+     WHERE p.id::text = v_gohn_uuid
+       AND a.deleted_at IS NULL
+       AND COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true)
   ) THEN
     RAISE EXCEPTION 'User reconciliation stopped: canonical Gohn Auth/profile is not active.';
   END IF;
 
-  -- Rebuild only from active Auth UUIDs with active profiles. This preserves each
-  -- real account, drops only obsolete/non-Auth directory IDs, and deduplicates UUIDs.
-  SELECT COALESCE(jsonb_agg(chosen.record ORDER BY lower(COALESCE(chosen.record ->> 'username', ''))), '[]'::jsonb)
+  -- Rebuild strictly from active Auth UUIDs and their active profiles. Identical
+  -- UUID rows are collapsed to the newest profile snapshot; no Auth/profile is deleted.
+  SELECT COALESCE(
+           jsonb_agg(chosen.record ORDER BY lower(COALESCE(chosen.record ->> 'username', ''))),
+           '[]'::jsonb
+         )
     INTO v_clean_users
     FROM (
       SELECT DISTINCT ON (a.id)
-        (matched.user_record - 'password' - 'password_hash' - 'hashed_password' - 'access_token' - 'refresh_token') AS record,
-        a.id AS auth_id
+        (
+          matched.user_record
+          - 'password'
+          - 'password_hash'
+          - 'hashed_password'
+          - 'access_token'
+          - 'refresh_token'
+        ) AS record
       FROM auth.users a
       JOIN public.profiles p ON p.id = a.id
       JOIN LATERAL (
         SELECT candidate AS user_record
-        FROM jsonb_array_elements(COALESCE(v_global_state -> 'users', '[]'::jsonb)) AS candidates(candidate)
-        WHERE candidate ->> 'id' = a.id::text
-        ORDER BY
-          CASE
-            WHEN COALESCE(candidate ->> 'updated_at_ms', '') ~ '^-?[0-9]+(\\.[0-9]+)?
-      WHERE a.deleted_at IS NULL
-        AND COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true)
-      ORDER BY a.id
+          FROM jsonb_array_elements(COALESCE(v_global_state -> 'users', '[]'::jsonb)) AS candidates(candidate)
+         WHERE candidate ->> 'id' = a.id::text
+         ORDER BY
+           CASE
+             WHEN COALESCE(candidate ->> 'updated_at_ms', '') ~ '^-?[0-9]+([.][0-9]+)?$'
+               THEN (candidate ->> 'updated_at_ms')::numeric
+             WHEN COALESCE(candidate ->> '_updatedAt', '') ~ '^-?[0-9]+([.][0-9]+)?$'
+               THEN (candidate ->> '_updatedAt')::numeric
+             ELSE 0
+           END DESC,
+           CASE
+             WHEN COALESCE(candidate ->> 'updated_at', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+               THEN (candidate ->> 'updated_at')::timestamptz
+             WHEN COALESCE(candidate ->> 'created_at', '') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+               THEN (candidate ->> 'created_at')::timestamptz
+             ELSE '-infinity'::timestamptz
+           END DESC
+         LIMIT 1
+      ) matched ON true
+     WHERE a.deleted_at IS NULL
+       AND COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true)
+     ORDER BY a.id
     ) chosen;
 
-  SELECT jsonb_array_length(v_clean_users) INTO v_clean_count;
+  SELECT jsonb_array_length(v_clean_users)
+    INTO v_clean_count;
   IF v_clean_count <> v_auth_count THEN
     RAISE EXCEPTION 'User reconciliation stopped: active Auth users (%) do not match canonical ERP user rows (%).', v_auth_count, v_clean_count;
   END IF;
 
-  -- A username/email tombstone must not block an account that still has an active
-  -- UUID-backed Auth profile. Keep unrelated deleted names unchanged.
+  -- Remove tombstones only when the same username/email belongs to an active UUID account.
   SELECT COALESCE(jsonb_agg(to_jsonb(name) ORDER BY name), '[]'::jsonb)
     INTO v_deleted_usernames
     FROM (
-      SELECT lower(btrim(value)) AS name
-        FROM jsonb_array_elements_text(COALESCE(v_global_state -> 'deletedUsernames', '[]'::jsonb)) AS d(value)
+      SELECT DISTINCT lower(btrim(deleted_name)) AS name
+        FROM jsonb_array_elements_text(COALESCE(v_global_state -> 'deletedUsernames', '[]'::jsonb)) AS deleted_names(deleted_name)
        WHERE NOT EXISTS (
          SELECT 1
            FROM jsonb_array_elements(v_clean_users) AS clean_users(user_record)
-          WHERE lower(COALESCE(user_record ->> 'username', '')) = lower(btrim(value))
-             OR lower(COALESCE(user_record ->> 'email', '')) = lower(btrim(value))
-             OR split_part(lower(COALESCE(user_record ->> 'email', '')), '@', 1) = lower(btrim(value))
+          WHERE lower(COALESCE(user_record ->> 'username', '')) = lower(btrim(deleted_name))
+             OR lower(COALESCE(user_record ->> 'email', '')) = lower(btrim(deleted_name))
+             OR split_part(lower(COALESCE(user_record ->> 'email', '')), '@', 1) = lower(btrim(deleted_name))
        )
     ) remaining_names;
 
   v_deleted_entities := CASE
     WHEN jsonb_typeof(v_global_state -> 'deletedEntities') = 'object'
-    THEN v_global_state -> 'deletedEntities'
+      THEN v_global_state -> 'deletedEntities'
     ELSE '{}'::jsonb
   END;
   v_deleted_entities := jsonb_set(
     v_deleted_entities,
     ARRAY['users'],
-    (CASE
-      WHEN jsonb_typeof(v_deleted_entities -> 'users') = 'object'
-      THEN v_deleted_entities -> 'users'
-      ELSE '{}'::jsonb
-    END) || jsonb_build_object(v_legacy_id, v_now_ms),
+    (
+      CASE
+        WHEN jsonb_typeof(v_deleted_entities -> 'users') = 'object'
+          THEN v_deleted_entities -> 'users'
+        ELSE '{}'::jsonb
+      END
+    ) || jsonb_build_object(v_legacy_id, v_now_ms),
     true
   );
 
   v_revision := COALESCE((v_global_state -> '_syncMeta' ->> 'revision')::bigint, 0);
   v_next_revision := v_revision;
 
-  -- First publish the exact deletion of the temporary local Gohn identity.
-  v_sequence := v_sequence + 1;
-  v_next_revision := v_next_revision + 1;
+  -- Publish the legacy-ID tombstone and all canonical Auth UUID user rows.
   v_change_id := 'server-user-reconcile-' || to_char(v_now AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '-delete-' || md5(v_legacy_id);
+  v_next_revision := v_next_revision + 1;
   v_new_entries := v_new_entries || jsonb_build_array(jsonb_build_object(
     'revision', v_next_revision,
     'changeId', v_change_id,
@@ -945,10 +965,10 @@ BEGIN
     'timestamp', v_now_iso
   ));
 
-  -- Re-broadcast the 13 canonical UUID users without credential fields. Clients
-  -- preserve their local cached passwords when applying these profile-only updates.
-  FOR v_user IN SELECT value FROM jsonb_array_elements(v_clean_users) AS users(value) LOOP
-    v_sequence := v_sequence + 1;
+  FOR v_user IN
+    SELECT value
+      FROM jsonb_array_elements(v_clean_users) AS canonical_users(value)
+  LOOP
     v_next_revision := v_next_revision + 1;
     v_change_id := 'server-user-reconcile-' || to_char(v_now AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '-upsert-' || md5(v_user ->> 'id');
     v_new_entries := v_new_entries || jsonb_build_array(jsonb_build_object(
@@ -963,13 +983,11 @@ BEGIN
     ));
   END LOOP;
 
-  -- Explicitly remove the stale gamal tombstone. The UUID/profile is active and
-  -- verified above through the active-user reconciliation set.
   IF EXISTS (
-    SELECT 1 FROM jsonb_array_elements_text(COALESCE(v_global_state -> 'deletedUsernames', '[]'::jsonb)) AS d(value)
-    WHERE lower(btrim(value)) = v_gamal_username
+    SELECT 1
+      FROM jsonb_array_elements_text(COALESCE(v_global_state -> 'deletedUsernames', '[]'::jsonb)) AS deleted_names(deleted_name)
+     WHERE lower(btrim(deleted_name)) = v_gamal_username
   ) THEN
-    v_sequence := v_sequence + 1;
     v_next_revision := v_next_revision + 1;
     v_change_id := 'server-user-reconcile-' || to_char(v_now AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '-reactivate-' || md5(v_gamal_username);
     v_new_entries := v_new_entries || jsonb_build_array(jsonb_build_object(
@@ -984,7 +1002,6 @@ BEGIN
     ));
   END IF;
 
-  -- Re-read the filtered tombstone state after the active UUID reconciliation.
   v_global_state := jsonb_set(v_global_state, ARRAY['users'], v_clean_users, true);
   v_global_state := jsonb_set(v_global_state, ARRAY['deletedUsernames'], v_deleted_usernames, true);
   v_global_state := jsonb_set(v_global_state, ARRAY['deletedEntities'], v_deleted_entities, true);
@@ -994,6 +1011,13 @@ BEGIN
     to_jsonb(GREATEST(v_now_ms, COALESCE((v_global_state ->> '_updatedAt')::numeric, 0) + 1)),
     true
   );
+
+  -- Refuse any modification outside the five explicitly reviewed user/sync keys.
+  IF (v_global_state - ARRAY['users', 'deletedUsernames', 'deletedEntities', '_updatedAt', '_syncMeta'])
+       IS DISTINCT FROM
+     (v_original_global_state - ARRAY['users', 'deletedUsernames', 'deletedEntities', '_updatedAt', '_syncMeta']) THEN
+    RAISE EXCEPTION 'User reconciliation stopped: data outside user identities and sync metadata changed.';
+  END IF;
 
   SELECT COALESCE(state, '{}'::jsonb)
     INTO v_delta_state
@@ -1019,15 +1043,16 @@ BEGIN
       SELECT change_id AS item, MAX(ordinal) AS ordinal
         FROM (
           SELECT val AS change_id, ord AS ordinal
-            FROM jsonb_array_elements_text(COALESCE(v_delta_state -> 'recentChangeIds', '[]'::jsonb)) WITH ORDINALITY prior_ids(val, ord)
+            FROM jsonb_array_elements_text(COALESCE(v_delta_state -> 'recentChangeIds', '[]'::jsonb)) WITH ORDINALITY AS prior_ids(val, ord)
           UNION ALL
           SELECT val AS change_id, 500000 + ord AS ordinal
-            FROM jsonb_array_elements_text(COALESCE(v_global_state -> '_syncMeta' -> 'recentIdempotencyKeys', '[]'::jsonb)) WITH ORDINALITY meta_ids(val, ord)
+            FROM jsonb_array_elements_text(COALESCE(v_global_state -> '_syncMeta' -> 'recentIdempotencyKeys', '[]'::jsonb)) WITH ORDINALITY AS meta_ids(val, ord)
           UNION ALL
           SELECT entry ->> 'changeId' AS change_id, 1000000 + ord AS ordinal
-            FROM jsonb_array_elements(v_new_entries) WITH ORDINALITY fresh_entries(entry, ord)
+            FROM jsonb_array_elements(v_new_entries) WITH ORDINALITY AS fresh_entries(entry, ord)
         ) all_ids
-       WHERE change_id IS NOT NULL AND btrim(change_id) <> ''
+       WHERE change_id IS NOT NULL
+         AND btrim(change_id) <> ''
        GROUP BY change_id
        ORDER BY MAX(ordinal) DESC
        LIMIT 200
@@ -1046,17 +1071,8 @@ BEGIN
     true
   );
 
-  -- The reviewed migration changes only these five top-level JSON keys.
-  -- Refuse any accidental change to accounting, HR, inventory, orders, or operations.
-  IF (v_global_state - ARRAY['users', 'deletedUsernames', 'deletedEntities', '_updatedAt', '_syncMeta'])
-       IS DISTINCT FROM
-     (v_original_global_state - ARRAY['users', 'deletedUsernames', 'deletedEntities', '_updatedAt', '_syncMeta']) THEN
-    RAISE EXCEPTION 'User reconciliation stopped: data outside user identities and sync metadata changed.';
-  END IF;
-
-  -- This transaction-local marker lets the audited migration pass the existing
-  -- anti-shrink guard for the two intentional user-list cleanups. It is not a grant
-  -- and disappears automatically when the migration transaction ends.
+  -- Only this audited transaction may bypass the snapshot anti-shrink guard.
+  -- The JSON key-diff assertion above guarantees that no other ERP data changed.
   PERFORM set_config('app.erp_sync_delta_apply', 'on', true);
 
   UPDATE public.erp_store_state
@@ -1075,432 +1091,24 @@ BEGIN
          updated_at = v_now
    WHERE id = 'erp_sync_delta_log';
 
-  -- Keep the legacy directory row aligned as a one-time migration bridge. Only
-  -- users/deletedUsernames/updatedAt change; employees and permissions remain exact.
-  SELECT state, state -> 'employees'
-    INTO v_directory_state, v_directory_employees
+  -- Keep the legacy directory row aligned. HR and permissions are snapshotted
+  -- before the update and compared after constructing the new directory state.
+  SELECT state, state -> 'employees', state -> 'userPermissions'
+    INTO v_directory_state, v_directory_employees, v_directory_permissions
     FROM public.erp_store_state
    WHERE id = 'users_directory_v1'
    FOR UPDATE;
+
   IF v_directory_state IS NOT NULL THEN
     v_directory_state := jsonb_set(v_directory_state, ARRAY['users'], v_clean_users, true);
     v_directory_state := jsonb_set(v_directory_state, ARRAY['deletedUsernames'], v_deleted_usernames, true);
     v_directory_state := jsonb_set(v_directory_state, ARRAY['updatedAt'], to_jsonb(v_now_ms), true);
-    IF v_directory_state -> 'employees' IS DISTINCT FROM v_directory_employees THEN
-      RAISE EXCEPTION 'User reconciliation attempted to change legacy HR employee data.';
+
+    IF v_directory_state -> 'employees' IS DISTINCT FROM v_directory_employees
+       OR v_directory_state -> 'userPermissions' IS DISTINCT FROM v_directory_permissions THEN
+      RAISE EXCEPTION 'User reconciliation attempted to change HR employees or user permissions.';
     END IF;
-    UPDATE public.erp_store_state
-       SET state = v_directory_state,
-           updated_at = v_now
-     WHERE id = 'users_directory_v1';
-  END IF;
-END;
-$reconcile$;
 
-              THEN (candidate ->> 'updated_at_ms')::numeric
-            WHEN COALESCE(candidate ->> '_updatedAt', '') ~ '^-?[0-9]+(\\.[0-9]+)?
-      WHERE a.deleted_at IS NULL
-        AND COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true)
-      ORDER BY a.id
-    ) chosen;
-
-  SELECT jsonb_array_length(v_clean_users) INTO v_clean_count;
-  IF v_clean_count <> v_auth_count THEN
-    RAISE EXCEPTION 'User reconciliation stopped: active Auth users (%) do not match canonical ERP user rows (%).', v_auth_count, v_clean_count;
-  END IF;
-
-  -- A username/email tombstone must not block an account that still has an active
-  -- UUID-backed Auth profile. Keep unrelated deleted names unchanged.
-  SELECT COALESCE(jsonb_agg(to_jsonb(name) ORDER BY name), '[]'::jsonb)
-    INTO v_deleted_usernames
-    FROM (
-      SELECT lower(btrim(value)) AS name
-        FROM jsonb_array_elements_text(COALESCE(v_global_state -> 'deletedUsernames', '[]'::jsonb)) AS d(value)
-       WHERE NOT EXISTS (
-         SELECT 1
-           FROM jsonb_array_elements(v_clean_users) u
-          WHERE lower(COALESCE(u ->> 'username', '')) = lower(btrim(value))
-             OR lower(COALESCE(u ->> 'email', '')) = lower(btrim(value))
-             OR split_part(lower(COALESCE(u ->> 'email', '')), '@', 1) = lower(btrim(value))
-       )
-    ) remaining_names;
-
-  v_deleted_entities := CASE
-    WHEN jsonb_typeof(v_global_state -> 'deletedEntities') = 'object'
-    THEN v_global_state -> 'deletedEntities'
-    ELSE '{}'::jsonb
-  END;
-  v_deleted_entities := jsonb_set(
-    v_deleted_entities,
-    ARRAY['users'],
-    (CASE
-      WHEN jsonb_typeof(v_deleted_entities -> 'users') = 'object'
-      THEN v_deleted_entities -> 'users'
-      ELSE '{}'::jsonb
-    END) || jsonb_build_object(v_legacy_id, v_now_ms),
-    true
-  );
-
-  v_revision := COALESCE((v_global_state -> '_syncMeta' ->> 'revision')::bigint, 0);
-  v_next_revision := v_revision;
-
-  -- First publish the exact deletion of the temporary local Gohn identity.
-  v_sequence := v_sequence + 1;
-  v_next_revision := v_next_revision + 1;
-  v_change_id := 'server-user-reconcile-' || to_char(v_now AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '-delete-' || md5(v_legacy_id);
-  v_new_entries := v_new_entries || jsonb_build_array(jsonb_build_object(
-    'revision', v_next_revision,
-    'changeId', v_change_id,
-    'deviceId', 'server-user-reconciliation',
-    'entityType', 'users',
-    'entityId', v_legacy_id,
-    'operation', 'delete',
-    'payload', jsonb_build_object('deletedAt', v_now_ms),
-    'timestamp', v_now_iso
-  ));
-
-  -- Re-broadcast the 13 canonical UUID users without credential fields. Clients
-  -- preserve their local cached passwords when applying these profile-only updates.
-  FOR v_user IN SELECT value FROM jsonb_array_elements(v_clean_users) AS users(value) LOOP
-    v_sequence := v_sequence + 1;
-    v_next_revision := v_next_revision + 1;
-    v_change_id := 'server-user-reconcile-' || to_char(v_now AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '-upsert-' || md5(v_user ->> 'id');
-    v_new_entries := v_new_entries || jsonb_build_array(jsonb_build_object(
-      'revision', v_next_revision,
-      'changeId', v_change_id,
-      'deviceId', 'server-user-reconciliation',
-      'entityType', 'users',
-      'entityId', v_user ->> 'id',
-      'operation', 'upsert',
-      'payload', v_user,
-      'timestamp', v_now_iso
-    ));
-  END LOOP;
-
-  -- Explicitly remove the stale gamal tombstone. The UUID/profile is active and
-  -- verified above through the active-user reconciliation set.
-  IF EXISTS (
-    SELECT 1 FROM jsonb_array_elements_text(COALESCE(v_global_state -> 'deletedUsernames', '[]'::jsonb)) AS d(value)
-    WHERE lower(btrim(value)) = v_gamal_username
-  ) THEN
-    v_sequence := v_sequence + 1;
-    v_next_revision := v_next_revision + 1;
-    v_change_id := 'server-user-reconcile-' || to_char(v_now AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '-reactivate-' || md5(v_gamal_username);
-    v_new_entries := v_new_entries || jsonb_build_array(jsonb_build_object(
-      'revision', v_next_revision,
-      'changeId', v_change_id,
-      'deviceId', 'server-user-reconciliation',
-      'entityType', 'deletedUsernames',
-      'entityId', v_gamal_username,
-      'operation', 'delete',
-      'payload', '[]'::jsonb,
-      'timestamp', v_now_iso
-    ));
-  END IF;
-
-  -- Re-read the filtered tombstone state after the active UUID reconciliation.
-  v_global_state := jsonb_set(v_global_state, ARRAY['users'], v_clean_users, true);
-  v_global_state := jsonb_set(v_global_state, ARRAY['deletedUsernames'], v_deleted_usernames, true);
-  v_global_state := jsonb_set(v_global_state, ARRAY['deletedEntities'], v_deleted_entities, true);
-  v_global_state := jsonb_set(
-    v_global_state,
-    ARRAY['_updatedAt'],
-    to_jsonb(GREATEST(v_now_ms, COALESCE((v_global_state ->> '_updatedAt')::numeric, 0) + 1)),
-    true
-  );
-
-  SELECT COALESCE(state, '{}'::jsonb)
-    INTO v_delta_state
-    FROM public.erp_store_state
-   WHERE id = 'erp_sync_delta_log'
-   FOR UPDATE;
-  v_entries := COALESCE(v_delta_state -> 'entries', '[]'::jsonb);
-
-  SELECT COALESCE(jsonb_agg(item ORDER BY revision ASC), '[]'::jsonb)
-    INTO v_cleaned_entries
-    FROM (
-      SELECT entry AS item, COALESCE((entry ->> 'revision')::bigint, 0) AS revision
-        FROM jsonb_array_elements(v_entries || v_new_entries) AS all_entries(entry)
-       ORDER BY COALESCE((entry ->> 'revision')::bigint, 0) DESC
-       LIMIT 500
-    ) retained_entries;
-  SELECT COALESCE((v_cleaned_entries -> 0 ->> 'revision')::bigint, v_next_revision)
-    INTO v_oldest_revision;
-
-  SELECT COALESCE(jsonb_agg(item ORDER BY ordinal DESC), '[]'::jsonb)
-    INTO v_cleaned_recent_ids
-    FROM (
-      SELECT change_id AS item, MAX(ordinal) AS ordinal
-        FROM (
-          SELECT val AS change_id, ord AS ordinal
-            FROM jsonb_array_elements_text(COALESCE(v_delta_state -> 'recentChangeIds', '[]'::jsonb)) WITH ORDINALITY prior_ids(val, ord)
-          UNION ALL
-          SELECT val AS change_id, 500000 + ord AS ordinal
-            FROM jsonb_array_elements_text(COALESCE(v_global_state -> '_syncMeta' -> 'recentIdempotencyKeys', '[]'::jsonb)) WITH ORDINALITY meta_ids(val, ord)
-          UNION ALL
-          SELECT entry ->> 'changeId' AS change_id, 1000000 + ord AS ordinal
-            FROM jsonb_array_elements(v_new_entries) WITH ORDINALITY fresh_entries(entry, ord)
-        ) all_ids
-       WHERE change_id IS NOT NULL AND btrim(change_id) <> ''
-       GROUP BY change_id
-       ORDER BY MAX(ordinal) DESC
-       LIMIT 200
-    ) retained_ids;
-
-  v_global_state := jsonb_set(
-    v_global_state,
-    ARRAY['_syncMeta'],
-    COALESCE(v_global_state -> '_syncMeta', '{}'::jsonb) || jsonb_build_object(
-      'revision', v_next_revision,
-      'serverTime', v_now_iso,
-      'lastDeviceId', 'server-user-reconciliation',
-      'oldestDeltaRevision', v_oldest_revision,
-      'recentIdempotencyKeys', v_cleaned_recent_ids
-    ),
-    true
-  );
-
-  UPDATE public.erp_store_state
-     SET state = v_global_state,
-         updated_at = v_now
-   WHERE id = 'global_erp_state';
-
-  UPDATE public.erp_store_state
-     SET state = jsonb_build_object(
-       'oldestRevision', v_oldest_revision,
-       'latestRevision', v_next_revision,
-       'resetEpoch', COALESCE((v_global_state ->> 'productionResetEpoch')::numeric, 0),
-       'recentChangeIds', v_cleaned_recent_ids,
-       'entries', v_cleaned_entries
-     ),
-         updated_at = v_now
-   WHERE id = 'erp_sync_delta_log';
-
-  -- Keep the legacy directory row aligned as a one-time migration bridge. Only
-  -- users/deletedUsernames/updatedAt change; employees and permissions remain exact.
-  SELECT state, state -> 'employees'
-    INTO v_directory_state, v_directory_employees
-    FROM public.erp_store_state
-   WHERE id = 'users_directory_v1'
-   FOR UPDATE;
-  IF v_directory_state IS NOT NULL THEN
-    v_directory_state := jsonb_set(v_directory_state, ARRAY['users'], v_clean_users, true);
-    v_directory_state := jsonb_set(v_directory_state, ARRAY['deletedUsernames'], v_deleted_usernames, true);
-    v_directory_state := jsonb_set(v_directory_state, ARRAY['updatedAt'], to_jsonb(v_now_ms), true);
-    IF v_directory_state -> 'employees' IS DISTINCT FROM v_directory_employees THEN
-      RAISE EXCEPTION 'User reconciliation attempted to change legacy HR employee data.';
-    END IF;
-    UPDATE public.erp_store_state
-       SET state = v_directory_state,
-           updated_at = v_now
-     WHERE id = 'users_directory_v1';
-  END IF;
-END;
-$reconcile$;
-
-              THEN (candidate ->> '_updatedAt')::numeric
-            ELSE 0
-          END DESC,
-          CASE
-            WHEN COALESCE(candidate ->> 'updated_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
-              THEN (candidate ->> 'updated_at')::timestamptz
-            WHEN COALESCE(candidate ->> 'created_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}'
-              THEN (candidate ->> 'created_at')::timestamptz
-            ELSE '-infinity'::timestamptz
-          END DESC
-        LIMIT 1
-      ) matched ON true
-      WHERE a.deleted_at IS NULL
-        AND COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true)
-      ORDER BY a.id
-    ) chosen;
-
-  SELECT jsonb_array_length(v_clean_users) INTO v_clean_count;
-  IF v_clean_count <> v_auth_count THEN
-    RAISE EXCEPTION 'User reconciliation stopped: active Auth users (%) do not match canonical ERP user rows (%).', v_auth_count, v_clean_count;
-  END IF;
-
-  -- A username/email tombstone must not block an account that still has an active
-  -- UUID-backed Auth profile. Keep unrelated deleted names unchanged.
-  SELECT COALESCE(jsonb_agg(to_jsonb(name) ORDER BY name), '[]'::jsonb)
-    INTO v_deleted_usernames
-    FROM (
-      SELECT lower(btrim(value)) AS name
-        FROM jsonb_array_elements_text(COALESCE(v_global_state -> 'deletedUsernames', '[]'::jsonb)) AS d(value)
-       WHERE NOT EXISTS (
-         SELECT 1
-           FROM jsonb_array_elements(v_clean_users) u
-          WHERE lower(COALESCE(u ->> 'username', '')) = lower(btrim(value))
-             OR lower(COALESCE(u ->> 'email', '')) = lower(btrim(value))
-             OR split_part(lower(COALESCE(u ->> 'email', '')), '@', 1) = lower(btrim(value))
-       )
-    ) remaining_names;
-
-  v_deleted_entities := CASE
-    WHEN jsonb_typeof(v_global_state -> 'deletedEntities') = 'object'
-    THEN v_global_state -> 'deletedEntities'
-    ELSE '{}'::jsonb
-  END;
-  v_deleted_entities := jsonb_set(
-    v_deleted_entities,
-    ARRAY['users'],
-    (CASE
-      WHEN jsonb_typeof(v_deleted_entities -> 'users') = 'object'
-      THEN v_deleted_entities -> 'users'
-      ELSE '{}'::jsonb
-    END) || jsonb_build_object(v_legacy_id, v_now_ms),
-    true
-  );
-
-  v_revision := COALESCE((v_global_state -> '_syncMeta' ->> 'revision')::bigint, 0);
-  v_next_revision := v_revision;
-
-  -- First publish the exact deletion of the temporary local Gohn identity.
-  v_sequence := v_sequence + 1;
-  v_next_revision := v_next_revision + 1;
-  v_change_id := 'server-user-reconcile-' || to_char(v_now AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '-delete-' || md5(v_legacy_id);
-  v_new_entries := v_new_entries || jsonb_build_array(jsonb_build_object(
-    'revision', v_next_revision,
-    'changeId', v_change_id,
-    'deviceId', 'server-user-reconciliation',
-    'entityType', 'users',
-    'entityId', v_legacy_id,
-    'operation', 'delete',
-    'payload', jsonb_build_object('deletedAt', v_now_ms),
-    'timestamp', v_now_iso
-  ));
-
-  -- Re-broadcast the 13 canonical UUID users without credential fields. Clients
-  -- preserve their local cached passwords when applying these profile-only updates.
-  FOR v_user IN SELECT value FROM jsonb_array_elements(v_clean_users) AS users(value) LOOP
-    v_sequence := v_sequence + 1;
-    v_next_revision := v_next_revision + 1;
-    v_change_id := 'server-user-reconcile-' || to_char(v_now AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '-upsert-' || md5(v_user ->> 'id');
-    v_new_entries := v_new_entries || jsonb_build_array(jsonb_build_object(
-      'revision', v_next_revision,
-      'changeId', v_change_id,
-      'deviceId', 'server-user-reconciliation',
-      'entityType', 'users',
-      'entityId', v_user ->> 'id',
-      'operation', 'upsert',
-      'payload', v_user,
-      'timestamp', v_now_iso
-    ));
-  END LOOP;
-
-  -- Explicitly remove the stale gamal tombstone. The UUID/profile is active and
-  -- verified above through the active-user reconciliation set.
-  IF EXISTS (
-    SELECT 1 FROM jsonb_array_elements_text(COALESCE(v_global_state -> 'deletedUsernames', '[]'::jsonb)) AS d(value)
-    WHERE lower(btrim(value)) = v_gamal_username
-  ) THEN
-    v_sequence := v_sequence + 1;
-    v_next_revision := v_next_revision + 1;
-    v_change_id := 'server-user-reconcile-' || to_char(v_now AT TIME ZONE 'UTC', 'YYYYMMDDHH24MISS') || '-reactivate-' || md5(v_gamal_username);
-    v_new_entries := v_new_entries || jsonb_build_array(jsonb_build_object(
-      'revision', v_next_revision,
-      'changeId', v_change_id,
-      'deviceId', 'server-user-reconciliation',
-      'entityType', 'deletedUsernames',
-      'entityId', v_gamal_username,
-      'operation', 'delete',
-      'payload', '[]'::jsonb,
-      'timestamp', v_now_iso
-    ));
-  END IF;
-
-  -- Re-read the filtered tombstone state after the active UUID reconciliation.
-  v_global_state := jsonb_set(v_global_state, ARRAY['users'], v_clean_users, true);
-  v_global_state := jsonb_set(v_global_state, ARRAY['deletedUsernames'], v_deleted_usernames, true);
-  v_global_state := jsonb_set(v_global_state, ARRAY['deletedEntities'], v_deleted_entities, true);
-  v_global_state := jsonb_set(
-    v_global_state,
-    ARRAY['_updatedAt'],
-    to_jsonb(GREATEST(v_now_ms, COALESCE((v_global_state ->> '_updatedAt')::numeric, 0) + 1)),
-    true
-  );
-
-  SELECT COALESCE(state, '{}'::jsonb)
-    INTO v_delta_state
-    FROM public.erp_store_state
-   WHERE id = 'erp_sync_delta_log'
-   FOR UPDATE;
-  v_entries := COALESCE(v_delta_state -> 'entries', '[]'::jsonb);
-
-  SELECT COALESCE(jsonb_agg(item ORDER BY revision ASC), '[]'::jsonb)
-    INTO v_cleaned_entries
-    FROM (
-      SELECT entry AS item, COALESCE((entry ->> 'revision')::bigint, 0) AS revision
-        FROM jsonb_array_elements(v_entries || v_new_entries) AS all_entries(entry)
-       ORDER BY COALESCE((entry ->> 'revision')::bigint, 0) DESC
-       LIMIT 500
-    ) retained_entries;
-  SELECT COALESCE((v_cleaned_entries -> 0 ->> 'revision')::bigint, v_next_revision)
-    INTO v_oldest_revision;
-
-  SELECT COALESCE(jsonb_agg(item ORDER BY ordinal DESC), '[]'::jsonb)
-    INTO v_cleaned_recent_ids
-    FROM (
-      SELECT change_id AS item, MAX(ordinal) AS ordinal
-        FROM (
-          SELECT val AS change_id, ord AS ordinal
-            FROM jsonb_array_elements_text(COALESCE(v_delta_state -> 'recentChangeIds', '[]'::jsonb)) WITH ORDINALITY prior_ids(val, ord)
-          UNION ALL
-          SELECT val AS change_id, 500000 + ord AS ordinal
-            FROM jsonb_array_elements_text(COALESCE(v_global_state -> '_syncMeta' -> 'recentIdempotencyKeys', '[]'::jsonb)) WITH ORDINALITY meta_ids(val, ord)
-          UNION ALL
-          SELECT entry ->> 'changeId' AS change_id, 1000000 + ord AS ordinal
-            FROM jsonb_array_elements(v_new_entries) WITH ORDINALITY fresh_entries(entry, ord)
-        ) all_ids
-       WHERE change_id IS NOT NULL AND btrim(change_id) <> ''
-       GROUP BY change_id
-       ORDER BY MAX(ordinal) DESC
-       LIMIT 200
-    ) retained_ids;
-
-  v_global_state := jsonb_set(
-    v_global_state,
-    ARRAY['_syncMeta'],
-    COALESCE(v_global_state -> '_syncMeta', '{}'::jsonb) || jsonb_build_object(
-      'revision', v_next_revision,
-      'serverTime', v_now_iso,
-      'lastDeviceId', 'server-user-reconciliation',
-      'oldestDeltaRevision', v_oldest_revision,
-      'recentIdempotencyKeys', v_cleaned_recent_ids
-    ),
-    true
-  );
-
-  UPDATE public.erp_store_state
-     SET state = v_global_state,
-         updated_at = v_now
-   WHERE id = 'global_erp_state';
-
-  UPDATE public.erp_store_state
-     SET state = jsonb_build_object(
-       'oldestRevision', v_oldest_revision,
-       'latestRevision', v_next_revision,
-       'resetEpoch', COALESCE((v_global_state ->> 'productionResetEpoch')::numeric, 0),
-       'recentChangeIds', v_cleaned_recent_ids,
-       'entries', v_cleaned_entries
-     ),
-         updated_at = v_now
-   WHERE id = 'erp_sync_delta_log';
-
-  -- Keep the legacy directory row aligned as a one-time migration bridge. Only
-  -- users/deletedUsernames/updatedAt change; employees and permissions remain exact.
-  SELECT state, state -> 'employees'
-    INTO v_directory_state, v_directory_employees
-    FROM public.erp_store_state
-   WHERE id = 'users_directory_v1'
-   FOR UPDATE;
-  IF v_directory_state IS NOT NULL THEN
-    v_directory_state := jsonb_set(v_directory_state, ARRAY['users'], v_clean_users, true);
-    v_directory_state := jsonb_set(v_directory_state, ARRAY['deletedUsernames'], v_deleted_usernames, true);
-    v_directory_state := jsonb_set(v_directory_state, ARRAY['updatedAt'], to_jsonb(v_now_ms), true);
-    IF v_directory_state -> 'employees' IS DISTINCT FROM v_directory_employees THEN
-      RAISE EXCEPTION 'User reconciliation attempted to change legacy HR employee data.';
-    END IF;
     UPDATE public.erp_store_state
        SET state = v_directory_state,
            updated_at = v_now
