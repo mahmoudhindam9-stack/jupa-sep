@@ -101,7 +101,7 @@ describe("cloud sync identity after a remote username rename", () => {
       full_name: "Different local user",
     };
     expect(
-      selectDirectoryUserForCloudSync([renamedUser, otherUser], "boni.francis.old", authId),
+      selectDirectoryUserForCloudSync([renamedUser, otherUser], "bfransias", authId),
     ).toEqual(otherUser);
   });
 
