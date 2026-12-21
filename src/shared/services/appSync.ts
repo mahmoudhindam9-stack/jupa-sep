@@ -749,6 +749,57 @@ export function buildCompactErpPayload() {
 }
 
 
+
+/**
+ * Find obsolete local-ID aliases that are superseded by one unambiguous Auth
+ * UUID. The caller converts these IDs/names into durable deletion tombstones
+ * so other devices cannot replay the same stale aliases indefinitely.
+ */
+export function findLegacyUserAliasesCoveredByAuthUsers(
+  currentUsers: any[],
+  incomingUsers: any[],
+): { userIds: string[]; usernames: string[] } {
+  const records = [
+    ...(Array.isArray(currentUsers) ? currentUsers : []),
+    ...(Array.isArray(incomingUsers) ? incomingUsers : []),
+  ].filter(Boolean);
+  const idsByEmail = new Map<string, Set<string>>();
+  const activeCloudNames = new Set<string>();
+
+  for (const user of records) {
+    const id = String(user?.id || "").trim().toLowerCase();
+    if (!STABLE_AUTH_USER_ID_REGEX.test(id) || user?.is_active === false || user?.deleted === true) continue;
+    const email = String(user?.email || "").trim().toLowerCase();
+    const username = String(user?.username || "").trim().toLowerCase();
+    if (email) {
+      const ids = idsByEmail.get(email) || new Set<string>();
+      ids.add(id);
+      idsByEmail.set(email, ids);
+      if (email.includes("@")) activeCloudNames.add(email.split("@")[0]);
+    }
+    if (username) activeCloudNames.add(username);
+  }
+
+  const userIds = new Set<string>();
+  const usernames = new Set<string>();
+  for (const user of records) {
+    const id = String(user?.id || "").trim().toLowerCase();
+    if (!id || STABLE_AUTH_USER_ID_REGEX.test(id)) continue;
+    const email = String(user?.email || "").trim().toLowerCase();
+    const matchingIds = email ? idsByEmail.get(email) : undefined;
+    if (matchingIds?.size !== 1) continue;
+
+    userIds.add(id);
+    const username = String(user?.username || "").trim().toLowerCase();
+    if (username && !activeCloudNames.has(username)) usernames.add(username);
+  }
+
+  return {
+    userIds: Array.from(userIds),
+    usernames: Array.from(usernames),
+  };
+}
+
 const STABLE_AUTH_USER_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -1026,6 +1077,29 @@ export function applyIncomingErpPayload(
       Array.isArray(incoming.users) ? incoming.users : [],
       { deletedUsernames, deletedUserIds, preferLocalOnTie },
     );
+
+    // Turn superseded legacy local aliases into durable tombstones. This is
+    // the cleanup barrier that prevents an older device/outbox from replaying
+    // the same synthetic user row on the next synchronization.
+    const legacyUserAliases = findLegacyUserAliasesCoveredByAuthUsers(
+      Array.isArray(current.users) ? current.users : [],
+      Array.isArray(incoming.users) ? incoming.users : [],
+    );
+    if (legacyUserAliases.userIds.length > 0) {
+      if (!mergedDeletedEntities.users) mergedDeletedEntities.users = {};
+      const deletedAt = Date.now();
+      for (const legacyId of legacyUserAliases.userIds) {
+        mergedDeletedEntities.users[legacyId] = Math.max(
+          Number(mergedDeletedEntities.users[legacyId] || 0),
+          deletedAt,
+        );
+        deletedUserIds.add(legacyId);
+      }
+    }
+    for (const oldUsername of legacyUserAliases.usernames) {
+      deletedUsernames.add(oldUsername);
+      addDeletedUsername(oldUsername);
+    }
 
     const consolidatedAppSyncUsers = consolidateFirstAdminUsers(mergedUsers);
     mergedUsers = consolidatedAppSyncUsers.users;
