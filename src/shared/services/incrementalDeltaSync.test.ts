@@ -2035,6 +2035,8 @@ describe("user identity reconciliation deltas", () => {
     )).toHaveLength(1);
     expect(erpStore.state.users.find((user: any) => user.id === "d9c60a76-93c5-451f-919b-e230e96d21f6")?.username)
       .toBe("bfransias");
+    expect(erpStore.state.users.find((user: any) => user.id === "441fda29-4914-4f26-952e-7ba3aaa8eb77")?.password)
+      .toBe("cached-local-password");
     expect(JSON.parse(localStorage.getItem("restocash_deleted_usernames_v1") || "[]"))
       .toEqual(["hesham"]);
   });
