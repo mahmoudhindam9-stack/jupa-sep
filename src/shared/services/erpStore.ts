@@ -4205,18 +4205,26 @@ export class ERPStore {
         (this.state.treasuries || []).find(
           (treasury: any) => String(treasury?.account_code || "") === String(acc.code),
         );
-      const linkedTreasuryCurrency = String(linkedTreasury?.currency || "").toUpperCase();
-      // A linked cashbox is authoritative for the currency in which its opening balance
-      // was entered. Persist this metadata so future clients and incremental syncs do not
-      // reinterpret an SSP opening balance as USD after the account is normalized to MULTI.
-      if (linkedTreasuryCurrency && linkedTreasuryCurrency !== "MULTI") {
+      const linkedTreasuryCurrency = String(linkedTreasury?.currency || "").trim().toUpperCase();
+      const savedInitialCurrency = String((acc as any).initial_balance_currency || "")
+        .trim()
+        .toUpperCase();
+      // Preserve an explicitly recorded opening currency. Only legacy accounts with no
+      // opening-currency metadata inherit the currency from their linked active treasury.
+      const configuredInitialCurrency =
+        savedInitialCurrency && savedInitialCurrency !== "MULTI"
+          ? savedInitialCurrency
+          : linkedTreasuryCurrency && linkedTreasuryCurrency !== "MULTI"
+            ? linkedTreasuryCurrency
+            : String(acc.currency || "USD").trim().toUpperCase();
+      if (
+        !savedInitialCurrency &&
+        linkedTreasuryCurrency &&
+        linkedTreasuryCurrency !== "MULTI"
+      ) {
+        // Persist once so every other EXE receives the repair as an account-level delta.
         (acc as any).initial_balance_currency = linkedTreasuryCurrency;
       }
-      const configuredInitialCurrency = String(
-        linkedTreasuryCurrency && linkedTreasuryCurrency !== "MULTI"
-          ? linkedTreasuryCurrency
-          : (acc as any).initial_balance_currency || acc.currency || "USD",
-      ).toUpperCase();
       const initCurr = configuredInitialCurrency === "MULTI" || !configuredInitialCurrency
         ? "USD"
         : configuredInitialCurrency;
