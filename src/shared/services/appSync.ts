@@ -4111,12 +4111,14 @@ async function performCloudSync(options?: { manual?: boolean }) {
  * follow-up pass after the active pass completes. This prevents parallel
  * Supabase reads/writes while preserving the user's explicit sync action.
  */
-export function syncNowWithCloud(options?: { manual?: boolean }): Promise<any> {
+export function syncNowWithCloud(options?: { manual?: boolean; followUpIfRunning?: boolean }): Promise<any> {
   if (activeCloudSyncPromise) {
     if (options?.manual) {
       manualCloudSyncQueued = true;
       backgroundCloudSyncQueued = true;
-    } else if (hasLocalUnsyncedMutation || hasPendingOfflineChanges()) {
+    } else if (options?.followUpIfRunning || hasLocalUnsyncedMutation || hasPendingOfflineChanges()) {
+      // A remote revision notification received during an active pass must not be lost.
+      // Coalesce all such notifications into one serialized follow-up delta pass.
       backgroundCloudSyncQueued = true;
     }
     return activeCloudSyncPromise;
@@ -4491,7 +4493,7 @@ export function createAppSync(queryClient: QueryClient) {
         if (incomingRev > 0 && incomingRev <= localCursor) {
           return;
         }
-        void syncNowWithCloud();
+        void syncNowWithCloud({ followUpIfRunning: true });
       })
       // Lightweight app-only update notification forwarded to the lifecycle updater
       .on("broadcast", { event: "app_update_available" }, ({ payload }) => {
@@ -4506,7 +4508,7 @@ export function createAppSync(queryClient: QueryClient) {
         if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
         if (resolveCentralSyncGatewayUrl()) {
           // Centralized delta mode: treat as a lightweight nudge instead of blindly applying a stale blob
-          void syncNowWithCloud();
+          void syncNowWithCloud({ followUpIfRunning: true });
           return;
         }
         applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
@@ -4517,7 +4519,7 @@ export function createAppSync(queryClient: QueryClient) {
       .on("broadcast", { event: "hr_users_sync" }, ({ payload }) => {
         if (!payload || payload.clientId === CLIENT_INSTANCE_ID) return;
         if (resolveCentralSyncGatewayUrl()) {
-          void syncNowWithCloud();
+          void syncNowWithCloud({ followUpIfRunning: true });
           return;
         }
         applyIncomingErpPayload(payload, { persistToCloudIfAuthenticated: false });
@@ -4583,8 +4585,8 @@ export function createAppSync(queryClient: QueryClient) {
             realtimeReconnectTimer = null;
           }
           realtimeReconnectAttempt = 0;
-          // One lightweight revision check on connect.
-          void syncNowWithCloud();
+          // One lightweight revision check on connect; queue it if another pass is still running.
+          void syncNowWithCloud({ followUpIfRunning: true });
           return;
         }
 
@@ -4606,15 +4608,18 @@ export function createAppSync(queryClient: QueryClient) {
     }
   }, 1500);
 
-  // Realtime `sync_revision` is the primary transport. A 5-minute lightweight revision
-  // check (`mode=check`, < 300 bytes) covers suspended desktop WebSockets.
+  // Realtime `sync_revision` remains the primary transport. This 15-second watchdog
+  // uses only mode=check + paginated deltas (never a full snapshot) to recover missed
+  // broadcasts or suspended desktop WebSockets without waiting several minutes.
+  const SYNC_WATCHDOG_INTERVAL_MS = 15_000;
   const cloudInterval = window.setInterval(() => {
     if (document.visibilityState === "visible" && isNavigatorOnline() && isRealtimeSubscribed) {
       void syncNowWithCloud();
     }
-  }, 300_000);
+  }, SYNC_WATCHDOG_INTERVAL_MS);
 
-  // When Realtime is unavailable, run a 60s lightweight revision check with backoff.
+  // Keep the same bounded cadence when Realtime is unavailable; built-in backoff
+  // prevents repeated retries during gateway/database outages.
   const degradedCloudInterval = window.setInterval(() => {
     if (
       document.visibilityState === "visible" &&
@@ -4626,7 +4631,7 @@ export function createAppSync(queryClient: QueryClient) {
         // Backoff is already managed by syncNowWithCloud; avoid log floods during outages.
       });
     }
-  }, 60_000);
+  }, SYNC_WATCHDOG_INTERVAL_MS);
 
   // Live Offline LAN sync: keep all phones/PCs connected to the local LAN server synchronized every 3s
   const lanSyncInterval = window.setInterval(() => {
