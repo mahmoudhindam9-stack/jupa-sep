@@ -29,6 +29,8 @@ import {
   pullAndMergeCentralDeltas,
   sortTimestampedRecordsNewestFirst,
   resetCloudSyncCaches,
+  mergeManagedUsersByStableIdentity,
+  findLegacyUserAliasesCoveredByAuthUsers,
 } from "./appSync";
 import { erpStore } from "./erpStore";
 
@@ -2112,5 +2114,180 @@ describe("server-side user reconciliation migration safeguards", () => {
     expect(migration).not.toContain("DELETE FROM auth.users");
     expect(migration).not.toContain("DELETE FROM public.profiles");
     expect(migration).not.toContain("UPDATE public.employees");
+  });
+});
+
+
+describe("stable Auth identity user-directory merge", () => {
+  const authId = "441fda29-4914-4f26-952e-7ba3aaa8eb77";
+
+  it("collapses a renamed user with the same Auth UUID and keeps the local offline credential", () => {
+    const merged = mergeManagedUsersByStableIdentity(
+      [{
+        id: authId,
+        username: "old_cashier",
+        email: "cashier@example.com",
+        password: "cached-offline-password",
+        password_changed_at: "2026-12-20T08:00:00.000Z",
+        updated_at: "2026-12-20T08:00:00.000Z",
+        role: "cashier",
+      }],
+      [{
+        id: authId,
+        username: "cashier",
+        email: "cashier@example.com",
+        updated_at: "2026-12-21T08:00:00.000Z",
+        role: "cashier",
+      }],
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      id: authId,
+      username: "cashier",
+      email: "cashier@example.com",
+      password: "cached-offline-password",
+      role: "cashier",
+    });
+  });
+
+  it("replaces a legacy local ID with the unique matching Auth UUID despite a username rename", () => {
+    const merged = mergeManagedUsersByStableIdentity(
+      [{
+        id: "local-user-1700000000",
+        username: "cashier_old",
+        email: "cashier@example.com",
+        password: "offline-password",
+        updated_at: "2026-12-20T08:00:00.000Z",
+      }],
+      [{
+        id: authId,
+        username: "cashier_new",
+        email: "cashier@example.com",
+        updated_at: "2026-12-21T08:00:00.000Z",
+      }],
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({
+      id: authId,
+      username: "cashier_new",
+      email: "cashier@example.com",
+      password: "offline-password",
+    });
+  });
+
+  it("does not merge two different Auth UUIDs just because their usernames match", () => {
+    const otherAuthId = "87654321-4321-4321-4321-210987654321";
+    const merged = mergeManagedUsersByStableIdentity(
+      [{
+        id: authId,
+        username: "cashier",
+        email: "one@example.com",
+        updated_at: "2026-12-21T08:00:00.000Z",
+      }],
+      [{
+        id: otherAuthId,
+        username: "cashier",
+        email: "two@example.com",
+        updated_at: "2026-12-21T08:01:00.000Z",
+      }],
+    );
+
+    expect(merged).toHaveLength(2);
+    expect(merged.map((user) => user.id).sort()).toEqual([authId, otherAuthId].sort());
+  });
+
+  it("does not resurrect a legacy alias when its matching Auth UUID is tombstoned", () => {
+    const merged = mergeManagedUsersByStableIdentity(
+      [{
+        id: "legacy-cashier",
+        username: "cashier_old",
+        email: "cashier@example.com",
+        updated_at: "2026-12-20T08:00:00.000Z",
+      }],
+      [{
+        id: authId,
+        username: "cashier",
+        email: "cashier@example.com",
+        updated_at: "2026-12-21T08:00:00.000Z",
+      }],
+      { deletedUserIds: new Set([authId]) },
+    );
+
+    expect(merged).toHaveLength(0);
+  });
+
+  it("sends a retired user-ID tombstone as an explicit cloud delete delta", () => {
+    const previous = {
+      users: [{
+        id: "legacy-user-1700000000",
+        username: "cashier_old",
+        email: "cashier@example.com",
+      }],
+      deletedEntities: {},
+      deletedUsernames: [],
+    };
+    markSnapshotBaselineSynced(previous);
+
+    const current = {
+      users: [{
+        id: authId,
+        username: "cashier_new",
+        email: "cashier@example.com",
+      }],
+      deletedEntities: {
+        users: {
+          "legacy-user-1700000000": Date.parse("2026-12-21T09:00:00.000Z"),
+        },
+      },
+      deletedUsernames: ["cashier_old"],
+    };
+
+    const changes = computeIncrementalChanges(current, "user-cleanup-device");
+    expect(changes).toContainEqual(expect.objectContaining({
+      entityType: "users",
+      entityId: "legacy-user-1700000000",
+      operation: "delete",
+    }));
+  });
+
+  it("creates durable tombstones for legacy IDs and names superseded by a unique Auth profile", () => {
+    const aliases = findLegacyUserAliasesCoveredByAuthUsers(
+      [{
+        id: "legacy-user-1700000000",
+        username: "cashier_old",
+        email: "cashier@example.com",
+      }],
+      [{
+        id: authId,
+        username: "cashier_new",
+        email: "cashier@example.com",
+      }],
+    );
+
+    expect(aliases.userIds).toEqual(["legacy-user-1700000000"]);
+    expect(aliases.usernames).toEqual(["cashier_old"]);
+  });
+
+  it("respects deleted username tombstones while retaining the renamed Auth user", () => {
+    const merged = mergeManagedUsersByStableIdentity(
+      [{
+        id: authId,
+        username: "cashier_old",
+        email: "cashier@example.com",
+        updated_at: "2026-12-20T08:00:00.000Z",
+      }],
+      [{
+        id: authId,
+        username: "cashier",
+        email: "cashier@example.com",
+        updated_at: "2026-12-21T08:00:00.000Z",
+      }],
+      { deletedUsernames: new Set(["cashier_old"]) },
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0].username).toBe("cashier");
   });
 });
