@@ -445,10 +445,11 @@ function LoginPage() {
     }
 
     const redirectTo = safeInternalRedirect(params.get("redirect"));
+    // The active tab session always outranks the remembered account on this device.
     const storedLocalUser =
-      localStorage.getItem("restocash_auth_user") || sessionStorage.getItem("restocash_auth_user");
+      sessionStorage.getItem("restocash_auth_user") || localStorage.getItem("restocash_auth_user");
     const storedRole =
-      localStorage.getItem("restocash_user_role") || sessionStorage.getItem("restocash_user_role");
+      sessionStorage.getItem("restocash_user_role") || localStorage.getItem("restocash_user_role");
 
     const checkStoredLocalSession = () => {
       if (!storedLocalUser) return false;
