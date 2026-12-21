@@ -12,6 +12,7 @@ import {
   enqueueOutboxChanges,
   getOutboxChanges,
   getOutboxCount,
+  getTreasuryOpeningCurrencyRepairChanges,
   getServerSyncMetadata,
   getSyncMetrics,
   markSnapshotBaselineSynced,
@@ -638,6 +639,54 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     expect(m.bytesDownloaded).toBeLessThan(400);
     expect(m.dbWrites).toBe(1);
     expect((pushRes as any).state).toBeUndefined();
+  });
+
+  it("3a. queues only active treasury-account currency repairs as record-level deltas", () => {
+    const remoteBaseline = {
+      productionResetEpoch: 2,
+      deletedEntities: { treasuries: { "tr-retired": 100 } },
+      treasuries: [
+        {
+          id: "tr-ssp",
+          account_code: "13010196",
+          currency: "SSP",
+          deleted: false,
+        },
+        {
+          id: "tr-retired",
+          account_code: "13010130",
+          currency: "MULTI",
+          deleted: true,
+        },
+      ],
+      accounts: [
+        { code: "13010196", initial_balance: 5_136_500, currency: "MULTI" },
+        { code: "13010130", initial_balance: 0, currency: "MULTI" },
+      ],
+    };
+    markSnapshotBaselineSynced(remoteBaseline);
+
+    const repairedLocalState = {
+      ...remoteBaseline,
+      accounts: [
+        {
+          ...remoteBaseline.accounts[0],
+          initial_balance_currency: "SSP",
+        },
+        {
+          ...remoteBaseline.accounts[1],
+          initial_balance_currency: "MULTI",
+        },
+      ],
+    };
+    const deltaDiff = computeIncrementalChanges(repairedLocalState, "dev-treasury-repair");
+    expect(deltaDiff).toHaveLength(2);
+    const repairs = getTreasuryOpeningCurrencyRepairChanges(repairedLocalState, deltaDiff);
+    expect(repairs).toHaveLength(1);
+    expect(repairs[0].entityType).toBe("accounts");
+    expect(repairs[0].entityId).toBe("13010196");
+    expect(repairs[0].operation).toBe("upsert");
+    expect(repairs[0].payload.initial_balance_currency).toBe("SSP");
   });
 
   it("4. second device downloads ONLY incremental delta changes with pagination cursor", async () => {
