@@ -3731,7 +3731,7 @@ async function performCloudSync(options?: { manual?: boolean }) {
             retryable: Boolean(pushFailed.retryable),
             conflict: Boolean(pushFailed.conflict),
             message: pushFailed.retryable
-              ? "هناك جهاز آخر ينفذ المزامنة الآن. احتفظنا بالحركات المتبقية محليًا وسنعيد المحاولة تلقائيًا."
+              ? "تعذر إكمال إرسال بعض الحركات مؤقتًا بسبب ازدحام الخادم أو انتهاء مهلة الطلب. احتفظنا بها محليًا وسنعيد المحاولة تلقائيًا."
               : pushFailed.conflict
                 ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
                 : didPushDelta
