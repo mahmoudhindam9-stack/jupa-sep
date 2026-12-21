@@ -869,6 +869,24 @@ export function applyIncomingErpPayload(
     let mergedUsers = Array.isArray(current.users) ? [...current.users] : [];
     if (Array.isArray(incoming.users)) {
       const byUsername = new Map<string, any>();
+      const localCredentialByIdentity = new Map<string, any>();
+      for (const localUser of mergedUsers) {
+        const localUsername = String(localUser?.username || "").trim().toLowerCase();
+        const localEmail = String(localUser?.email || "").trim().toLowerCase();
+        const cachedPassword = String(localUser?.password || "").trim();
+        if (!localUsername || !localEmail || !cachedPassword) continue;
+        const identityKey = `${localUsername}::${localEmail}`;
+        const previous = localCredentialByIdentity.get(identityKey);
+        const previousChanged = Date.parse(String(previous?.password_changed_at || previous?.updated_at || "")) || 0;
+        const nextChanged = Date.parse(String(localUser?.password_changed_at || localUser?.updated_at || "")) || 0;
+        if (!previous || nextChanged >= previousChanged) {
+          localCredentialByIdentity.set(identityKey, {
+            password: cachedPassword,
+            password_changed_at: localUser.password_changed_at,
+            must_change_password: localUser.must_change_password,
+          });
+        }
+      }
       for (const u of mergedUsers) {
         const uname = String(u?.username || "").trim().toLowerCase();
         const id = String(u?.id || "").trim();
@@ -880,12 +898,16 @@ export function applyIncomingErpPayload(
         const id = String(u?.id || "").trim();
         if (!uname || deletedUsernames.has(uname) || (id && deletedUserIds.has(id))) continue;
         const existing = byUsername.get(uname);
+        const email = String(u?.email || "").trim().toLowerCase();
+        const cachedLocalCredential = email
+          ? localCredentialByIdentity.get(`${uname}::${email}`)
+          : undefined;
         const resolvedPassword =
           typeof u?.password === "string" && u.password.trim().length > 0
             ? u.password.trim()
             : typeof existing?.password === "string" && existing.password.trim().length > 0
               ? existing.password.trim()
-              : undefined;
+              : String(cachedLocalCredential?.password || "").trim() || undefined;
         if (!existing) {
           byUsername.set(uname, resolvedPassword ? { ...u, password: resolvedPassword } : { ...u });
         } else {
@@ -897,9 +919,19 @@ export function applyIncomingErpPayload(
               ? existing.password
               : resolvedPassword;
           const baseRecord = remoteWins ? { ...existing, ...u } : { ...u, ...existing };
+          const cachedMustChange = existing.must_change_password ?? cachedLocalCredential?.must_change_password;
           byUsername.set(
             uname,
-            nextPwd ? { ...baseRecord, password: nextPwd } : baseRecord,
+            nextPwd
+              ? {
+                  ...baseRecord,
+                  password: nextPwd,
+                  ...(baseRecord.password_changed_at || cachedLocalCredential?.password_changed_at
+                    ? { password_changed_at: baseRecord.password_changed_at || cachedLocalCredential?.password_changed_at }
+                    : {}),
+                  ...(cachedMustChange !== undefined ? { must_change_password: cachedMustChange } : {}),
+                }
+              : baseRecord,
           );
         }
       }
