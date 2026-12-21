@@ -2071,8 +2071,8 @@ describe("server-side user reconciliation migration safeguards", () => {
     expect(migration).toContain("a.deleted_at IS NULL");
     expect(migration).toContain("public.profiles");
     expect(migration).toContain("v_directory_state -> 'employees' IS DISTINCT FROM v_directory_employees");
-    expect(migration).not.toMatch(/DELETE\\s+FROM\\s+auth\\.users/i);
-    expect(migration).not.toMatch(/DELETE\\s+FROM\\s+public\\.profiles/i);
-    expect(migration).not.toMatch(/UPDATE\\s+public\\.employees/i);
+    expect(migration).not.toContain("DELETE FROM auth.users");
+    expect(migration).not.toContain("DELETE FROM public.profiles");
+    expect(migration).not.toContain("UPDATE public.employees");
   });
 });
