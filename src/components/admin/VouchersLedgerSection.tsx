@@ -3783,16 +3783,18 @@ export function VouchersLedgerSection({
           className={
             mode === "operations"
               ? "w-full max-w-5xl mx-auto"
-              : "fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
+              : "fixed inset-0 overflow-hidden bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4"
           }
         >
           <div
-            className={`bg-card rounded-2xl border border-border shadow-sm overflow-hidden w-full ${
-              mode === "operations" ? "" : "max-w-4xl"
+            className={`bg-card rounded-2xl border border-border shadow-sm overflow-hidden w-full min-h-0 flex flex-col ${
+              mode === "operations"
+                ? ""
+                : "max-w-4xl max-h-[calc(100dvh-2rem)]"
             }`}
           >
             {/* Compact Step Header Bar (No explanatory subtitles) */}
-            <div className="px-4 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+            <div className="shrink-0 sticky top-0 z-30 px-4 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 shadow-md">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-white/15 flex items-center justify-center">
                   {wizardStep === "select_type" ? (
@@ -3881,6 +3883,13 @@ export function VouchersLedgerSection({
               </div>
             </div>
 
+            <div
+              className={
+                mode === "operations"
+                  ? "min-w-0"
+                  : "min-w-0 min-h-0 flex-1 overflow-y-auto overscroll-contain touch-pan-y"
+              }
+            >
             {/* =============================================================== */}
             {/* STEP 1: SELECT VOUCHER TYPE (صرف | قبض | تحويل سريع للعملة)    */}
             {/* =============================================================== */}
@@ -6055,6 +6064,7 @@ export function VouchersLedgerSection({
                 {/* =========================================================== */}
                 {/* THE 3 BOTTOM ACTIONS: إلغاء | حفظ كمسودة | حفظ وطباعة       */}
                 {/* =========================================================== */}
+                {mode === "operations" && (
                 <div className="pt-2 flex flex-wrap items-center justify-between gap-2.5">
                   <button
                     type="button"
@@ -6085,6 +6095,7 @@ export function VouchersLedgerSection({
                     </button>
                   </div>
                 </div>
+                )}
               </div>
             )}
 
@@ -6298,6 +6309,43 @@ export function VouchersLedgerSection({
                     >
                       <Plus className="w-4 h-4" />
                       <span>إصدار سند جديد</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            </div>
+            {mode !== "operations" && wizardStep === "entry_form" && (
+              <div className="shrink-0 z-30 border-t border-border bg-card/95 backdrop-blur px-3 sm:px-5 py-3 shadow-[0_-8px_24px_rgba(15,23,42,0.12)]">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleRequestCancel}
+                    className="btn-uniform-close px-5 py-2.5 rounded-xl font-black text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <XCircle className="w-4 h-4" />
+                    <span>{editingVoucher ? "إلغاء التعديل" : "إلغاء"}</span>
+                  </button>
+
+                  <div className="flex items-center gap-2.5">
+                    {!editingVoucher && (
+                      <button
+                        type="button"
+                        onClick={handleRequestSaveDraft}
+                        className="btn-uniform-draft px-5 py-2.5 rounded-xl font-black text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <FileText className="w-4 h-4" />
+                        <span>حفظ كمسودة</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={handleRequestPost}
+                      className="btn-uniform-save px-6 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{editingVoucher ? "حفظ التعديلات وترحيل السند" : "حفظ وطباعة"}</span>
                     </button>
                   </div>
                 </div>
