@@ -15,6 +15,7 @@ import {
   addDeletedUsername,
   pushUsersDirectorySnapshotToSupabase,
   readDeletedUsernames,
+  removeDeletedUsername,
   syncPendingUserChanges,
   syncUsersDirectoryWithDatabase,
 } from "@/features/auth/services/userDirectorySync";
@@ -809,6 +810,31 @@ export function applyIncomingErpPayload(
       }
     }
 
+    const deletedUserIds = new Set<string>([
+      ...Object.keys(mergedDeletedEntities?.users || {}),
+    ]);
+    // A cloud-confirmed active Auth UUID is authoritative over an old local username
+    // tombstone. This repairs historical username rename/delete markers without
+    // reviving genuinely deleted Auth identities.
+    if (Array.isArray(incoming.users)) {
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      const activeCloudNames = new Set<string>();
+      for (const user of incoming.users) {
+        const id = String(user?.id || "").trim();
+        if (!uuidPattern.test(id) || deletedUserIds.has(id) || user?.is_active === false || user?.deleted === true) {
+          continue;
+        }
+        const username = String(user?.username || "").trim().toLowerCase();
+        const email = String(user?.email || "").trim().toLowerCase();
+        if (username) activeCloudNames.add(username);
+        if (email.includes("@")) activeCloudNames.add(email.split("@")[0]);
+      }
+      for (const activeName of activeCloudNames) {
+        deletedUsernames.delete(activeName);
+        removeDeletedUsername(activeName);
+      }
+    }
+
     const deletedEmpIds = new Set<string>([
       ...LEGACY_DEFAULT_EMPLOYEE_IDS,
       ...(Array.isArray(current.deletedEmployeeIds) ? current.deletedEmployeeIds : []),
@@ -845,12 +871,14 @@ export function applyIncomingErpPayload(
       const byUsername = new Map<string, any>();
       for (const u of mergedUsers) {
         const uname = String(u?.username || "").trim().toLowerCase();
-        if (!uname || deletedUsernames.has(uname)) continue;
+        const id = String(u?.id || "").trim();
+        if (!uname || deletedUsernames.has(uname) || (id && deletedUserIds.has(id))) continue;
         byUsername.set(uname, u);
       }
       for (const u of incoming.users) {
         const uname = String(u?.username || "").trim().toLowerCase();
-        if (!uname || deletedUsernames.has(uname)) continue;
+        const id = String(u?.id || "").trim();
+        if (!uname || deletedUsernames.has(uname) || (id && deletedUserIds.has(id))) continue;
         const existing = byUsername.get(uname);
         const resolvedPassword =
           typeof u?.password === "string" && u.password.trim().length > 0
@@ -2284,8 +2312,26 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         } else if (entityType === "paidCashierIds") {
           tableOrdersStore.applyRemoteClearedBeforeTs(undefined, undefined, incomingArr);
         } else if (entityType === "deletedUsernames") {
-          for (const uname of incomingArr) {
-            if (uname) addDeletedUsername(String(uname));
+          if (operation === "delete") {
+            const deletedName = String(entityId || "").trim().toLowerCase();
+            if (deletedName) {
+              removeDeletedUsername(deletedName);
+              state.deletedUsernames = (Array.isArray(state.deletedUsernames) ? state.deletedUsernames : [])
+                .filter((uname: any) => String(uname || "").trim().toLowerCase() !== deletedName);
+            }
+          } else {
+            const mergedNames = new Set<string>(
+              (Array.isArray(state.deletedUsernames) ? state.deletedUsernames : [])
+                .map((uname: any) => String(uname || "").trim().toLowerCase())
+                .filter(Boolean),
+            );
+            for (const uname of incomingArr) {
+              const normalized = String(uname || "").trim().toLowerCase();
+              if (!normalized) continue;
+              addDeletedUsername(normalized);
+              mergedNames.add(normalized);
+            }
+            state.deletedUsernames = Array.from(mergedNames);
           }
         } else {
           const cur = new Set<string>([
@@ -2464,6 +2510,36 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
     sortTimestampOrderedStateCollections(state);
     if (localOrders !== null) {
       localOrders = sortTimestampedRecordsNewestFirst(localOrders);
+    }
+
+    if (touchedUsers && Array.isArray(state.users)) {
+      // Deltas can include historical duplicate UUID rows from older directories.
+      // Collapse only identical stable IDs, selecting the newest timestamp while
+      // preserving any locally cached password needed for offline sign-in.
+      const usersById = new Map<string, any>();
+      for (const user of state.users) {
+        if (!user || typeof user !== "object") continue;
+        const id = String(user.id || "").trim().toLowerCase();
+        const username = String(user.username || "").trim().toLowerCase();
+        const key = id ? `id:${id}` : username ? `username:${username}` : "";
+        if (!key) continue;
+        const previous = usersById.get(key);
+        if (!previous) {
+          usersById.set(key, user);
+          continue;
+        }
+        const previousTs = extractRecordTimestamp(previous);
+        const nextTs = extractRecordTimestamp(user);
+        const winner = nextTs >= previousTs ? user : previous;
+        const loser = winner === user ? previous : user;
+        const merged = { ...loser, ...winner };
+        if (!String(merged.password || "").trim() && String(loser.password || "").trim()) {
+          merged.password = loser.password;
+          merged.password_changed_at = loser.password_changed_at || merged.password_changed_at;
+        }
+        usersById.set(key, merged);
+      }
+      state.users = Array.from(usersById.values());
     }
 
     if (touchedFinancial && typeof erpStore.recalculateAccountBalances === "function") {
