@@ -1955,6 +1955,21 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
+  if (fetched.exists) {
+    sendJson(res, 409, {
+      ok: false,
+      conflict: true,
+      requiresDeltaSync: true,
+      reason: "full-snapshot-write-disabled",
+      message: "Existing ERP data can only be changed through acknowledged incremental deltas.",
+      serverTime,
+      updatedAt: currentRow?.updated_at || null,
+      revision: currentMeta.revision,
+      resetEpoch: cloudResetEpoch,
+    });
+    return;
+  }
+
   if (fetched.exists && cloudResetEpoch > 0 && clientResetEpoch < cloudResetEpoch) {
     console.warn(`[SyncGateway] Blocked stale-reset-epoch legacy push from device=${deviceId}`);
     sendJson(res, 409, {

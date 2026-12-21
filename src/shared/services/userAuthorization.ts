@@ -1,6 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { authService } from "@/features/auth/services/authService";
-import { erpStore, ROOT_DEFAULT_ADMIN } from "@/shared/services/erpStore";
+import { erpStore, ROOT_DEFAULT_ADMIN, isFirstAdminAliasUser } from "@/shared/services/erpStore";
 import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { isAiStudioPreview, isHostedDeployment } from "@/shared/services/previewAccess";
 // TEMP_ROLE_PREVIEW: Remove this import when disabling the temporary demo role switcher
@@ -921,9 +921,9 @@ export function getCurrentUserIdentitySync(): ActiveUserIdentity {
     matchedUser?.full_name || matchedUser?.username || resolvedUsername || "كاشير",
   ).trim();
 
-  let resolvedRole = String(matchedUser?.role || storedRoleRaw || "")
-    .trim()
-    .toLowerCase();
+  let resolvedRole = isFirstAdminAliasUser(matchedUser)
+    ? "super_admin"
+    : String(matchedUser?.role || storedRoleRaw || "").trim().toLowerCase();
 
   if (!resolvedRole) {
     if (

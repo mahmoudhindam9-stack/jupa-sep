@@ -313,7 +313,7 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
       return {
         email: storedUser.includes("@") ? storedUser : "admin@restocash.com",
         username: username || "admin",
-        role: "admin",
+        role: "super_admin",
         permissions: explicitAdminPerms
           ? { ...defaultPermissionsForRole("admin"), ...explicitAdminPerms, super_admin_full_access: true }
           : defaultPermissionsForRole("admin"),
@@ -332,7 +332,7 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
       full_name: String(localRecord.full_name || resolvedUsername),
       email: localRecord.email || storedUser,
       username: resolvedUsername,
-      role: "admin",
+      role: "super_admin",
       permissions: explicitPerms
         ? { ...defaultPermissionsForRole("admin"), ...explicitPerms, super_admin_full_access: true }
         : defaultPermissionsForRole("admin"),

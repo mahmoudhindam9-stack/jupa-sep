@@ -111,6 +111,7 @@ import {
   pullGlobalErpStateFromSupabase,
   pushGlobalErpStateToSupabase,
   resetCloudSyncCaches,
+  mergeById,
 } from "./appSync";
 import { erpStore } from "./erpStore";
 
@@ -517,4 +518,87 @@ describe("global ERP snapshot conflict safety", () => {
     expect(conflictResult.conflict).toBe(true);
   });
 
+});
+
+
+describe("incremental restore conflict watermarks", () => {
+  const createdAt = "2026-12-17T18:34:15.175Z";
+  const restoreAt = Date.parse("2026-12-21T13:30:00.000Z");
+
+  it("keeps a restored voucher active when an older offline soft-delete is replayed", () => {
+    const merged = mergeById(
+      [{
+        id: "voucher-restored",
+        reference_number: "PV-2026-0036",
+        amount: 20,
+        created_at: createdAt,
+        deleted: false,
+        _syncRestoreAt: restoreAt,
+        _updatedAt: restoreAt,
+      }],
+      [{
+        id: "voucher-restored",
+        reference_number: "PV-2026-0036",
+        amount: 20,
+        created_at: createdAt,
+        deleted: true,
+      }],
+      new Set(),
+      undefined,
+      { preserveSoftDeleted: true },
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0].deleted).toBe(false);
+    expect(merged[0]._syncRestoreAt).toBe(restoreAt);
+    expect(merged[0].created_at).toBe(createdAt);
+  });
+
+  it("lets a verified restored cloud voucher supersede an old local deleted copy", () => {
+    const merged = mergeById(
+      [{
+        id: "voucher-restored",
+        reference_number: "PV-2026-0036",
+        amount: 20,
+        created_at: createdAt,
+        deleted: true,
+      }],
+      [{
+        id: "voucher-restored",
+        reference_number: "PV-2026-0036",
+        amount: 20,
+        created_at: createdAt,
+        deleted: false,
+        _syncRestoreAt: restoreAt,
+        _updatedAt: restoreAt,
+      }],
+      new Set(),
+      undefined,
+      { preserveSoftDeleted: true },
+    );
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0].deleted).toBe(false);
+    expect(merged[0].created_at).toBe(createdAt);
+  });
+
+  it("does not allow an equal-timestamp soft-delete to hide an active voucher", () => {
+    const merged = mergeById(
+      [{
+        id: "voucher-equal-timestamp",
+        created_at: createdAt,
+        deleted: false,
+      }],
+      [{
+        id: "voucher-equal-timestamp",
+        created_at: createdAt,
+        deleted: true,
+      }],
+      new Set(),
+      undefined,
+      { preserveSoftDeleted: true },
+    );
+
+    expect(merged[0].deleted).toBe(false);
+  });
 });

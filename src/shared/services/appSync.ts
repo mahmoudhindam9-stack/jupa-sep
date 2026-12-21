@@ -546,7 +546,7 @@ interface MergeByIdOptions<T> {
   forceRemoteIds?: Set<string>;
 }
 
-function mergeById<T extends Record<string, any>>(
+export function mergeById<T extends Record<string, any>>(
   localList: T[] = [],
   remoteList: T[] = [],
   deletedIds: Set<string> = new Set(),
@@ -603,16 +603,21 @@ function mergeById<T extends Record<string, any>>(
       map.set(id, item);
       continue;
     }
-    const localTs = getTs(existing);
-    const remoteTs = getTs(item);
+    // _syncRestoreAt is a conflict-resolution watermark. It is deliberately
+    // separate from created_at so a restore never changes the business date.
+    const localTs = Math.max(getTs(existing), extractRecordConflictTimestamp(existing));
+    const remoteTs = Math.max(getTs(item), extractRecordConflictTimestamp(item));
+    const localDeleted = existing.deleted === true || String(existing.deleted || "").toLowerCase() === "true";
+    const remoteDeleted = item.deleted === true || String(item.deleted || "").toLowerCase() === "true";
 
-    // Soft-delete flag protection: never let an older non-deleted copy resurrect a soft-deleted record
-    if (existing.deleted && !item.deleted && localTs >= remoteTs) {
-      map.set(id, existing);
-      continue;
-    }
-    if (item.deleted && !existing.deleted && remoteTs >= localTs) {
-      map.set(id, { ...existing, ...item, deleted: true });
+    // A stale offline copy must never re-apply a soft delete after a verified restore.
+    // Conversely, a genuinely newer delete remains authoritative.
+    if (localDeleted !== remoteDeleted) {
+      if (remoteTs > localTs) {
+        map.set(id, { ...existing, ...item, deleted: remoteDeleted });
+      } else {
+        map.set(id, existing);
+      }
       continue;
     }
 
@@ -3622,6 +3627,13 @@ async function performCloudSync(options?: { manual?: boolean }) {
             if (Number.isFinite(Number(pushRes.revision))) {
               pushRevision = Math.max(pushRevision, Number(pushRes.revision));
             }
+            if (Array.isArray(pushRes.rejectedChanges) && pushRes.rejectedChanges.length > 0) {
+              const firstRejected = pushRes.rejectedChanges[0];
+              pushFailed = {
+                reason: `delta-change-rejected:${String(firstRejected?.reason || "server-rejected-change")}`,
+              };
+              break;
+            }
             if (Array.isArray(pushRes.conflicts) && pushRes.conflicts.length > 0) {
               // A partial commit can contain stale record conflicts even when some other
               // changes were accepted. Hydrate the central row before acknowledging them.
@@ -3867,6 +3879,21 @@ async function performCloudSync(options?: { manual?: boolean }) {
           if (activeQueryClient && (didPullDelta || options?.manual)) {
             activeQueryClient.invalidateQueries();
           }
+        }
+
+        if (getOutboxCount() > 0 || hasLocalUnsyncedMutation) {
+          setPendingOfflineChanges(true);
+          emitSyncStatusChanged();
+          return {
+            ok: false,
+            syncFailed: true,
+            message: "لم يتم تأكيد جميع تغييرات هذا الجهاز من الخادم. احتفظنا بالتغييرات المتبقية محليًا ولم نعلن نجاح المزامنة.",
+            mode: getAppSyncStatus().mode,
+            usersCount: erpStore.getUsers().length,
+            employeesCount: (erpStore.getState().employees || []).length,
+            syncedPendingUsers: pendingSummary.syncedCount,
+            timestamp: lastSyncAtIso || new Date().toISOString(),
+          };
         }
 
         return {

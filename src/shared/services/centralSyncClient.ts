@@ -915,7 +915,10 @@ export function resolveCentralSyncGatewayUrl(): string | null {
   ) {
     return DEFAULT_PRODUCTION_SYNC_GATEWAY_URL;
   }
-  return null;
+  // Production clients on custom domains, Electron origins, or file-like shells
+  // must still use the central incremental gateway. Do not fall through to direct
+  // full-state Supabase writes merely because their hostname is unfamiliar.
+  return DEFAULT_PRODUCTION_SYNC_GATEWAY_URL;
 }
 
 /**

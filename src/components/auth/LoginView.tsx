@@ -300,7 +300,7 @@ export function LoginView() {
       const profile = await authService.getProfile(data.session.user.id);
       if (
         !profile?.id ||
-        (profile.role !== "admin" && profile.role !== "super_admin") ||
+        !["admin", "super_admin"].includes(String(profile.role || "").trim().toLowerCase()) ||
         profile.permissions?.super_admin_full_access !== true
       ) {
         await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
