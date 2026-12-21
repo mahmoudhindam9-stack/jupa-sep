@@ -27,23 +27,17 @@ import { ensureRealMenuSyncedToSupabase } from "@/features/menu/data/realMenuCat
 import { mergeMonotonicSyncScalar } from "./syncSchemaRegistry";
 function findActiveLocalUserForCloudSync() {
   if (typeof window === "undefined") return null;
-  const identities = [
-    window.sessionStorage.getItem("restocash_auth_user"),
-    window.localStorage.getItem("restocash_auth_user"),
-    erpStore.getState()?.currentUser,
-  ]
-    .map((value) => String(value || "").trim().toLowerCase())
-    .filter(Boolean);
-  const users = erpStore.getUsers();
+  const activeIdentity = String(
+    window.sessionStorage.getItem("restocash_auth_user") ||
+      window.localStorage.getItem("restocash_auth_user") ||
+      erpStore.getState()?.currentUser ||
+      "",
+  ).trim().toLowerCase();
+  if (!activeIdentity) return null;
 
-  // Try identities in priority order instead of combining them into one broad set.
-  // This prevents an old remembered account from winning over the current session.
-  for (const identity of identities) {
-    const base = identity.includes("@") ? identity.split("@")[0] : identity;
-    const match = selectDirectoryUserByIdentity(users, identity);
-    if (match) return match;
-  }
-  return null;
+  // Only the highest-priority active identity may authorize a sync. If it cannot
+  // be resolved locally, do not fall back to a remembered or stale store account.
+  return selectDirectoryUserByIdentity(erpStore.getUsers(), activeIdentity);
 }
 
 const SYNC_ADMIN_USERNAME_ALIASES = new Set([
