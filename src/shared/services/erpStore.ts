@@ -5417,7 +5417,9 @@ export class ERPStore {
     );
     if (!changed) return false;
     (this.state as any).exchangeRates = next;
-    this.saveState();
+    // Recompute opening-balance USD equivalents and all derived treasury totals
+    // immediately after the shared exchange rate changes.
+    this.recalculateAccountBalances();
     return true;
   }
 
