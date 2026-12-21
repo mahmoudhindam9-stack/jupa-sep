@@ -31,6 +31,7 @@ import {
 import { supabase } from "@/integrations/supabase/client";
 import { authService } from "@/features/auth/services/authService";
 import { erpStore, SystemUser } from "@/shared/services/erpStore";
+import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { Button } from "@/components/ui/button";
 import { RestocashLogo } from "@/components/RestocashLogo";
 import { CurrencySwitcher } from "@/components/CurrencySwitcher";
@@ -275,23 +276,7 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
   const deleted = new Set(readDeletedUsernames());
   const state: any = erpStore.getState();
   const usersList: any[] = Array.isArray(state.users) ? state.users : [];
-  const localRecord = usersList.find((item: any) => {
-    const storedName = String(item.username || "")
-      .trim()
-      .toLowerCase();
-    const storedEmail = String(item.email || "")
-      .trim()
-      .toLowerCase();
-    const storedCode = String(item.employee_code || "")
-      .trim()
-      .toLowerCase();
-    return (
-      (!!storedEmail && storedEmail === normalized) ||
-      (!!storedEmail && localUsernameFromStorage(storedEmail) === username) ||
-      (storedName.includes("@") ? storedName === normalized : storedName === username) ||
-      (!!storedCode && storedCode === normalized)
-    );
-  });
+  const localRecord = selectDirectoryUserByIdentity(usersList, normalized);
 
   if (localRecord) {
     const recUname = String(localRecord.username || "").trim().toLowerCase();
@@ -691,10 +676,13 @@ function AdminLayout({ children }: { children?: ReactNode }) {
             const localUsername = String(local.username || "").trim().toLowerCase();
             const prevEmail = String(prev.email || "").trim().toLowerCase();
             const localEmail = String(local.email || "").trim().toLowerCase();
-            const sameActiveUser =
-              (!!prevId && !!localId && prevId === localId) ||
-              (!!prevUsername && prevUsername === localUsername) ||
-              (!!prevEmail && prevEmail === localEmail);
+            const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+            const bothIdsAreStableUuids = uuidPattern.test(prevId) && uuidPattern.test(localId);
+            const sameActiveUser = bothIdsAreStableUuids
+              ? prevId === localId
+              : (!!prevId && !!localId && prevId === localId) ||
+                (!!prevUsername && prevUsername === localUsername) ||
+                (!!prevEmail && prevEmail === localEmail);
 
             // An unrelated local-directory row must never replace the identity
             // already validated against the active Supabase session.
