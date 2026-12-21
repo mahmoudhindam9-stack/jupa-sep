@@ -112,6 +112,35 @@ export const DocumentScannerModal: React.FC<DocumentScannerModalProps> = ({
     setCameraOpen(false);
   }, []);
 
+  const refreshConnectedScanners = useCallback(async () => {
+    setIsDetectingScanners(true);
+    try {
+      const detected = await detectLocalScanners();
+      const availableDevices = Array.isArray(detected.devices) ? detected.devices : [];
+      setDevices(availableDevices);
+      setSelectedDeviceId((current) =>
+        availableDevices.some((device) => device.id === current)
+          ? current
+          : availableDevices[0]?.id || "",
+      );
+      setBridgeReason(
+        !detected.available
+          ? "no_local_bridge"
+          : availableDevices.length === 0
+            ? "no_scanner_found"
+            : null,
+      );
+      return { ...detected, devices: availableDevices };
+    } catch {
+      setDevices([]);
+      setSelectedDeviceId("");
+      setBridgeReason("no_local_bridge");
+      return { available: false, devices: [], reason: "no_local_bridge" as const };
+    } finally {
+      setIsDetectingScanners(false);
+    }
+  }, []);
+
   const runPhysicalScan = useCallback(
     async (opts: { replaceExisting?: boolean; batchAdf?: boolean; deviceIdOverride?: string }) => {
       stopCamera();
