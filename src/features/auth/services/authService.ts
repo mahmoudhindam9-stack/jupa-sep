@@ -112,7 +112,7 @@ export const authService = {
 
   async signOut() {
     invalidateAuthSessionCache("auth_service_sign_out");
-    const { error } = await supabase.auth.signOut();
+    const { error } = await supabase.auth.signOut({ scope: "local" });
     if (error) throw error;
   },
 
