@@ -446,7 +446,14 @@ export function TreasuryManagementView() {
   };
 
   const branchTreasuries = useMemo(
-    () => erpStore.getTreasuries().filter((t) => t.branch_id === currentBranch.id),
+    () =>
+      erpStore.getTreasuries().filter(
+        (t) =>
+          !t.branch_id ||
+          t.branch_id === "all" ||
+          t.branch_id === currentBranch.id ||
+          currentBranch.id === "all",
+      ),
     [erpState.treasuries, (erpState as any).deletedEntities, currentBranch.id],
   );
 
