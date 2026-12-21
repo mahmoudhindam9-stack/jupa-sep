@@ -7024,7 +7024,7 @@ export class ERPStore {
       const match = String(item?.reference_number || "")
         .trim()
         .toUpperCase()
-        .match(/^(?:PV|RV)-(\\d{4})-(\\d+)$/);
+        .match(/^(?:PV|RV)-(\d{4})-(\d+)$/);
       if (!match || match[1] !== yearStr) return highest;
       const serial = Number(match[2]);
       return Number.isSafeInteger(serial) && serial > highest ? serial : highest;

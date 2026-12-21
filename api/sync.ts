@@ -1512,7 +1512,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         : JSON.stringify(applyRpc.error || "CLOUD_DELTA_APPLY_RPC_FAILED");
       const isDuplicateVoucherReference = applyErrorText.includes("ERP_DUPLICATE_VOUCHER_REFERENCE");
       if (isDuplicateVoucherReference) {
-        const match = applyErrorText.match(/ERP_DUPLICATE_VOUCHER_REFERENCE:\\s*([^\\s,;]+)/i);
+        const match = applyErrorText.match(/ERP_DUPLICATE_VOUCHER_REFERENCE:\s*([^\s,;]+)/i);
         const duplicateReference = String(match?.[1] || "").trim().toLowerCase();
         const rejectedChanges = incomingChanges
           .filter((change) => {
