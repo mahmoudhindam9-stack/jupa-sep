@@ -583,27 +583,6 @@ BEGIN
           CONTINUE;
         END IF;
 
-        -- A verified restore/newer upsert supersedes only this record's older tombstone.
-        -- Clear it inside the same atomic transaction so later devices cannot re-hide the row.
-        IF v_del_ts > 0 AND v_incoming_ts > v_del_ts THEN
-          v_col_del := v_col_del - v_entity_id;
-          v_state := jsonb_set(
-            v_state,
-            ARRAY['deletedEntities'],
-            jsonb_set(
-              CASE
-                WHEN jsonb_typeof(v_state -> 'deletedEntities') = 'object'
-                  THEN v_state -> 'deletedEntities'
-                ELSE '{}'::jsonb
-              END,
-              ARRAY[v_entity_type],
-              v_col_del,
-              true
-            ),
-            true
-          );
-        END IF;
-
         -- First inspect matching records for timestamp conflicts without rebuilding
         -- the full JSONB array during each loop iteration.
         v_found := false;
@@ -654,6 +633,27 @@ BEGIN
         -- not be marked accepted, increment revision, or enter the delta ring.
         IF v_record_conflicted THEN
           CONTINUE;
+        END IF;
+
+        -- A verified restore/newer upsert supersedes only this record's older tombstone.
+        -- Clear it inside the same atomic transaction so later devices cannot re-hide the row.
+        IF v_del_ts > 0 AND v_incoming_ts > v_del_ts THEN
+          v_col_del := v_col_del - v_entity_id;
+          v_state := jsonb_set(
+            v_state,
+            ARRAY['deletedEntities'],
+            jsonb_set(
+              CASE
+                WHEN jsonb_typeof(v_state -> 'deletedEntities') = 'object'
+                  THEN v_state -> 'deletedEntities'
+                ELSE '{}'::jsonb
+              END,
+              ARRAY[v_entity_type],
+              v_col_del,
+              true
+            ),
+            true
+          );
         END IF;
 
         -- Rebuild the array once with jsonb_agg (preserving order), rather than
