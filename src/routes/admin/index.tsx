@@ -33,6 +33,7 @@ import { AuditOperationsModal, AuditOperationsView } from "@/components/admin/Au
 import { ShiftAuditLogViewerModal } from "@/components/admin/ShiftAuditLogViewerModal";
 import { ShiftAuditLogViewer } from "@/components/admin/ShiftAuditLogViewer";
 import { TreasuryReportModal } from "@/components/admin/TreasuryReportModal";
+import { getTreasuryUsdEquivalent } from "@/shared/utils/treasuryBalance";
 import { printTreasuryMovementDocument } from "@/shared/utils/printAccountingDocument";
 import {
   UtensilsCrossed,
