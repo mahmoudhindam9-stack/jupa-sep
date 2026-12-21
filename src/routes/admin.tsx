@@ -371,7 +371,7 @@ function resolveLocalDirectoryAdminUser(storedUser: string) {
 function getInitialCachedAdminUser() {
   if (typeof window === "undefined") return null;
   const localUser =
-    localStorage.getItem("restocash_auth_user") || sessionStorage.getItem("restocash_auth_user");
+    sessionStorage.getItem("restocash_auth_user") || localStorage.getItem("restocash_auth_user");
   const cached = peekValidAuthSessionCache({
     requiresSupabaseSession: false,
     currentLocalAuthKey: localUser,
@@ -454,8 +454,8 @@ function AdminLayout({ children }: { children?: ReactNode }) {
 
       const applySessionMetadataFallback = () => {
         const storedLocal =
-          localStorage.getItem("restocash_auth_user") ||
-          sessionStorage.getItem("restocash_auth_user");
+          sessionStorage.getItem("restocash_auth_user") ||
+          localStorage.getItem("restocash_auth_user");
         const fallbackCandidate = storedLocal
           ? readLocalUser(storedLocal)
           : readLocalUser(
