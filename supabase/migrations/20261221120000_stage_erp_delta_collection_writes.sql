@@ -1,5 +1,5 @@
--- Reduce repeated copies of the ERP JSONB root while preserving per-record conflict checks.
--- Delta edits are staged by collection and merged into global_erp_state only once per transaction.
+-- Based on the live function after 20261221115048_optimize_sync_delta_array_rebuild.
+-- Retains its order-preserving jsonb_agg array rebuild and stages top-level collection changes.
 BEGIN;
 
 CREATE OR REPLACE FUNCTION public.apply_erp_sync_deltas(p_device_id text, p_client_reset_epoch numeric DEFAULT 0, p_base_revision bigint DEFAULT NULL::bigint, p_changes jsonb DEFAULT '[]'::jsonb)
@@ -21,7 +21,7 @@ DECLARE
   v_device_id text := regexp_replace(COALESCE(p_device_id, ''), '[^a-zA-Z0-9._:-]', '', 'g');
   v_global_exists boolean := false;
   v_state jsonb := '{}'::jsonb;
-  -- Stage changed collections separately; merge them into the large root once per transaction.
+  -- Stage changed collections separately, then merge into the large root once per transaction.
   v_working_collections jsonb := '{}'::jsonb;
   v_cloud_rev bigint := 0;
   v_cloud_epoch numeric := 0;
@@ -448,12 +448,12 @@ BEGIN
           INTO v_arr
         FROM jsonb_array_elements_text(
           CASE
-             WHEN jsonb_typeof(v_working_collections -> v_entity_type) = 'array'
-               THEN v_working_collections -> v_entity_type
-             WHEN jsonb_typeof(v_state -> v_entity_type) = 'array'
-               THEN v_state -> v_entity_type
-             ELSE '[]'::jsonb
-           END
+               WHEN jsonb_typeof(v_working_collections -> v_entity_type) = 'array'
+                 THEN v_working_collections -> v_entity_type
+               WHEN jsonb_typeof(v_state -> v_entity_type) = 'array'
+                 THEN v_state -> v_entity_type
+               ELSE '[]'::jsonb
+             END
         ) AS existing(val)
         WHERE lower(btrim(val)) <> lower(btrim(v_entity_id));
       ELSE
@@ -462,12 +462,12 @@ BEGIN
         FROM (
           SELECT jsonb_array_elements_text(
             CASE
-             WHEN jsonb_typeof(v_working_collections -> v_entity_type) = 'array'
-               THEN v_working_collections -> v_entity_type
-             WHEN jsonb_typeof(v_state -> v_entity_type) = 'array'
-               THEN v_state -> v_entity_type
-             ELSE '[]'::jsonb
-           END
+               WHEN jsonb_typeof(v_working_collections -> v_entity_type) = 'array'
+                 THEN v_working_collections -> v_entity_type
+               WHEN jsonb_typeof(v_state -> v_entity_type) = 'array'
+                 THEN v_state -> v_entity_type
+               ELSE '[]'::jsonb
+             END
           ) AS val
           UNION
           SELECT jsonb_array_elements_text(
@@ -497,12 +497,12 @@ BEGIN
       -- Array collection keyed by `idField` (`code` for accounts, `id` for all others)
       v_id_field := CASE WHEN v_entity_type = 'accounts' THEN 'code' ELSE 'id' END;
       v_arr := CASE
-             WHEN jsonb_typeof(v_working_collections -> v_entity_type) = 'array'
-               THEN v_working_collections -> v_entity_type
-             WHEN jsonb_typeof(v_state -> v_entity_type) = 'array'
-               THEN v_state -> v_entity_type
-             ELSE '[]'::jsonb
-           END;
+               WHEN jsonb_typeof(v_working_collections -> v_entity_type) = 'array'
+                 THEN v_working_collections -> v_entity_type
+               WHEN jsonb_typeof(v_state -> v_entity_type) = 'array'
+                 THEN v_state -> v_entity_type
+               ELSE '[]'::jsonb
+             END;
       v_col_del := CASE
         WHEN jsonb_typeof(v_working_collections -> 'deletedEntities' -> v_entity_type) = 'object'
           THEN v_working_collections -> 'deletedEntities' -> v_entity_type
@@ -619,8 +619,10 @@ BEGIN
           CONTINUE;
         END IF;
 
+        -- First inspect matching records for timestamp conflicts without rebuilding
+        -- the full JSONB array during each loop iteration.
         v_found := false;
-        v_new_arr := '[]'::jsonb;
+        v_record_conflicted := false;
         FOR v_item IN SELECT * FROM jsonb_array_elements(v_arr) LOOP
           IF COALESCE(v_item ->> v_id_field, v_item ->> 'id', v_item ->> 'code', v_item ->> 'username', '') = v_entity_id THEN
             v_found := true;
@@ -658,12 +660,8 @@ BEGIN
                 );
               END IF;
               v_record_conflicted := true;
-              v_new_arr := v_new_arr || jsonb_build_array(v_item);
-            ELSE
-              v_new_arr := v_new_arr || jsonb_build_array(v_item || COALESCE(v_payload, '{}'::jsonb));
+              EXIT;
             END IF;
-          ELSE
-            v_new_arr := v_new_arr || jsonb_build_array(v_item);
           END IF;
         END LOOP;
 
@@ -672,6 +670,23 @@ BEGIN
         IF v_record_conflicted THEN
           CONTINUE;
         END IF;
+
+        -- Rebuild the array once with jsonb_agg (preserving order), rather than
+        -- repeated JSONB concatenation per element, which is quadratic for large
+        -- collections such as warehouseInventory.
+        SELECT COALESCE(
+          jsonb_agg(
+            CASE
+              WHEN COALESCE(item ->> v_id_field, item ->> 'id', item ->> 'code', item ->> 'username', '') = v_entity_id
+                THEN item || COALESCE(v_payload, '{}'::jsonb)
+              ELSE item
+            END
+            ORDER BY ordinality
+          ),
+          '[]'::jsonb
+        )
+          INTO v_new_arr
+        FROM jsonb_array_elements(v_arr) WITH ORDINALITY AS records(item, ordinality);
 
         IF NOT v_found AND jsonb_typeof(v_payload) = 'object' THEN
           v_new_arr := v_new_arr || jsonb_build_array(v_payload);
@@ -715,7 +730,8 @@ BEGIN
     );
   END IF;
 
-  -- Apply all staged collection edits to the 200KB root JSONB once per transaction.
+  -- Merge staged top-level collections into the large ERP state JSONB exactly once.
+  -- The working copy is consulted above, so subsequent records in this same batch see prior updates.
   v_state := v_state || v_working_collections;
 
   -- Keep bounded ring of delta-log entries and idempotency keys
@@ -815,12 +831,11 @@ BEGIN
     'rejectedChanges', v_rejected
   );
 END;
-$function$;
-
+$function$
 
 REVOKE ALL ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb) TO authenticated, service_role;
 COMMENT ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb)
-IS 'Atomic authenticated delta sync. Rejects stale record conflicts without accepted-ID, revision, or delta-log bookkeeping; supports deletion of reactivated deletedUsernames; validates actor permissions and uses transaction-local anti-shrink bypass plus fail-fast locks.';
+IS 'Atomic authenticated delta sync. Preserves timestamp conflict checks and fail-fast locks; stages collection writes and merges the ERP root once per transaction.';
 
 COMMIT;
