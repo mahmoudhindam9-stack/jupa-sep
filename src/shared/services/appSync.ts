@@ -132,9 +132,29 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
   const localUser = findActiveLocalUserForCloudSync();
 
   if (existingSession?.user?.id) {
-    const sessionMatch = localUser
-      ? await sessionMatchesActiveLocalUser(existingSession, localUser)
-      : true;
+    if (!localUser) {
+      const activeIdentity = String(
+        typeof window !== "undefined"
+          ? window.sessionStorage.getItem("restocash_auth_user") ||
+              window.localStorage.getItem("restocash_auth_user") ||
+              erpStore.getState()?.currentUser ||
+              ""
+          : "",
+      ).trim().toLowerCase();
+      if (!activeIdentity) return existingSession;
+      const activeBase = activeIdentity.includes("@") ? activeIdentity.split("@")[0] : activeIdentity;
+      const cloudId = String(existingSession.user.id || "").trim().toLowerCase();
+      const cloudEmail = String(existingSession.user.email || "").trim().toLowerCase();
+      const cloudUsername = String(
+        existingSession.user.user_metadata?.username || cloudEmail.split("@")[0] || "",
+      ).trim().toLowerCase();
+      if (activeIdentity === cloudId || activeIdentity === cloudEmail || activeBase === cloudUsername) {
+        return existingSession;
+      }
+      // A signed-in session cannot authorize another local identity when its Users row is missing.
+      return null;
+    }
+    const sessionMatch = await sessionMatchesActiveLocalUser(existingSession, localUser);
     if (sessionMatch === true) return existingSession;
     if (sessionMatch === null) return null;
     // Sign out only after Vercel has positively confirmed that this is another user.
