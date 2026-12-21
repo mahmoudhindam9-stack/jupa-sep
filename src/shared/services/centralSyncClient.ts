@@ -32,7 +32,9 @@ export const DEFAULT_PRODUCTION_SYNC_GATEWAY_URL = "https://jupa-sep.vercel.app/
 const MAX_PENDING_QUEUE_ENTRIES = 50;
 const MAX_OUTBOX_ENTRIES = 2000;
 const DEFAULT_DELTA_PAGE_LIMIT = 100;
-const MAX_DELTA_PUSH_BATCH = 100;
+// Keep each transaction small: erp_store_state has a row guard and an audit-history trigger.
+// The caller drains the durable outbox in successive acknowledged batches.
+const MAX_DELTA_PUSH_BATCH = 25;
 
 export { SYNC_SCHEMA_VERSION };
 
