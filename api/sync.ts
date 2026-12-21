@@ -1491,9 +1491,25 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const applyErrorText = typeof applyRpc.error === "string"
         ? applyRpc.error
         : JSON.stringify(applyRpc.error || "CLOUD_DELTA_APPLY_RPC_FAILED");
-      if (!applyErrorText.includes("ERP_DUPLICATE_VOUCHER_REFERENCE")) break;
+      let applyErrorMessage = applyErrorText;
+      try {
+        const parsedError = JSON.parse(applyErrorText);
+        if (parsedError && typeof parsedError === "object") {
+          applyErrorMessage = [
+            parsedError.message,
+            parsedError.details,
+            parsedError.hint,
+            parsedError.code,
+          ].filter(Boolean).join(" ");
+        }
+      } catch {
+        // Some PostgREST/proxy errors are plain text rather than JSON.
+      }
+      if (!applyErrorMessage.includes("ERP_DUPLICATE_VOUCHER_REFERENCE")) break;
 
-      const match = applyErrorText.match(/ERP_DUPLICATE_VOUCHER_REFERENCE:\s*([^\s,;]+)/i);
+      // Extract from the parsed PostgreSQL message where possible. The fallback also
+      // excludes JSON quotes/braces so a JSON-encoded error cannot corrupt the reference.
+      const match = applyErrorMessage.match(/ERP_DUPLICATE_VOUCHER_REFERENCE:\\s*([^\\s"'\\]},;]+)/i);
       const duplicateReference = String(match?.[1] || "").trim().toLowerCase();
       const duplicateChanges = changesToApply.filter((change) => {
         if (String(change?.entityType || "") !== "vouchers" || String(change?.operation || "") !== "upsert") {
