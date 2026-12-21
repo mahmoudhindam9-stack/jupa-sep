@@ -202,6 +202,9 @@ describe("Cashier Wallets Auto-Linking & Dual-Currency Shift Opening Balances (U
       ),
     ).toBe(331.57);
 
+    // Once recorded, the original opening currency wins over a later change to the
+    // treasury's current operating currency.
+    state.treasuries[0].currency = "USD";
     erpStore.recalculateAccountBalances();
     treasuryAccount = state.accounts.find((account: any) => account.code === "13010196");
     expect(treasuryAccount.initial_balance_currency).toBe("SSP");
