@@ -63,12 +63,6 @@ const SYNC_ADMIN_USERNAME_ALIASES = new Set([
   "mahmoudhindam9",
 ]);
 
-function isSyncAdminUser(user: any): boolean {
-  const role = String(user?.role || "").trim().toLowerCase();
-  const username = String(user?.username || "").trim().toLowerCase();
-  return role === "admin" || role === "super_admin" || SYNC_ADMIN_USERNAME_ALIASES.has(username);
-}
-
 /**
  * true = verified same user; false = verified different user; null = identity
  * could not be checked (offline/network issue). A transient check must never
