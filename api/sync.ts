@@ -824,7 +824,8 @@ function hasUnexpectedCollectionShrink(
 
 function syncRecordTimestampMs(item: any): number {
   if (!item || typeof item !== "object") return 0;
-  for (const key of ["updated_at_ms", "_updatedAt"]) {
+  // A verified restore watermark must outrank the original business date on old EXE copies.
+  for (const key of ["_syncRestoreAt", "updated_at_ms", "_updatedAt"]) {
     const numeric = Number(item[key] || 0);
     if (Number.isFinite(numeric) && numeric > 0) return numeric;
   }
