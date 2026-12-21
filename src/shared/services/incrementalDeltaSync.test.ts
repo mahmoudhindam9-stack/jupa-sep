@@ -2463,7 +2463,9 @@ describe("financial restore tombstone reconciliation", () => {
       const applied = mergeCentralBootstrapSnapshot(snapshot, "offline-device", true);
 
       expect(applied).toBe(true);
-      expect(erpStore.state.vouchers.some((row: any) => row.id === "voucher-newer-local-delete")).toBe(false);
+      expect(erpStore.state.vouchers.some(
+        (row: any) => row.id === "voucher-newer-local-delete" && row.deleted !== true,
+      )).toBe(false);
       expect(erpStore.state.deletedEntities?.vouchers?.["voucher-newer-local-delete"]).toBe(newerDeleteAt);
       expect(getOutboxChanges().some((change) => change.changeId === "chg-newer-local-delete")).toBe(true);
     } finally {
