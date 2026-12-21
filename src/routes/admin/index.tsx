@@ -505,7 +505,7 @@ function AdminDashboard() {
             : Number(t.balance || 0) / rate;
         return sum + baseValue;
       }, 0);
-  }, [erpState.treasuries, currentBranch.id, erpState.exchangeRates]);
+  }, [erpState.treasuries, (erpState as any).deletedEntities, currentBranch.id, erpState.exchangeRates]);
 
   const totalBankBalance = useMemo(() => {
     return erpStore.getTreasuries()
