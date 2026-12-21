@@ -1683,7 +1683,7 @@ describe("financial record timestamp conflict safety", () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const migration = fs.readFileSync(
-      path.resolve("supabase/migrations/20261220200000_financial_delta_record_timestamp_guard.sql"),
+      path.resolve("supabase/migrations/20261220200826_financial_delta_record_timestamp_guard.sql"),
       "utf8",
     );
 
@@ -1706,7 +1706,7 @@ describe("financial SQL record timestamp guard", () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const migration = fs.readFileSync(
-      path.resolve("supabase/migrations/20261220200000_financial_delta_record_timestamp_guard.sql"),
+      path.resolve("supabase/migrations/20261220200826_financial_delta_record_timestamp_guard.sql"),
       "utf8",
     );
     expect(migration).toContain("v_cloud_cleanup_epoch");
@@ -2173,7 +2173,7 @@ describe("user identity reconciliation deltas", () => {
 describe("server-side user reconciliation migration safeguards", () => {
   it("rejects stale records before accepted-ID, revision, and delta-log bookkeeping", () => {
     const migration = readFileSync(
-      "supabase/migrations/20261221110228_fix_user_identity_delta_conflict_reconciliation.sql",
+      "supabase/migrations/20261221111925_fix_user_identity_delta_conflict_reconciliation.sql",
       "utf8",
     );
     const conflictCheck = migration.indexOf("IF v_record_conflicted THEN");
@@ -2195,7 +2195,7 @@ describe("server-side user reconciliation migration safeguards", () => {
 
   it("reconciles only the reviewed legacy identity and preserves Auth, profiles, and HR tables", () => {
     const migration = readFileSync(
-      "supabase/migrations/20261221110228_fix_user_identity_delta_conflict_reconciliation.sql",
+      "supabase/migrations/20261221111925_fix_user_identity_delta_conflict_reconciliation.sql",
       "utf8",
     );
 
@@ -2608,7 +2608,7 @@ describe("financial restore tombstone reconciliation", () => {
 
 describe("financial restore migration safety", () => {
   const tombstoneSql = readFileSync(
-    "supabase/migrations/20261221122500_clear_superseded_financial_tombstones.sql",
+    "supabase/migrations/20261221123301_clear_superseded_financial_tombstones.sql",
     "utf8",
   );
   const recoverySql = readFileSync(
