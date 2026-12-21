@@ -319,6 +319,7 @@ import {
   getOrCreateSyncDeviceId,
   getOutboxChanges,
   getOutboxCount,
+  getTreasuryOpeningCurrencyRepairChanges,
   getServerSyncMetadata,
   markSnapshotBaselineSynced,
   pullDeltasViaCentralSyncGateway,
