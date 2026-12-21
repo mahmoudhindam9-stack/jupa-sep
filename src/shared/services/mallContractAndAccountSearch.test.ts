@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildOfficialMallLeaseContractHtml,
+  canSaveMallContract,
   computeRentStartDate,
   DEFAULT_MALL_LESSOR_DEFAULTS,
   deleteMallContractDraft,
@@ -16,6 +17,13 @@ import { matchesAccountSearchQuery } from "@/components/AccountSearchSelect";
 import type { Account } from "./erpTypes";
 
 describe("Mall Official Lease Contract, Grace Period & Advance Rent Accrual", () => {
+  it("allows creating and editing a contract without scanned contract or ID attachments", () => {
+    expect(canSaveMallContract({ shop_id: "shop-b1", tenant_name: "Tenant" })).toBe(true);
+    expect(canSaveMallContract({ shop_id: "shop-b1", tenant_name: " Tenant " })).toBe(true);
+    expect(canSaveMallContract({ shop_id: "shop-b1", tenant_name: "" })).toBe(false);
+    expect(canSaveMallContract({ shop_id: "", tenant_name: "Tenant" })).toBe(false);
+  });
+
   it("computes rent start date strictly after free fit-out grace period days", () => {
     expect(computeRentStartDate("2026-07-01", 0)).toBe("2026-07-01");
     expect(computeRentStartDate("2026-07-01", 30)).toBe("2026-07-31");
