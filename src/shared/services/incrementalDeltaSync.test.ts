@@ -2291,3 +2291,40 @@ describe("stable Auth identity user-directory merge", () => {
     expect(merged[0].username).toBe("cashier");
   });
 });
+
+
+describe("atomic delta RPC large-array performance safeguards", () => {
+  const migrationSql = readFileSync(
+    "supabase/migrations/20261221115048_optimize_sync_delta_array_rebuild.sql",
+    "utf8",
+  );
+
+  it("rebuilds large JSONB arrays once while preserving record order", () => {
+    expect(migrationSql).toContain("jsonb_agg(");
+    expect(migrationSql).toContain(
+      "WITH ORDINALITY AS records(item, ordinality)",
+    );
+    expect(migrationSql).toContain("ORDER BY ordinality");
+    expect(migrationSql).not.toContain(
+      "v_new_arr := v_new_arr || jsonb_build_array(v_item)",
+    );
+  });
+
+  it("retains timestamp conflict rejection and atomic sync security", () => {
+    expect(migrationSql).toContain("record-newer-on-server");
+    expect(migrationSql).toContain("p_base_revision < v_cloud_rev");
+    expect(migrationSql).toContain("SECURITY DEFINER");
+    expect(migrationSql).toContain("SET search_path TO 'pg_catalog', 'public'");
+    expect(migrationSql).toContain("FOR UPDATE NOWAIT");
+    expect(migrationSql).toContain("app.erp_sync_delta_apply");
+    expect(migrationSql).toContain(
+      "REVOKE ALL ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb) FROM PUBLIC, anon",
+    );
+    expect(migrationSql).toContain(
+      "GRANT EXECUTE ON FUNCTION public.apply_erp_sync_deltas(text, numeric, bigint, jsonb) TO authenticated, service_role",
+    );
+    expect(migrationSql).not.toMatch(
+      /\b(DROP\s+TABLE|TRUNCATE\s+TABLE|DELETE\s+FROM)\b/i,
+    );
+  });
+});
