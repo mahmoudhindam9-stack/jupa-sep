@@ -1024,7 +1024,7 @@ function LedgerPage() {
   const [closedYearAlertMessage, setClosedYearAlertMessage] = useState("");
 
   const accounts = erpState?.accounts || [];
-  const treasuries = erpState?.treasuries || [];
+  const treasuries = erpStore.getTreasuries();
   const level4Accounts = useMemo(() => {
     return (accounts || []).filter(isLevel4Account);
   }, [accounts]);
