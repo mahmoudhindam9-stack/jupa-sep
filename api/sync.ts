@@ -1493,7 +1493,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         : JSON.stringify(applyRpc.error || "CLOUD_DELTA_APPLY_RPC_FAILED");
       if (!applyErrorText.includes("ERP_DUPLICATE_VOUCHER_REFERENCE")) break;
 
-      const match = applyErrorText.match(/ERP_DUPLICATE_VOUCHER_REFERENCE:\\s*([^\\s,;]+)/i);
+      const match = applyErrorText.match(/ERP_DUPLICATE_VOUCHER_REFERENCE:\s*([^\s,;]+)/i);
       const duplicateReference = String(match?.[1] || "").trim().toLowerCase();
       const duplicateChanges = changesToApply.filter((change) => {
         if (String(change?.entityType || "") !== "vouchers" || String(change?.operation || "") !== "upsert") {
