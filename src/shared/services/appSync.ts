@@ -450,6 +450,15 @@ function extractRecordTimestamp(item: any): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/**
+ * A recovery marker is a conflict-resolution floor, not a business date.
+ * It must never affect the chronological ordering shown in the ERP UI.
+ */
+function extractRecordConflictTimestamp(item: any): number {
+  const restoreAt = Number(item?._syncRestoreAt || 0);
+  return Math.max(Number.isFinite(restoreAt) ? restoreAt : 0, extractRecordTimestamp(item));
+}
+
 const TIMESTAMP_ORDERED_SYNC_COLLECTIONS = [
   "vouchers",
   "treasuryTransactions",
@@ -554,8 +563,15 @@ function mergeById<T extends Record<string, any>>(
     if (deletedIds.has(id)) return true;
     const delTs = Number(deletedTimestamps[id] || 0);
     if (delTs <= 0) return false;
-    const itemTs = getTs(item);
-    return delTs >= itemTs;
+    // A verified restore marker (or a later real edit) supersedes an older
+    // timestamp tombstone. Clear the merged tombstone so it cannot re-hide
+    // the record on the next bootstrap.
+    const itemTs = Math.max(getTs(item), extractRecordConflictTimestamp(item));
+    if (itemTs > delTs) {
+      delete deletedTimestamps[id];
+      return false;
+    }
+    return true;
   };
 
   const map = new Map<string, T>();
@@ -2700,10 +2716,16 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         });
       } else if (payload && typeof payload === "object") {
         const existingDelTs = Number(colDeleted[entityId] || 0);
-        const payloadTs = extractRecordTimestamp(payload);
+        const payloadTs = extractRecordConflictTimestamp(payload);
         const incomingTs = payloadTs || Date.parse(String(chg.timestamp || "")) || 0;
         if (existingDelTs > 0 && (!incomingTs || incomingTs <= existingDelTs)) {
           continue;
+        }
+        if (existingDelTs > 0 && incomingTs > existingDelTs) {
+          // A server-authoritative restore/newer upsert clears only the stale
+          // per-record tombstone; unrelated deletes remain untouched.
+          delete colDeleted[entityId];
+          state.deletedEntities[entityType] = colDeleted;
         }
         let safePayload =
           entityType === "users"
@@ -3057,15 +3079,101 @@ type CentralDeltaMergeResult = {
  * Local pending edits are captured first, then merged by record timestamp, then any
  * local records absent from the snapshot are queued against that snapshot as baseline.
  */
-function mergeCentralBootstrapSnapshot(
+function clearSupersededFinancialTombstonesFromBootstrap(
+  snapshot: Record<string, any>,
+): Set<string> {
+  const restoredKeys = new Set<string>();
+  const current = erpStore.getState() as any;
+  const localDeleted = current.deletedEntities && typeof current.deletedEntities === "object"
+    ? current.deletedEntities
+    : {};
+  const pendingDeletes = getOutboxChanges().filter((change) => change.operation === "delete");
+  const collections = ["vouchers", "treasuryTransactions"] as const;
+  const staleDeleteChangeIds: string[] = [];
+
+  for (const entityType of collections) {
+    const remoteRows = Array.isArray(snapshot[entityType]) ? snapshot[entityType] : [];
+    const remoteById = new Map<string, any>();
+    for (const row of remoteRows) {
+      const id = String(row?.id || "").trim();
+      const softDeleted = row?.deleted === true || String(row?.deleted || "").trim().toLowerCase() === "true";
+      if (id && !softDeleted) remoteById.set(id, row);
+    }
+
+    const localMap = localDeleted[entityType] && typeof localDeleted[entityType] === "object"
+      ? { ...localDeleted[entityType] }
+      : {};
+    const remoteTombstones = snapshot.deletedEntities?.[entityType] &&
+      typeof snapshot.deletedEntities[entityType] === "object"
+      ? snapshot.deletedEntities[entityType]
+      : {};
+
+    for (const [entityId, rawDeletedAt] of Object.entries(localMap)) {
+      const localDeletedAt = Number(rawDeletedAt || 0);
+      const remoteDeletedAt = Number(remoteTombstones[entityId] || 0);
+      if (remoteDeletedAt > 0) continue;
+
+      const remoteRecord = remoteById.get(entityId);
+      if (!remoteRecord) continue;
+      const restoreAt = extractRecordConflictTimestamp(remoteRecord);
+      if (restoreAt <= 0 || restoreAt <= localDeletedAt) continue;
+
+      const entityKey = `${entityType}::${entityId}`;
+      const pendingForEntity = pendingDeletes.filter(
+        (change) => change.entityType === entityType && String(change.entityId) === entityId,
+      );
+      const newerPendingDelete = pendingForEntity.some((change) => {
+        const deletedAt = Number(change.payload?.deletedAt || 0) ||
+          Date.parse(String(change.timestamp || "")) || 0;
+        return deletedAt > restoreAt;
+      });
+      if (newerPendingDelete) continue;
+
+      delete localMap[entityId];
+      restoredKeys.add(entityKey);
+      for (const change of pendingForEntity) {
+        const deletedAt = Number(change.payload?.deletedAt || 0) ||
+          Date.parse(String(change.timestamp || "")) || 0;
+        if (deletedAt <= restoreAt) staleDeleteChangeIds.push(change.changeId);
+      }
+    }
+
+    localDeleted[entityType] = localMap;
+  }
+
+  current.deletedEntities = localDeleted;
+  if (staleDeleteChangeIds.length > 0) {
+    acknowledgeOutboxChangeIds(staleDeleteChangeIds);
+  }
+  return restoredKeys;
+}
+
+export function mergeCentralBootstrapSnapshot(
   snapshot: Record<string, any>,
   deviceId: string,
   preserveLocal: boolean = true,
 ): boolean {
   if (!snapshot || typeof snapshot !== "object") return false;
 
+  // The cloud's explicit restore marker is newer than the old local tombstone.
+  // Prune only these superseded voucher/treasury-transaction markers; preserve
+  // a newer local delete that is still in the durable outbox.
+  const restoredFinancialKeys = clearSupersededFinancialTombstonesFromBootstrap(snapshot);
+
   if (preserveLocal) {
-    const localBefore = computeIncrementalChanges(buildCompactErpPayload(), deviceId);
+    const alreadyPendingDeleteKeys = new Set(
+      getOutboxChanges()
+        .filter((change) => change.operation === "delete")
+        .map((change) => `${change.entityType}::${change.entityId}`),
+    );
+    const localBefore = computeIncrementalChanges(buildCompactErpPayload(), deviceId)
+      .filter((change) => {
+        const entityKey = `${change.entityType}::${change.entityId}`;
+        // Never let an upsert diff coalesce over an explicit pending offline delete.
+        // A stale delete is first acknowledged by the restore helper, so only
+        // genuinely pending/newer deletes reach this filter.
+        return !restoredFinancialKeys.has(entityKey) && !alreadyPendingDeleteKeys.has(entityKey);
+      });
     if (localBefore.length > 0) enqueueOutboxChanges(localBefore);
     if (hasLocalUnsyncedMutation || getOutboxCount() > 0 || localBefore.length > 0) {
       hasLocalUnsyncedMutation = true;
@@ -3080,7 +3188,13 @@ function mergeCentralBootstrapSnapshot(
   // Compare the merged result against the downloaded snapshot, not the old local baseline.
   markSnapshotBaselineSynced(snapshot);
   if (preserveLocal) {
-    const mergedLocalChanges = computeIncrementalChanges(buildCompactErpPayload(), deviceId);
+    const pendingDeleteKeys = new Set(
+      getOutboxChanges()
+        .filter((change) => change.operation === "delete")
+        .map((change) => `${change.entityType}::${change.entityId}`),
+    );
+    const mergedLocalChanges = computeIncrementalChanges(buildCompactErpPayload(), deviceId)
+      .filter((change) => !pendingDeleteKeys.has(`${change.entityType}::${change.entityId}`));
     if (mergedLocalChanges.length > 0) enqueueOutboxChanges(mergedLocalChanges);
   }
 
