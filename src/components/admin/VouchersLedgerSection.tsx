@@ -1593,8 +1593,8 @@ export function VouchersLedgerSection({
 
       return true;
     }).sort((a, b) => {
-      const timeA = Date.parse(String(a.created_at || a.date || a.timestamp || "")) || 0;
-      const timeB = Date.parse(String(b.created_at || b.date || b.timestamp || "")) || 0;
+      const timeA = Date.parse(String(a.created_at || "")) || 0;
+      const timeB = Date.parse(String(b.created_at || "")) || 0;
       if (timeA !== timeB) return timeB - timeA;
       return String(b.id || "").localeCompare(String(a.id || ""));
     });
