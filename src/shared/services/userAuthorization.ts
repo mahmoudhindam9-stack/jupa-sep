@@ -1,6 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { authService } from "@/features/auth/services/authService";
 import { erpStore, ROOT_DEFAULT_ADMIN } from "@/shared/services/erpStore";
+import { selectDirectoryUserByIdentity } from "@/features/auth/services/userIdentityResolver";
 import { isAiStudioPreview, isHostedDeployment } from "@/shared/services/previewAccess";
 // TEMP_ROLE_PREVIEW: Remove this import when disabling the temporary demo role switcher
 import {
@@ -610,8 +611,8 @@ export function getActiveUserPermissionsSync(): Record<string, boolean> {
 
   const state: any = erpStore.getState();
   const activeStored = (
-    localStorage.getItem("restocash_auth_user") ||
     sessionStorage.getItem("restocash_auth_user") ||
+    localStorage.getItem("restocash_auth_user") ||
     state.currentUser ||
     ""
   )
@@ -619,8 +620,8 @@ export function getActiveUserPermissionsSync(): Record<string, boolean> {
     .toLowerCase();
 
   const storedRole = (
-    localStorage.getItem("restocash_user_role") ||
     sessionStorage.getItem("restocash_user_role") ||
+    localStorage.getItem("restocash_user_role") ||
     ""
   )
     .trim()
@@ -629,21 +630,7 @@ export function getActiveUserPermissionsSync(): Record<string, boolean> {
   const base = activeStored.split("@")[0];
   const users = erpStore.getUsers() as any[];
 
-  const matchedUser = users.find((candidate) => {
-    const username = String(candidate.username || "")
-      .trim()
-      .toLowerCase();
-    const email = String(candidate.email || "")
-      .trim()
-      .toLowerCase();
-    if (!username && !email) return false;
-    return (
-      (!!email && email === activeStored) ||
-      username === activeStored ||
-      username === base ||
-      username.split("@")[0] === base
-    );
-  });
+  const matchedUser = selectDirectoryUserByIdentity(users, activeStored);
 
   if (matchedUser) {
     const normalizedRole = String(matchedUser.role || storedRole || "cashier")
@@ -913,32 +900,14 @@ export function getCurrentUserIdentitySync(): ActiveUserIdentity {
     : activeIdentifier;
 
   const users: any[] = erpStore.getUsers() || [];
-  const matchedUser =
-    users.find((candidate) => {
-      if (!activeIdentifier && !currentStoreUser) return false;
-      const uname = String(candidate.username || "")
-        .trim()
-        .toLowerCase();
-      const uemail = String(candidate.email || "")
-        .trim()
-        .toLowerCase();
-      const uid = String(candidate.id || "")
-        .trim()
-        .toLowerCase();
-      return (
-        (Boolean(activeIdentifier) &&
-          (uname === activeIdentifier ||
-            uemail === activeIdentifier ||
-            uid === activeIdentifier ||
-            (Boolean(activeBase) &&
-              (uname === activeBase || uemail.split("@")[0] === activeBase)))) ||
-        (Boolean(currentStoreUser) &&
-          (uname === currentStoreUser || uemail === currentStoreUser || uid === currentStoreUser))
-      );
-    }) || null;
+  // The selected storage identity is authoritative. currentUser is only a fallback
+  // when both storage locations are empty; never OR a stale store value into a live session.
+  const matchedUser = activeIdentifier
+    ? selectDirectoryUserByIdentity(users, activeIdentifier)
+    : null;
 
   const resolvedUsername = String(
-    matchedUser?.username || currentStoreUser || activeBase || "",
+    matchedUser?.username || activeBase || currentStoreUser || "",
   )
     .trim()
     .toLowerCase();
