@@ -1092,6 +1092,25 @@ export function applyIncomingErpPayload(
       current.deletedEntities,
       incoming.deletedEntities,
     );
+    // Legacy snapshots may retain a soft-deleted treasury row without a matching
+    // deletedEntities marker. Promote that archival flag before merge so a stale
+    // device cannot revive it merely because its cached updated_at is newer.
+    const softDeletedTreasuryRows = [
+      ...(Array.isArray(current.treasuries) ? current.treasuries : []),
+      ...(Array.isArray(incoming.treasuries) ? incoming.treasuries : []),
+    ];
+    for (const treasury of softDeletedTreasuryRows) {
+      const treasuryId = String(treasury?.id || "").trim();
+      const isSoftDeleted =
+        treasury?.deleted === true || String(treasury?.deleted || "").trim().toLowerCase() === "true";
+      if (!treasuryId || !isSoftDeleted) continue;
+      if (!mergedDeletedEntities.treasuries) mergedDeletedEntities.treasuries = {};
+      const deletedAt = extractRecordTimestamp(treasury) || Date.now();
+      mergedDeletedEntities.treasuries[treasuryId] = Math.max(
+        Number(mergedDeletedEntities.treasuries[treasuryId] || 0),
+        deletedAt,
+      );
+    }
     const forceRemoteIdsFor = (entityType: string) =>
       new Set((options?.forceRemoteEntityIds?.[entityType] || []).map((id) => String(id)));
 
