@@ -154,8 +154,8 @@ export function groupEmployeeLoans(
       // Keep the individual advance history newest-first, using the original
       // transaction timestamp rather than the order in which sync delivered it.
       loans: [...group.loans].sort((a, b) => {
-        const timeA = Date.parse(String(a.created_at || a.date || a.timestamp || "")) || 0;
-        const timeB = Date.parse(String(b.created_at || b.date || b.timestamp || "")) || 0;
+        const timeA = Date.parse(String(a.created_at || a.date || "")) || 0;
+        const timeB = Date.parse(String(b.created_at || b.date || "")) || 0;
         if (timeA !== timeB) return timeB - timeA;
         return String(b.id || "").localeCompare(String(a.id || ""));
       }),
