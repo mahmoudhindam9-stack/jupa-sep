@@ -96,7 +96,7 @@ describe("Cloud sync authentication safety", () => {
 
     for (const path of routineSignOutFiles) {
       const source = readFileSync(path, "utf8");
-      expect(source).not.toMatch(/supabase\\.auth\\.signOut\\(\\s*\\)/);
+      expect(source).not.toMatch(/supabase\.auth\.signOut\(\s*\)/);
       expect(source).toContain('signOut({ scope: "local" })');
     }
   });
