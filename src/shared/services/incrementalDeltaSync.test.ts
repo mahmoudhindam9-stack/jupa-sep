@@ -686,7 +686,7 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     expect(repairs[0].entityType).toBe("accounts");
     expect(repairs[0].entityId).toBe("13010196");
     expect(repairs[0].operation).toBe("upsert");
-    expect(repairs[0].payload.initial_balance_currency).toBe("SSP");
+    expect((repairs[0].payload as any).initial_balance_currency).toBe("SSP");
   });
 
   it("4. second device downloads ONLY incremental delta changes with pagination cursor", async () => {
