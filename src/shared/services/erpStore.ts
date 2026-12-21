@@ -578,8 +578,20 @@ export class ERPStore {
           parsed.deletedEntities && typeof parsed.deletedEntities === "object"
             ? parsed.deletedEntities
             : {};
+        // Older snapshots may contain a soft-deleted treasury row without its matching
+        // tombstone. Backfill that marker so an offline device cannot restore it later.
+        const treasuryTombstones = parsedDeletedEntities.treasuries || (parsedDeletedEntities.treasuries = {});
+        treasuries.forEach((treasury: any) => {
+          if (!treasury?.id || !treasury.deleted) return;
+          const recordTimestamp = new Date(treasury.updated_at || treasury.created_at || 0).getTime();
+          const deletedAt = Number.isFinite(recordTimestamp) && recordTimestamp > 0
+            ? recordTimestamp
+            : Date.now();
+          const treasuryId = String(treasury.id);
+          treasuryTombstones[treasuryId] = Math.max(Number(treasuryTombstones[treasuryId] || 0), deletedAt);
+        });
         const deletedTreasuryIds = new Set<string>(
-          Object.keys(parsedDeletedEntities.treasuries || {}),
+          Object.keys(treasuryTombstones),
         );
         const deletedAccountCodes = new Set<string>(
           Object.keys(parsedDeletedEntities.accounts || {}),
