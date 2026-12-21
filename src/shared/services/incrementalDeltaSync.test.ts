@@ -2495,7 +2495,7 @@ describe("financial restore migration safety", () => {
     "utf8",
   );
   const recoverySql = readFileSync(
-    "supabase/migrations/20261221122600_recover_financial_records_without_replacing_cloud_state.sql",
+    "scripts/recovery/recover_financial_records_from_2026-12-20_snapshot.sql",
     "utf8",
   );
 
@@ -2504,9 +2504,13 @@ describe("financial restore migration safety", () => {
     expect(tombstoneSql).toContain("GREATEST(");
     expect(tombstoneSql).toContain("record-newer-on-server");
     expect(tombstoneSql).toContain("v_col_del := v_col_del - v_entity_id;");
-    expect(tombstoneSql.indexOf("IF v_record_conflicted THEN")).toBeLessThan(
-      tombstoneSql.indexOf("v_col_del := v_col_del - v_entity_id;"),
-    );
+    const restoreBlockAt = tombstoneSql.indexOf("-- A verified restore/newer upsert supersedes only this record's older tombstone.");
+    const conflictGateAt = tombstoneSql.lastIndexOf("IF v_record_conflicted THEN", restoreBlockAt);
+    expect(restoreBlockAt).toBeGreaterThan(0);
+    expect(conflictGateAt).toBeGreaterThan(0);
+    expect(conflictGateAt).toBeLessThan(restoreBlockAt);
+    expect(tombstoneSql.indexOf("v_col_del := v_col_del - v_entity_id;", restoreBlockAt))
+      .toBeGreaterThan(restoreBlockAt);
     expect(tombstoneSql).toContain("FOR UPDATE NOWAIT");
     expect(tombstoneSql).toContain("SECURITY DEFINER");
     expect(tombstoneSql).toContain(
