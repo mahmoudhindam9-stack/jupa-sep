@@ -2247,6 +2247,11 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
   let touchedFinancial = false;
   let touchedOrders = false;
   let touchedWarehouse = false;
+  const deletedLegacyUserCredentials = new Map<string, {
+    password: string;
+    password_changed_at?: string;
+    must_change_password?: boolean;
+  }>();
 
   isApplyingRemoteState = true;
   try {
@@ -2478,6 +2483,14 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
               String(item?.username || "").trim().toLowerCase() === removedUsername &&
               String(item?.email || "").trim().toLowerCase() === removedEmail
             );
+            const credentialKey = `${removedUsername}::${removedEmail}`;
+            if (String(removedUser.password || "").trim()) {
+              deletedLegacyUserCredentials.set(credentialKey, {
+                password: String(removedUser.password),
+                password_changed_at: removedUser.password_changed_at,
+                must_change_password: removedUser.must_change_password,
+              });
+            }
             if (canonicalIndex >= 0) {
               const canonical = { ...list[canonicalIndex] };
               if (!String(canonical.password || "").trim() && String(removedUser.password || "").trim()) {
@@ -2503,7 +2516,7 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
         if (existingDelTs > 0 && (!incomingTs || incomingTs <= existingDelTs)) {
           continue;
         }
-        const safePayload =
+        let safePayload =
           entityType === "users"
             ? (() => {
                 const {
@@ -2517,6 +2530,32 @@ export function applyIncomingDeltaChanges(changes: SyncDeltaChange[]): {
                 return rest;
               })()
             : payload;
+
+        if (entityType === "users") {
+          const payloadId = String(safePayload?.id || entityId || "").trim();
+          const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+          const username = String(safePayload?.username || "").trim().toLowerCase();
+          const email = String(safePayload?.email || "").trim().toLowerCase();
+          const cachedCredential = username && email
+            ? deletedLegacyUserCredentials.get(`${username}::${email}`)
+            : undefined;
+          // A server deletion may precede the canonical UUID upsert in the same
+          // downloaded page. Transfer the old offline password only when both
+          // normalized username and email match exactly and the target is a UUID.
+          if (uuidPattern.test(payloadId) && cachedCredential && !String(safePayload.password || "").trim()) {
+            safePayload = {
+              ...safePayload,
+              password: cachedCredential.password,
+              ...(cachedCredential.password_changed_at
+                ? { password_changed_at: cachedCredential.password_changed_at }
+                : {}),
+              ...(cachedCredential.must_change_password !== undefined
+                ? { must_change_password: cachedCredential.must_change_password }
+                : {}),
+            };
+          }
+        }
+
         const idx = list.findIndex((item: any) => {
           const recId = String(item?.[idField] ?? item?.id ?? item?.code ?? item?.username ?? "");
           return recId === entityId;
