@@ -1173,16 +1173,18 @@ function LedgerPage() {
       const yearA = Number(String(a.date || "").slice(0, 4)) || 0;
       const yearB = Number(String(b.date || "").slice(0, 4)) || 0;
       if (journalSortOrder === "oldest") {
+        // Chronological date/time is primary; reference and sequence break same-time ties.
+        if (dateA !== dateB) return dateA - dateB;
         if (yearA !== yearB) return yearA - yearB;
         if (refA !== refB) return refA - refB;
         if (seqA !== seqB) return seqA - seqB;
-        if (dateA !== dateB) return dateA - dateB;
         return a.id.localeCompare(b.id);
       } else if (journalSortOrder === "newest") {
+        // Never let a larger locally-generated reference hide a newer synced movement.
+        if (dateA !== dateB) return dateB - dateA;
         if (yearA !== yearB) return yearB - yearA;
         if (refA !== refB) return refB - refA;
         if (seqA !== seqB) return seqB - seqA;
-        if (dateA !== dateB) return dateB - dateA;
         return b.id.localeCompare(a.id);
       } else if (journalSortOrder === "ref_asc") {
         if (yearA !== yearB) return yearA - yearB;
