@@ -22,6 +22,12 @@ function recordTimestamp(record: DirectoryIdentityRecord): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function credentialTimestamp(record: DirectoryIdentityRecord): number {
+  const raw = record.password_changed_at || record.updated_at || record.created_at || 0;
+  const parsed = typeof raw === "number" ? raw : Date.parse(String(raw || ""));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 /**
  * Resolve a Users-directory record deterministically.
  *
@@ -79,7 +85,10 @@ export function selectDirectoryUserByIdentity<T extends DirectoryIdentityRecord>
   const resolved: Record<string, any> = { ...(selected.user as any) };
   const newestDisplayRecord = ranked
     .filter((entry) => normalize((entry.user as any)?.full_name))
-    .sort((left, right) => right.timestamp - left.timestamp)[0];
+    .sort((left, right) => {
+      if (left.timestamp !== right.timestamp) return right.timestamp - left.timestamp;
+      return left.stableId.localeCompare(right.stableId);
+    })[0];
   if (newestDisplayRecord) {
     resolved.full_name = (newestDisplayRecord.user as any).full_name;
   }
@@ -88,14 +97,8 @@ export function selectDirectoryUserByIdentity<T extends DirectoryIdentityRecord>
     const passwordRecord = [...ranked]
       .filter((entry) => normalize((entry.user as any)?.password))
       .sort((left, right) => {
-        const leftChanged = recordTimestamp({
-          password_changed_at: (left.user as any).password_changed_at,
-          updated_at: (left.user as any).updated_at,
-        });
-        const rightChanged = recordTimestamp({
-          password_changed_at: (right.user as any).password_changed_at,
-          updated_at: (right.user as any).updated_at,
-        });
+        const leftChanged = credentialTimestamp(left.user);
+        const rightChanged = credentialTimestamp(right.user);
         if (leftChanged !== rightChanged) return rightChanged - leftChanged;
         return left.stableId.localeCompare(right.stableId);
       })[0];
