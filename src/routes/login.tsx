@@ -911,10 +911,15 @@ function LoginPage() {
               )
                 .trim()
                 .toLowerCase();
-              const sameIdentity =
-                sessionEmail === activeEmail.toLowerCase() ||
-                sessionUname === activeUsername ||
-                String(existingCloudSession.user.id) === String(foundUser.id);
+              const localId = String(foundUser.id || "").trim().toLowerCase();
+              const cloudId = String(existingCloudSession.user.id || "").trim().toLowerCase();
+              const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+              const bothIdsAreStableUuids = uuidPattern.test(localId) && uuidPattern.test(cloudId);
+              const sameIdentity = bothIdsAreStableUuids
+                ? localId === cloudId
+                : sessionEmail === activeEmail.toLowerCase() ||
+                  sessionUname === activeUsername ||
+                  (!!localId && localId === cloudId);
               if (!sameIdentity) {
                 await supabase.auth.signOut().catch(() => undefined);
               }
