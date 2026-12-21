@@ -62,6 +62,8 @@ jobs:
         run: npm test -- --run src/shared/services/incrementalDeltaSync.test.ts
       - name: Central sync and accounting audit regression tests
         run: npm test -- --run src/shared/services/centralSyncAndAccountingAudit.test.ts
+      - name: Treasury opening currency and cashier wallet regression tests
+        run: npm test -- --run src/shared/services/cashierWalletsAndOpeningBalance.test.ts
       - name: App-only updater manifest and HMAC security regression tests
         run: npm test -- --run src/shared/services/appOnlyUpdater.test.ts
       - name: Saved voucher categories and lease contract clause #4 regression tests
