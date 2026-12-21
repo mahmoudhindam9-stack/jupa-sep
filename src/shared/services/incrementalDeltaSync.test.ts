@@ -22,7 +22,12 @@ import {
   setCentralSyncGatewayOverrideForTesting,
   type SyncDeltaChange,
 } from "./centralSyncClient";
-import { applyIncomingDeltaChanges, applyIncomingErpPayload, resetCloudSyncCaches } from "./appSync";
+import {
+  applyIncomingDeltaChanges,
+  applyIncomingErpPayload,
+  pullAndMergeCentralDeltas,
+  resetCloudSyncCaches,
+} from "./appSync";
 import { erpStore } from "./erpStore";
 
 interface MockRow {
@@ -1604,5 +1609,259 @@ describe("Vercel fallback timestamp conflict guard", () => {
       reason: "record-newer-on-server",
     });
     expect(harness.rows.get("global_erp_state")?.state.vouchers[0].amount).toBe(900);
+  });
+});
+
+
+describe("bidirectional timestamp merge and legacy opening-balance cleanup", () => {
+  const prevEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_ANON_KEY: process.env.SUPABASE_ANON_KEY,
+  };
+  let harness: ReturnType<typeof createInMemoryGatewayHarness>;
+
+  beforeEach(() => {
+    localStorage.clear();
+    erpStore.state = erpStore.getDefaultState();
+    resetCloudSyncCaches();
+    clearEntityHashBaseline();
+    clearOutboxChanges();
+    resetSyncMetrics();
+    process.env.SUPABASE_URL = "https://myqtvbfibvgxkqwxvuru.supabase.co";
+    process.env.SUPABASE_ANON_KEY = "test-anon-key";
+    setCentralSyncGatewayOverrideForTesting("https://jupa-sep.vercel.app/api/sync");
+    harness = createInMemoryGatewayHarness();
+  });
+
+  afterEach(() => {
+    harness.restore();
+    setCentralSyncGatewayOverrideForTesting(null);
+    process.env.SUPABASE_URL = prevEnv.SUPABASE_URL;
+    process.env.SUPABASE_ANON_KEY = prevEnv.SUPABASE_ANON_KEY;
+  });
+
+  it("downloads another device's commit after this device has already pushed in the same sync cycle", async () => {
+    const localDeviceId = "dev-local-after-push";
+    saveServerSyncMetadata({
+      revision: 10,
+      cursor: 10,
+      bootstrapped: true,
+      resetEpoch: 2,
+      mergeVersion: 2,
+    });
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      vouchers: [],
+      journalEntries: [],
+      _syncMeta: {
+        revision: 12,
+        resetEpoch: 2,
+        oldestDeltaRevision: 1,
+        recentIdempotencyKeys: [],
+      },
+    });
+    harness.rows.set("erp_sync_delta_log", {
+      id: "erp_sync_delta_log",
+      state: {
+        oldestRevision: 1,
+        latestRevision: 12,
+        resetEpoch: 2,
+        recentChangeIds: ["chg-own-11", "chg-vercel-12"],
+        entries: [
+          {
+            revision: 11,
+            changeId: "chg-own-11",
+            deviceId: localDeviceId,
+            entityType: "vouchers",
+            entityId: "voucher-local",
+            operation: "upsert",
+            payload: {
+              id: "voucher-local",
+              reference_number: "PV-LOCAL-001",
+              amount: 50,
+              currency: "USD",
+              created_at: "2026-12-21T08:10:00.000Z",
+              updated_at: "2026-12-21T08:10:00.000Z",
+            },
+            timestamp: "2026-12-21T08:10:00.000Z",
+          },
+          {
+            revision: 12,
+            changeId: "chg-vercel-12",
+            deviceId: "dev-vercel-browser",
+            entityType: "vouchers",
+            entityId: "voucher-vercel",
+            operation: "upsert",
+            payload: {
+              id: "voucher-vercel",
+              reference_number: "RV-WEB-001",
+              amount: 125,
+              currency: "USD",
+              created_at: "2026-12-21T08:11:00.000Z",
+              updated_at: "2026-12-21T08:11:00.000Z",
+            },
+            timestamp: "2026-12-21T08:11:00.000Z",
+          },
+        ],
+      },
+      updated_at: "2026-12-21T08:11:00.000Z",
+    });
+    erpStore.state.vouchers = [];
+
+    // This is the post-push catch-up pull: the own commit is skipped locally,
+    // but the concurrent Vercel commit must be downloaded before cursor 12 is stored.
+    const result = await pullAndMergeCentralDeltas({
+      accessToken: "valid-admin-jwt",
+      deviceId: localDeviceId,
+      cursor: 10,
+      sinceEpoch: 2,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.nextCursor).toBe(12);
+    expect(erpStore.state.vouchers.map((voucher: any) => voucher.id)).toEqual([
+      "voucher-vercel",
+    ]);
+    expect(getServerSyncMetadata().cursor).toBe(12);
+  });
+
+  it("resolves the same record by transaction timestamp, not by arrival or revision order", () => {
+    erpStore.state.vouchers = [
+      {
+        id: "voucher-newer-local",
+        amount: 300,
+        currency: "USD",
+        created_at: "2026-12-21T07:00:00.000Z",
+        updated_at: "2026-12-21T09:30:00.000Z",
+      },
+    ];
+
+    const applied = applyIncomingDeltaChanges([
+      {
+        revision: 21,
+        changeId: "chg-old-version",
+        deviceId: "dev-vercel-browser",
+        entityType: "vouchers",
+        entityId: "voucher-newer-local",
+        operation: "upsert",
+        payload: {
+          id: "voucher-newer-local",
+          amount: 100,
+          currency: "USD",
+          created_at: "2026-12-21T07:00:00.000Z",
+          updated_at: "2026-12-21T08:00:00.000Z",
+        },
+        timestamp: "2026-12-21T10:00:00.000Z",
+      },
+      {
+        revision: 22,
+        changeId: "chg-new-version",
+        deviceId: "dev-vercel-browser",
+        entityType: "vouchers",
+        entityId: "voucher-newer-local",
+        operation: "upsert",
+        payload: {
+          id: "voucher-newer-local",
+          amount: 450,
+          currency: "USD",
+          created_at: "2026-12-21T07:00:00.000Z",
+          updated_at: "2026-12-21T09:45:00.000Z",
+        },
+        timestamp: "2026-12-21T09:45:00.000Z",
+      },
+    ]);
+
+    expect(applied.applied).toBe(true);
+    expect(erpStore.state.vouchers.find((voucher: any) => voucher.id === "voucher-newer-local")?.amount)
+      .toBe(450);
+  });
+
+  it("clears only the verified legacy opening balances and test opening journals while preserving current voucher movements", () => {
+    erpStore.state.accounts = [
+      {
+        code: "13010156",
+        name_ar: "خزينة قديمة",
+        type: "asset",
+        level: 4,
+        parent_code: "13010",
+        initial_balance: 500,
+        balance: 500,
+        currency: "USD",
+        status: "inactive",
+      },
+      {
+        code: "13010145",
+        name_ar: "تست",
+        type: "asset",
+        level: 4,
+        parent_code: "13010",
+        initial_balance: 200,
+        balance: 200,
+        currency: "USD",
+        status: "inactive",
+      },
+      {
+        code: "13010101",
+        name_ar: "حساب خارج التنظيف",
+        type: "asset",
+        level: 4,
+        initial_balance: 75,
+        balance: 75,
+        currency: "USD",
+        status: "active",
+      },
+    ];
+    erpStore.state.treasuries = [
+      {
+        id: "tr-old-13010156",
+        name_ar: "خزينة قديمة",
+        account_code: "13010156",
+        currency: "USD",
+        opening_balance: 500,
+        balance: 500,
+        available_balance: 500,
+        containers: [],
+      },
+    ] as any;
+    erpStore.state.vouchers = [
+      { id: "voucher-current", amount: 25, currency: "USD" },
+    ] as any;
+    erpStore.state.journalEntries = [
+      {
+        id: "je-1797431187797-e3yq",
+        description: "اول المده",
+        currency: "USD",
+        lines: [
+          { account_code: "13010156", debit: 500, credit: 0, currency: "USD", rate: 1 },
+          { account_code: "301000", debit: 0, credit: 500, currency: "USD", rate: 1 },
+        ],
+      },
+      {
+        id: "je-current-voucher",
+        description: "سند حالي",
+        currency: "USD",
+        lines: [
+          { account_code: "13010156", debit: 25, credit: 0, currency: "USD", rate: 1 },
+          { account_code: "301000", debit: 0, credit: 25, currency: "USD", rate: 1 },
+        ],
+      },
+    ] as any;
+
+    const result = (erpStore as any).cleanLegacyFinancialOpeningBalances({ save: false });
+
+    expect(result).toMatchObject({
+      changed: true,
+      accountsReset: 2,
+      treasuriesReset: 1,
+      journalEntriesRemoved: 1,
+    });
+    expect(erpStore.state.accounts.find((account: any) => account.code === "13010156")?.initial_balance).toBe(0);
+    expect(erpStore.state.accounts.find((account: any) => account.code === "13010145")?.balance).toBe(0);
+    expect(erpStore.state.accounts.find((account: any) => account.code === "13010101")?.initial_balance).toBe(75);
+    expect(erpStore.state.treasuries[0].opening_balance).toBe(0);
+    expect(erpStore.state.treasuries[0].balance).toBe(25);
+    expect(erpStore.state.journalEntries.map((entry: any) => entry.id)).toEqual(["je-current-voucher"]);
+    expect(erpStore.state.deletedEntities.journalEntries["je-1797431187797-e3yq"]).toBeGreaterThan(0);
+    expect(erpStore.state.vouchers.map((voucher: any) => voucher.id)).toEqual(["voucher-current"]);
   });
 });
