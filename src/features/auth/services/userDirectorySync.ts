@@ -368,13 +368,28 @@ export async function pullUsersDirectorySnapshotFromSupabase(): Promise<UsersDir
       return { ok: false, snapshot: null, updatedAt: String(stateRes.data.updated_at || "") };
     }
 
+    const activeUuidUsernames = new Set<string>();
+    const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    for (const user of Array.isArray(meta.users) ? meta.users : []) {
+      const id = String(user?.id || "").trim();
+      if (!uuidPattern.test(id) || user?.is_active === false || user?.deleted === true) continue;
+      const username = normalizeUsername(user?.username);
+      const email = normalizeUsername(user?.email);
+      if (username) activeUuidUsernames.add(username);
+      if (email.includes("@")) activeUuidUsernames.add(email.split("@")[0]);
+    }
+
     const remoteDeleted = Array.isArray(meta.deletedUsernames)
-      ? meta.deletedUsernames.map((u: any) => String(u || "").trim().toLowerCase()).filter(Boolean)
+      ? meta.deletedUsernames
+          .map((u: any) => normalizeUsername(u))
+          .filter((u: string) => Boolean(u) && !activeUuidUsernames.has(u))
       : [];
 
-    if (typeof window !== "undefined" && remoteDeleted.length > 0) {
+    if (typeof window !== "undefined") {
       try {
-        const mergedDeleted = Array.from(new Set([...readDeletedUsernames(), ...remoteDeleted]));
+        const mergedDeleted = Array.from(
+          new Set([...readDeletedUsernames(), ...remoteDeleted]),
+        ).filter((username) => !activeUuidUsernames.has(username));
         window.localStorage.setItem(DELETED_USERS_KEY, JSON.stringify(mergedDeleted));
       } catch {
         // ignore
