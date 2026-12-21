@@ -87,7 +87,7 @@ describe("Bidirectional Multi-Device Sync & Deletion Tombstones", () => {
       },
     );
     expect(explicitlyRestoredTreasury).toHaveLength(1);
-    expect(explicitlyRestoredTreasury[0].deleted).not.toBe(true);
+    expect((explicitlyRestoredTreasury[0] as any).deleted).not.toBe(true);
 
     const mergedAccounts = mergeById(
       [{ code: "13010101", created_at: staleUpdatedAt, updated_at: staleUpdatedAt }],
