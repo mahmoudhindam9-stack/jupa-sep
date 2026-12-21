@@ -882,6 +882,40 @@ export function computeIncrementalChanges(
   return changes;
 }
 
+/**
+ * Select only account upserts that persist a legacy treasury's original opening currency.
+ * This is used after remote merge so a local repair discovered before sync initialization
+ * is still sent as an ordinary record-level delta, never as a full ERP snapshot.
+ */
+export function getTreasuryOpeningCurrencyRepairChanges(
+  snapshot: Record<string, any>,
+  candidateChanges: SyncDeltaChange[],
+): SyncDeltaChange[] {
+  if (!snapshot || !Array.isArray(candidateChanges) || candidateChanges.length === 0) return [];
+  const deletedTreasuries = snapshot.deletedEntities?.treasuries || {};
+  const activeTreasuryAccountCodes = new Set<string>(
+    (Array.isArray(snapshot.treasuries) ? snapshot.treasuries : [])
+      .filter((treasury: any) => {
+        const id = String(treasury?.id || "").trim();
+        return (
+          treasury &&
+          !treasury.deleted &&
+          id &&
+          !deletedTreasuries[id] &&
+          String(treasury.account_code || "").trim()
+        );
+      })
+      .map((treasury: any) => String(treasury.account_code).trim()),
+  );
+
+  return candidateChanges.filter((change) => {
+    if (change.entityType !== "accounts" || change.operation !== "upsert") return false;
+    if (!activeTreasuryAccountCodes.has(String(change.entityId || "").trim())) return false;
+    const currency = String(change.payload?.initial_balance_currency || "").trim().toUpperCase();
+    return Boolean(currency && currency !== "MULTI");
+  });
+}
+
 // ============================================================================
 // Gateway URL Resolution & Incremental HTTP Transport
 // ============================================================================
