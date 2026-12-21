@@ -1945,6 +1945,38 @@ describe("user identity reconciliation deltas", () => {
     clearOutboxChanges();
   });
 
+  it("preserves a cached password across an authoritative bootstrap from a legacy ID to its Auth UUID", () => {
+    const legacyUser = {
+      id: "u-legacy-gohn",
+      username: "gohn",
+      email: "gohn@restocash.com",
+      password: "cached-local-password",
+      password_changed_at: "2026-12-20T10:00:00.000Z",
+      updated_at: "2026-12-20T10:00:00.000Z",
+    };
+    erpStore.state = { ...erpStore.getDefaultState(), users: [legacyUser], deletedEntities: {} };
+
+    const applied = applyIncomingErpPayload({
+      ...erpStore.getDefaultState(),
+      _updatedAt: Date.now() + 1,
+      users: [{
+        id: "441fda29-4914-4f26-952e-7ba3aaa8eb77",
+        username: "gohn",
+        email: "gohn@restocash.com",
+        updated_at: "2026-12-21T07:58:31.756Z",
+      }],
+      deletedEntities: {
+        users: { "u-legacy-gohn": Date.now() + 1 },
+      },
+    });
+
+    expect(applied).toBe(true);
+    expect(erpStore.state.users).toHaveLength(1);
+    expect(erpStore.state.users[0].id).toBe("441fda29-4914-4f26-952e-7ba3aaa8eb77");
+    expect(erpStore.state.users[0].password).toBe("cached-local-password");
+    expect(erpStore.state.users[0].password_changed_at).toBe("2026-12-20T10:00:00.000Z");
+  });
+
   it("removes a legacy user ID, collapses duplicate Auth UUID rows, and clears a reactivated username tombstone", () => {
     localStorage.setItem("restocash_deleted_usernames_v1", JSON.stringify(["gamal", "hesham"]));
     erpStore.state.users = [
