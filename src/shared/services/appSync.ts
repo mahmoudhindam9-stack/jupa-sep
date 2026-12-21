@@ -125,6 +125,45 @@ async function sessionMatchesActiveLocalUser(
  * credentials. This is only an identity-provider login; all ERP/profile data
  * still travels through the Vercel gateway.
  */
+function isInvalidSupabaseSessionError(error: any): boolean {
+  const status = Number(error?.status || 0);
+  const code = String(error?.code || "").toLowerCase();
+  const message = String(error?.message || "").toLowerCase();
+  return status === 401 || status === 403 || code === "session_not_found" ||
+    /session not found|invalid jwt|invalid token|token expired|refresh token.*(invalid|not found)/i.test(message);
+}
+
+/**
+ * Verify a remembered Auth session before a manual cloud sync. A server-side
+ * global logout on another terminal can leave this installation with a stale
+ * access/refresh token pair. Recover locally without revoking other devices.
+ */
+async function verifyOrRefreshExistingCloudSession(session: any): Promise<{
+  session: any | null;
+  invalid: boolean;
+}> {
+  try {
+    const { data, error } = await supabase.auth.getUser(session.access_token);
+    if (!error && data?.user?.id === session?.user?.id) {
+      return { session, invalid: false };
+    }
+
+    if (!error || !isInvalidSupabaseSessionError(error)) {
+      return { session: null, invalid: false };
+    }
+
+    const { data: refreshed, error: refreshError } = await supabase.auth.refreshSession();
+    if (!refreshError && refreshed?.session?.user?.id === session?.user?.id) {
+      return { session: refreshed.session, invalid: false };
+    }
+
+    await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+    return { session: null, invalid: true };
+  } catch (error: any) {
+    return { session: null, invalid: isInvalidSupabaseSessionError(error) };
+  }
+}
+
 async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogin?: boolean }) {
   const {
     data: { session: existingSession },
@@ -155,10 +194,21 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
       return null;
     }
     const sessionMatch = await sessionMatchesActiveLocalUser(existingSession, localUser);
-    if (sessionMatch === true) return existingSession;
-    if (sessionMatch === null) return null;
-    // Sign out only after Vercel has positively confirmed that this is another user.
-    await supabase.auth.signOut().catch(() => undefined);
+    if (sessionMatch === true) {
+      // Validate only during an explicit/manual sync; background sync keeps its
+      // lightweight path. This also recovers devices whose refresh token was
+      // invalidated by an older app's global sign-out behavior.
+      if (!options?.allowLocalCredentialLogin || !isNavigatorOnline()) return existingSession;
+      const verified = await verifyOrRefreshExistingCloudSession(existingSession);
+      if (verified.session) return verified.session;
+      if (!verified.invalid) return null;
+      // The stale session was cleared locally; continue below and re-authenticate
+      // only this installation from its cached Users-directory credentials.
+    } else {
+      if (sessionMatch === null) return null;
+      // Never revoke other installations when this device has a mismatched identity.
+      await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+    }
   }
 
   if (
@@ -197,7 +247,7 @@ async function getCloudSessionForActiveUser(options?: { allowLocalCredentialLogi
       const match = await sessionMatchesActiveLocalUser(data.session, localUser);
       if (match === true) return data.session;
       if (match === false) {
-        await supabase.auth.signOut().catch(() => undefined);
+        await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
         continue;
       }
       // Keep the local login and durable outbox when identity verification times out.
