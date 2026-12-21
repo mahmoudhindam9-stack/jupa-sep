@@ -3684,7 +3684,7 @@ function LedgerPage() {
                           required
                         >
                           <option value="">-- اختر الخزينة المحول منها --</option>
-                          {erpState.treasuries
+                          {treasuries
                             .filter((t) => !t.deleted && t.is_open)
                             .map((t) => (
                               <option key={t.id} value={t.id}>
@@ -3706,7 +3706,7 @@ function LedgerPage() {
                           required
                         >
                           <option value="">-- اختر الخزينة المستلمة --</option>
-                          {erpState.treasuries
+                          {treasuries
                             .filter((t) => !t.deleted && t.id !== transferSourceId)
                             .map((t) => (
                               <option key={t.id} value={t.id}>
