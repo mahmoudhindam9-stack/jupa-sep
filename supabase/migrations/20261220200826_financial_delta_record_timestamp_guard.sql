@@ -673,4 +673,3 @@ BEGIN
   );
 END;
 $function$
-

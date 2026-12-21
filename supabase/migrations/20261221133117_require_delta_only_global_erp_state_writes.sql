@@ -1,7 +1,3 @@
--- Enforce incremental-only writes to the live global ERP state.
--- Initial empty-cloud bootstrap remains an INSERT. Once the row exists, only the
--- atomic delta RPC (transaction-local marker) or the already scope-checked
--- treasury cleanup flow may update global_erp_state.
 
 CREATE OR REPLACE FUNCTION public.require_incremental_global_erp_state_writes()
 RETURNS trigger
@@ -17,13 +13,15 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- The production sync path sets this marker only inside the atomic delta RPC.
+  -- The only ordinary production write path is the atomic incremental-delta RPC.
+  -- It sets this transaction-local marker while it appends acknowledged deltas.
   IF COALESCE(current_setting('app.erp_sync_delta_apply', true), '') = 'on' THEN
     RETURN NEW;
   END IF;
 
-  -- Retain the existing treasury-only cleanup exception. Earlier safety triggers
-  -- independently validate that this epoch changes treasury keys only.
+  -- Preserve the separately guarded, explicitly scoped treasury-cleanup workflow.
+  -- The existing erp_store_state_safe_guard trigger verifies that no non-treasury
+  -- collection or unrelated state key changes during such a cleanup.
   IF v_new_cleanup_epoch > v_old_cleanup_epoch THEN
     RETURN NEW;
   END IF;
