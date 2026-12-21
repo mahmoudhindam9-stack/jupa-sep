@@ -156,4 +156,70 @@ describe("authSessionCache", () => {
       peekValidAuthSessionCache({ requiresSupabaseSession: false, currentLocalAuthKey: "admin" }),
     ).toBeNull();
   });
+  it("keeps the canonical Mahmoud account super_admin across hosted cache writes and reads", () => {
+    const futureExpirySec = Math.floor(Date.now() / 1000) + 600;
+    const session = {
+      user: { id: "ec634436-407f-4907-9383-e7addbe35fff", email: "admin@juba.com" },
+      access_token: "mahmoud-token",
+      expires_at: futureExpirySec,
+    };
+    const legacyProfile = {
+      id: "ec634436-407f-4907-9383-e7addbe35fff",
+      username: "admin",
+      full_name: "محمود هندام",
+      email: "admin@juba.com",
+      role: "admin",
+      permissions: { super_admin_full_access: true },
+    } as any;
+
+    setCachedSupabaseAuthValidation({
+      session,
+      activeUser: {
+        id: session.user.id,
+        username: "admin",
+        full_name: "محمود هندام",
+        email: "admin@juba.com",
+        role: "admin",
+        permissions: { super_admin_full_access: true },
+      },
+      profile: legacyProfile,
+    });
+
+    const hit = getCachedSupabaseAuthValidation(session);
+    expect(hit?.activeUser.role).toBe("super_admin");
+    expect(hit?.profile?.role).toBe("super_admin");
+    expect(
+      peekValidAuthSessionCache({ requiresSupabaseSession: true })?.activeUser.role,
+    ).toBe("super_admin");
+  });
+
+  it("does not promote a different branch administrator while normalizing the auth cache", () => {
+    const futureExpirySec = Math.floor(Date.now() / 1000) + 600;
+    const session = {
+      user: { id: "branch-admin-uuid", email: "branch@example.com" },
+      access_token: "branch-token",
+      expires_at: futureExpirySec,
+    };
+    setCachedSupabaseAuthValidation({
+      session,
+      activeUser: {
+        id: "branch-admin-uuid",
+        username: "branch_admin",
+        full_name: "مدير الفرع",
+        email: "branch@example.com",
+        role: "admin",
+      },
+      profile: {
+        id: "branch-admin-uuid",
+        username: "branch_admin",
+        full_name: "مدير الفرع",
+        email: "branch@example.com",
+        role: "admin",
+      } as any,
+    });
+
+    expect(getCachedSupabaseAuthValidation(session)?.activeUser.role).toBe("admin");
+  });
+
+
 });
