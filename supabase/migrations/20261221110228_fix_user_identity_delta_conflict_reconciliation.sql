@@ -1017,15 +1017,20 @@ BEGIN
   SELECT COALESCE(jsonb_agg(item ORDER BY ordinal DESC), '[]'::jsonb)
     INTO v_cleaned_recent_ids
     FROM (
-      SELECT change_id AS item, ordinal
+      SELECT change_id AS item, MAX(ordinal) AS ordinal
         FROM (
           SELECT val AS change_id, ord AS ordinal
             FROM jsonb_array_elements_text(COALESCE(v_delta_state -> 'recentChangeIds', '[]'::jsonb)) WITH ORDINALITY prior_ids(val, ord)
           UNION ALL
+          SELECT val AS change_id, 500000 + ord AS ordinal
+            FROM jsonb_array_elements_text(COALESCE(v_global_state -> '_syncMeta' -> 'recentIdempotencyKeys', '[]'::jsonb)) WITH ORDINALITY meta_ids(val, ord)
+          UNION ALL
           SELECT entry ->> 'changeId' AS change_id, 1000000 + ord AS ordinal
             FROM jsonb_array_elements(v_new_entries) WITH ORDINALITY fresh_entries(entry, ord)
         ) all_ids
-       ORDER BY ordinal DESC
+       WHERE change_id IS NOT NULL AND btrim(change_id) <> ''
+       GROUP BY change_id
+       ORDER BY MAX(ordinal) DESC
        LIMIT 200
     ) retained_ids;
 
