@@ -809,6 +809,7 @@ DECLARE
   v_next_revision bigint;
   v_oldest_revision bigint;
   v_auth_count integer;
+  v_total_active_auth_count integer;
   v_clean_count integer;
   v_sequence integer := 0;
   v_employee_snapshot jsonb;
@@ -824,6 +825,10 @@ BEGIN
     RAISE EXCEPTION 'User reconciliation stopped: global ERP state is missing.';
   END IF;
 
+  SELECT count(*) INTO v_total_active_auth_count
+    FROM auth.users a
+   WHERE a.deleted_at IS NULL;
+
   SELECT count(*)
     INTO v_auth_count
     FROM auth.users a
@@ -831,8 +836,8 @@ BEGIN
    WHERE a.deleted_at IS NULL
      AND COALESCE((to_jsonb(p) ->> 'is_active')::boolean, true);
 
-  IF v_auth_count <> 13 THEN
-    RAISE EXCEPTION 'User reconciliation stopped: expected 13 active Auth/profile users, found %.', v_auth_count;
+  IF v_total_active_auth_count <> 13 OR v_auth_count <> v_total_active_auth_count THEN
+    RAISE EXCEPTION 'User reconciliation stopped: expected 13 active Auth users with active profiles; Auth %, active profiles %.', v_total_active_auth_count, v_auth_count;
   END IF;
 
   IF NOT EXISTS (
