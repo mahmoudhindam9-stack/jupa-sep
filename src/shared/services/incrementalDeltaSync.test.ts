@@ -2028,7 +2028,7 @@ describe("user identity reconciliation deltas", () => {
           id: "441fda29-4914-4f26-952e-7ba3aaa8eb77",
           username: "gohn",
           email: "gohn@restocash.com",
-          updated_at: "2026-12-21T07:58:31.756Z",
+          updated_at: "2026-12-21T11:30:00.000Z",
         },
         timestamp: "2026-12-21T11:00:00.000Z",
         revision: 2,
@@ -2092,6 +2092,10 @@ describe("server-side user reconciliation migration safeguards", () => {
     expect(outerAccept).toBeGreaterThan(conflictCheck);
     expect(revisionBump).toBeGreaterThan(conflictCheck);
     expect(deltaAppend).toBeGreaterThan(conflictCheck);
+    expect(migration.match(/DO \$reconcile\$/g) || []).toHaveLength(1);
+    expect(migration).not.toContain("\\d");
+    expect(migration).not.toContain("\\.");
+    expect(migration).toContain("PERFORM set_config('app.erp_sync_delta_apply', 'on', true)");
   });
 
   it("reconciles only the reviewed legacy identity and preserves Auth, profiles, and HR tables", () => {
