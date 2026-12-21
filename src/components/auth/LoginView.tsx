@@ -18,6 +18,7 @@ import {
 } from "@/features/auth/services/managedUserValidation";
 import { useSettings } from "@/hooks/use-settings";
 import { isHostedDeployment } from "@/shared/services/previewAccess";
+import { isFirstAdminAliasUser } from "@/shared/services/erpDefaults";
 import {
   getDefaultPermissionsForRole,
   hasAnyEnabledPermission,
