@@ -3053,7 +3053,7 @@ async function performCloudSync(options?: { manual?: boolean }) {
         // 3. Push durable outbox in bounded delta batches (NEVER full snapshot)
         const pushedEntityTypes = new Set<string>();
         let pushRevision = Math.max(serverRevision, getServerSyncMetadata().revision);
-        let pushFailed: { conflict?: boolean; reason?: string } | null = null;
+        let pushFailed: { conflict?: boolean; retryable?: boolean; reason?: string } | null = null;
 
         while (getOutboxCount() > 0) {
           const batch = getOutboxChanges();
@@ -3232,7 +3232,11 @@ async function performCloudSync(options?: { manual?: boolean }) {
               pushFailed = { conflict: true, reason: "conflict-bootstrap-failed" };
               break;
             }
-            pushFailed = { conflict: pushRes.conflict, reason: pushRes.reason || pushRes.error };
+            pushFailed = {
+              conflict: pushRes.conflict,
+              retryable: Boolean(pushRes.retryable),
+              reason: pushRes.reason || pushRes.error,
+            };
             break;
           }
         }
@@ -3291,16 +3295,23 @@ async function performCloudSync(options?: { manual?: boolean }) {
           };
         }
 
-        if (pushFailed && !didPushDelta) {
+        if (pushFailed) {
           setPendingOfflineChanges(getOutboxCount() > 0 || hasLocalUnsyncedMutation);
           emitSyncStatusChanged();
           return {
             ok: false,
             syncFailed: true,
+            partialSync: didPushDelta,
+            didPush: didPushDelta,
+            retryable: Boolean(pushFailed.retryable),
             conflict: Boolean(pushFailed.conflict),
-            message: pushFailed.conflict
-              ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
-              : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
+            message: pushFailed.retryable
+              ? "هناك جهاز آخر ينفذ المزامنة الآن. احتفظنا بالحركات المتبقية محليًا وسنعيد المحاولة تلقائيًا."
+              : pushFailed.conflict
+                ? "تغيرت قاعدة البيانات أثناء المزامنة. سحبنا أحدث نسخة واحتفظنا بالتعديلات المتعارضة محليًا."
+                : didPushDelta
+                  ? "تم تأكيد بعض الحركات فقط. بقيت حركات أخرى محفوظة محليًا ولم نعلن اكتمال المزامنة."
+                  : "تعذر تأكيد حفظ التغييرات. احتفظنا بها في قائمة المزامنة وسنعيد المحاولة.",
             mode: getAppSyncStatus().mode,
             usersCount: erpStore.getUsers().length,
             employeesCount: (erpStore.getState().employees || []).length,
