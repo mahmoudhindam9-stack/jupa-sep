@@ -276,13 +276,64 @@ function createInMemoryGatewayHarness() {
       if (fnName === "apply_erp_sync_deltas") {
         dbMetrics.supabaseWrites += 1;
         const globalRow = rows.get("global_erp_state");
+        const existingVoucherReferences = new Set(
+          (Array.isArray(globalRow?.state?.vouchers) ? globalRow!.state.vouchers : [])
+            .map((voucher: any) =>
+              String(voucher?.reference_number ?? voucher?.reference ?? "").trim().toLowerCase(),
+            )
+            .filter(Boolean),
+        );
+        const duplicateVoucher = args.p_changes.find((change: any) => {
+          if (change?.entityType !== "vouchers" || change?.operation !== "upsert") return false;
+          const reference = String(
+            change?.payload?.reference_number ?? change?.payload?.reference ?? "",
+          ).trim().toLowerCase();
+          if (!reference || !existingVoucherReferences.has(reference)) return false;
+          const existing = (Array.isArray(globalRow?.state?.vouchers) ? globalRow!.state.vouchers : [])
+            .find((voucher: any) =>
+              String(voucher?.reference_number ?? voucher?.reference ?? "").trim().toLowerCase() === reference,
+            );
+          return String(existing?.id || "") !== String(change?.payload?.id || change?.entityId || "");
+        });
+        if (duplicateVoucher) {
+          const reference = String(
+            duplicateVoucher.payload?.reference_number ?? duplicateVoucher.payload?.reference ?? "",
+          );
+          return new Response(
+            JSON.stringify({
+              code: "23514",
+              message: `ERP_DUPLICATE_VOUCHER_REFERENCE: ${reference}`,
+            }),
+            { status: 400, headers: { "Content-Type": "application/json" } },
+          );
+        }
         const nextRev = Number(globalRow?.state?._syncMeta?.revision || 0) + args.p_changes.length;
         const acceptedIds = args.p_changes.map((c: any) => c.changeId);
         const nowIso = new Date().toISOString();
         const prevState = globalRow?.state || { productionResetEpoch: 0 };
+        const nextState = structuredClone(prevState);
+        for (const change of args.p_changes) {
+          const entityType = String(change?.entityType || "");
+          if (change?.operation === "upsert" && Array.isArray(nextState[entityType])) {
+            const idField = entityType === "accounts" ? "code" : "id";
+            const list = nextState[entityType] as any[];
+            const index = list.findIndex((item) =>
+              String(item?.[idField] ?? item?.id ?? "") === String(change?.entityId || ""),
+            );
+            if (index >= 0) list[index] = { ...list[index], ...(change.payload || {}) };
+            else list.push(change.payload);
+          } else if (change?.operation === "delete" && Array.isArray(nextState[entityType])) {
+            const idField = entityType === "accounts" ? "code" : "id";
+            nextState[entityType] = (nextState[entityType] as any[]).filter(
+              (item) => String(item?.[idField] ?? item?.id ?? "") !== String(change?.entityId || ""),
+            );
+          } else if (change?.operation === "set") {
+            nextState[entityType] = change.payload;
+          }
+        }
         rows.set("global_erp_state", {
           id: "global_erp_state",
-          state: { ...prevState, _syncMeta: { ...(prevState._syncMeta || {}), revision: nextRev } },
+          state: { ...nextState, _syncMeta: { ...(prevState._syncMeta || {}), revision: nextRev } },
           updated_at: nowIso,
         });
         rows.set("erp_sync_delta_log", {
@@ -983,7 +1034,70 @@ describe("Incremental Delta Sync Architecture & Gateway Safeguards", () => {
     expect(harness.dbMetrics.supabaseFullStateReads).toBe(0);
   });
 
-  it("10. fails with 502 and DOES NOT acknowledge outbox if delta-log write fails", async () => {
+  it("10. isolates duplicate voucher references and commits unrelated changes from the same batch", async () => {
+    harness.setAtomicRpcsEnabled(true);
+    harness.seedGlobal({
+      productionResetEpoch: 2,
+      vouchers: [
+        {
+          id: "voucher-already-saved",
+          reference_number: "PV-2026-0082",
+          amount: 200000,
+          deleted: false,
+        },
+      ],
+      treasuryTransactions: [],
+      _syncMeta: { revision: 7, resetEpoch: 2, oldestDeltaRevision: 1, recentIdempotencyKeys: [] },
+    });
+
+    const response = await harness.invokeHandler({
+      method: "POST",
+      url: "/api/sync",
+      headers: { authorization: "Bearer valid-admin-jwt", "x-device-id": "dev-duplicate-voucher" },
+      body: {
+        mode: "delta",
+        deviceId: "dev-duplicate-voucher",
+        clientResetEpoch: 2,
+        baseRevision: "7",
+        changes: [
+          {
+            changeId: "chg-duplicate-voucher",
+            deviceId: "dev-duplicate-voucher",
+            entityType: "vouchers",
+            entityId: "voucher-pending-duplicate",
+            operation: "upsert",
+            // Legacy alias is intentionally covered as well as reference_number.
+            payload: { id: "voucher-pending-duplicate", reference: "PV-2026-0082", amount: 200000 },
+            timestamp: new Date().toISOString(),
+          },
+          {
+            changeId: "chg-valid-treasury-transaction",
+            deviceId: "dev-duplicate-voucher",
+            entityType: "treasuryTransactions",
+            entityId: "treasury-transaction-valid",
+            operation: "upsert",
+            payload: { id: "treasury-transaction-valid", amount: 75, type: "deposit" },
+            timestamp: new Date().toISOString(),
+          },
+        ],
+      },
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.json.ok).toBe(true);
+    expect(response.json.acceptedChangeIds).toContain("chg-valid-treasury-transaction");
+    expect(response.json.rejectedChanges).toEqual([
+      { changeId: "chg-duplicate-voucher", reason: "duplicate-voucher-reference" },
+    ]);
+    expect(response.json.reason).toBe("duplicate-voucher-reference");
+    expect(harness.rows.get("global_erp_state")!.state.vouchers).toHaveLength(1);
+    expect(harness.rows.get("global_erp_state")!.state.treasuryTransactions).toEqual([
+      { id: "treasury-transaction-valid", amount: 75, type: "deposit" },
+    ]);
+    expect(harness.rows.get("global_erp_state")!.state._syncMeta.revision).toBe(8);
+  });
+
+  it("11. fails with 502 and DOES NOT acknowledge outbox if delta-log write fails", async () => {
     harness.setAtomicRpcsEnabled(false);
     harness.seedGlobal({
       productionResetEpoch: 2,
