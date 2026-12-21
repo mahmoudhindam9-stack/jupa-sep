@@ -1374,7 +1374,10 @@ export class ERPStore {
     return this.state;
   }
   getTreasuries() {
-    return (this.state.treasuries || []).filter((t: any) => t && !t.deleted);
+    const deletedTreasuryIds = (this.state as any).deletedEntities?.treasuries || {};
+    return (this.state.treasuries || []).filter(
+      (t: any) => t && !t.deleted && !deletedTreasuryIds[String(t.id || "")],
+    );
   }
   getCurrentBranch() {
     return (
@@ -2929,6 +2932,7 @@ export class ERPStore {
           parent_code: inferredParent,
           balance: resolvedOpeningBalance,
           initial_balance: resolvedOpeningBalance,
+          initial_balance_currency: cleanAccountCurr,
           status: "active",
           currency: cleanAccountCurr,
           system_binding: resolvedType === "bank" ? "bank_account" : "cash_treasury",
@@ -2960,6 +2964,15 @@ export class ERPStore {
       created_at: nowIso,
       updated_at: nowIso,
     };
+    const priorTreasuryDeletionAt = Number((this.state as any).deletedEntities?.treasuries?.[treasury.id] || 0);
+    const priorAccountDeletionAt = finalAccountCode
+      ? Number((this.state as any).deletedEntities?.accounts?.[finalAccountCode] || 0)
+      : 0;
+    if (priorTreasuryDeletionAt > 0) (treasury as any)._syncRestoreAt = Date.now();
+    if (finalAccountCode && priorAccountDeletionAt > 0) {
+      const linkedAccount = this.state.accounts.find((a) => String(a.code) === finalAccountCode);
+      if (linkedAccount) (linkedAccount as any)._syncRestoreAt = Date.now();
+    }
     this.clearEntityDeletion("treasuries", treasury.id);
     if (finalAccountCode) {
       this.clearEntityDeletion("accounts", finalAccountCode);
@@ -4171,8 +4184,29 @@ export class ERPStore {
     (this.state.accounts || []).forEach((acc) => {
       accountMap.set(acc.code, acc);
       const initBal = Number(acc.initial_balance || 0);
-      const prevCurr = String(acc.currency || "USD").toUpperCase();
-      const initCurr = prevCurr === "MULTI" || !prevCurr ? "USD" : prevCurr;
+      const linkedTreasury = (this.state.treasuries || []).find(
+        (treasury: any) => String(treasury?.account_code || "") === String(acc.code),
+      );
+      const linkedTreasuryCurrency = String(linkedTreasury?.currency || "").toUpperCase();
+      const configuredInitialCurrency = String(
+        (acc as any).initial_balance_currency ||
+          (linkedTreasuryCurrency && linkedTreasuryCurrency !== "MULTI"
+            ? linkedTreasuryCurrency
+            : acc.currency || "USD"),
+      ).toUpperCase();
+      const initCurr = configuredInitialCurrency === "MULTI" || !configuredInitialCurrency
+        ? "USD"
+        : configuredInitialCurrency;
+      // Legacy treasury accounts may already be normalized to MULTI. Recover their opening
+      // balance currency from the linked treasury exactly once, then retain it.
+      if (
+        initBal !== 0 &&
+        !(acc as any).initial_balance_currency &&
+        linkedTreasuryCurrency &&
+        linkedTreasuryCurrency !== "MULTI"
+      ) {
+        (acc as any).initial_balance_currency = linkedTreasuryCurrency;
+      }
       balanceMap[acc.code] = initBal;
       currencyBalanceMap[acc.code] = {};
       if (initBal !== 0) {
