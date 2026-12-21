@@ -4149,6 +4149,128 @@ export class ERPStore {
       message: "تم حذف الحساب نهائياً من شجرة الحسابات بنجاح!",
     };
   }
+  /**
+   * Removes confirmed test-only opening balances imported into the legacy chart.
+   * It intentionally keeps every current voucher and all custody, loan, payroll,
+   * treasury, sales and operational journal movements.
+   */
+  cleanLegacyFinancialOpeningBalances(options?: { save?: boolean }) {
+    const targetAccountCodes = new Set([
+      "13010145", // explicit test treasury
+      "13010156", // legacy treasury opening balance; current voucher movements stay
+      "13010166", // legacy treasury opening balance; current voucher movements stay
+      "13010176", // active treasury: remove only its legacy opening balance
+      "13010186", // archived treasury with no current voucher movements
+      "13010196", // active treasury: remove only its legacy opening balance
+      "43020300", // legacy revenue opening balance; current voucher revenue stays
+    ]);
+    const testOpeningJournalIds = new Set([
+      "je-1797431187797-e3yq", // أول المدة
+      "je-1797431212341-t320", // تعديل رصيد أول المدة
+      "je-1797431243862-u8qb", // صفر تجريبي
+      "je-1797431262574-butc", // صفر تجريبي
+      "je-1797431272098-slzz", // صفر تجريبي
+      "je-1797431347159-yd4l", // أول المدة
+    ]);
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    let accountsReset = 0;
+    let treasuriesReset = 0;
+    let journalEntriesRemoved = 0;
+
+    if (!Array.isArray(this.state.accounts)) this.state.accounts = [];
+    this.state.accounts = this.state.accounts.map((account: any) => {
+      if (!targetAccountCodes.has(String(account?.code || ""))) return account;
+      const hasOpening =
+        Number(account?.initial_balance || 0) !== 0 ||
+        Number(account?.opening_balance || 0) !== 0 ||
+        Number(account?.initialBalance || 0) !== 0;
+      if (!hasOpening) return account;
+      accountsReset += 1;
+      return {
+        ...account,
+        initial_balance: 0,
+        opening_balance: 0,
+        initialBalance: 0,
+        updated_at: nowIso,
+      };
+    });
+
+    if (Array.isArray(this.state.treasuries)) {
+      this.state.treasuries = this.state.treasuries.map((treasury: any) => {
+        const code = String(treasury?.account_code || "").trim();
+        if (!targetAccountCodes.has(code)) return treasury;
+        const hadOpening =
+          Number(treasury?.opening_balance || 0) !== 0 ||
+          (Array.isArray(treasury?.containers) &&
+            treasury.containers.some((container: any) =>
+              Number(container?.opening_balance || 0) !== 0 ||
+              Number(container?.initial_balance || 0) !== 0,
+            ));
+        if (!hadOpening) return treasury;
+        treasuriesReset += 1;
+        return {
+          ...treasury,
+          opening_balance: 0,
+          containers: Array.isArray(treasury.containers)
+            ? treasury.containers.map((container: any) => ({
+                ...container,
+                opening_balance: 0,
+                initial_balance: 0,
+              }))
+            : treasury.containers,
+          updated_at: nowIso,
+        };
+      });
+    }
+
+    const currentJournalEntries = Array.isArray(this.state.journalEntries)
+      ? this.state.journalEntries
+      : [];
+    const removedJournalIds = currentJournalEntries
+      .filter((entry: any) => testOpeningJournalIds.has(String(entry?.id || "")))
+      .map((entry: any) => String(entry.id));
+    if (removedJournalIds.length > 0) {
+      for (const id of removedJournalIds) {
+        this.recordEntityDeletion("journalEntries", id, nowMs);
+      }
+      const deletedJournalEntries = new Set<string>(
+        Array.isArray((this.state as any).deletedJournalEntries)
+          ? (this.state as any).deletedJournalEntries.map((id: any) => String(id))
+          : [],
+      );
+      removedJournalIds.forEach((id) => deletedJournalEntries.add(id));
+      (this.state as any).deletedJournalEntries = Array.from(deletedJournalEntries);
+      this.state.journalEntries = currentJournalEntries.filter(
+        (entry: any) => !testOpeningJournalIds.has(String(entry?.id || "")),
+      );
+      journalEntriesRemoved = removedJournalIds.length;
+    }
+
+    const changed =
+      accountsReset > 0 || treasuriesReset > 0 || journalEntriesRemoved > 0;
+    if (changed) {
+      this.recalculateAccountBalances();
+      this.logAction(
+        "ADMIN",
+        "تنظيف الأرصدة الافتتاحية التجريبية",
+        `تم تصفير الأرصدة الافتتاحية القديمة لعدد ${accountsReset} حساب و${treasuriesReset} خزينة، وحذف ${journalEntriesRemoved} قيود افتتاحية تجريبية فقط. تم الاحتفاظ بالسندات والحركات التشغيلية الحالية.`,
+        "UPDATE",
+      );
+      if (options?.save !== false) {
+        this.saveState();
+        this.notify();
+      }
+    }
+
+    return {
+      changed,
+      accountsReset,
+      treasuriesReset,
+      journalEntriesRemoved,
+    };
+  }
+
   recalculateAccountBalances() {
     this.enrichJournalEntriesWithDetails();
     const allJournalLines: any[] = [];
