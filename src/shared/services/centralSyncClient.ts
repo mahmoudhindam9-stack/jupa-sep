@@ -1192,8 +1192,8 @@ export async function pushDeltasViaCentralSyncGateway(params: {
     syncMetrics.deltaPushRequests += 1;
     syncMetrics.lastUpdatedAt = new Date().toISOString();
 
-    if (resp.status === 404 || resp.status === 503) {
-      return { ok: false, gatewayUnavailable: true, error: `gateway-http-${resp.status}` };
+    if (resp.status === 404) {
+      return { ok: false, gatewayUnavailable: true, error: "gateway-http-404" };
     }
     const text = await resp.text().catch(() => "");
     syncMetrics.bytesDownloaded += measureUtf8Bytes(text);
@@ -1224,8 +1224,9 @@ export async function pushDeltasViaCentralSyncGateway(params: {
     recordOutboxError(sentIds, errorMsg);
     return {
       ok: false,
+      gatewayUnavailable: resp.status === 503,
       conflict: resp.status === 409 || Boolean(data?.conflict),
-      retryable: resp.status === 429 || Boolean(data?.retryable),
+      retryable: resp.status === 408 || resp.status === 425 || resp.status === 429 || resp.status >= 500 || Boolean(data?.retryable),
       requiresBootstrap: Boolean(data?.requiresBootstrap),
       conflicts: Array.isArray(data?.conflicts) ? data.conflicts : [],
       rejectedChanges: Array.isArray(data?.rejectedChanges) ? data.rejectedChanges : [],
