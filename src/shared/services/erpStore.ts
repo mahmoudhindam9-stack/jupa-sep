@@ -2918,6 +2918,9 @@ export class ERPStore {
       finalAccountCode = this.getNextTreasuryAccountCode(resolvedType);
     }
 
+    const priorAccountDeletionAt = finalAccountCode
+      ? Number((this.state as any).deletedEntities?.accounts?.[finalAccountCode] || 0)
+      : 0;
     if (finalAccountCode) {
       const existingAcc = this.state.accounts.find((a) => String(a.code) === finalAccountCode);
       if (!existingAcc) {
@@ -2933,6 +2936,7 @@ export class ERPStore {
           balance: resolvedOpeningBalance,
           initial_balance: resolvedOpeningBalance,
           initial_balance_currency: cleanAccountCurr,
+          ...(priorAccountDeletionAt > 0 ? { _syncRestoreAt: Date.now() } : {}),
           status: "active",
           currency: cleanAccountCurr,
           system_binding: resolvedType === "bank" ? "bank_account" : "cash_treasury",
@@ -2965,9 +2969,6 @@ export class ERPStore {
       updated_at: nowIso,
     };
     const priorTreasuryDeletionAt = Number((this.state as any).deletedEntities?.treasuries?.[treasury.id] || 0);
-    const priorAccountDeletionAt = finalAccountCode
-      ? Number((this.state as any).deletedEntities?.accounts?.[finalAccountCode] || 0)
-      : 0;
     if (priorTreasuryDeletionAt > 0) (treasury as any)._syncRestoreAt = Date.now();
     if (finalAccountCode && priorAccountDeletionAt > 0) {
       const linkedAccount = this.state.accounts.find((a) => String(a.code) === finalAccountCode);
