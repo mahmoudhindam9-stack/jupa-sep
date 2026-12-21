@@ -2377,8 +2377,31 @@ describe("financial restore tombstone reconciliation", () => {
         deletedEntities: { vouchers: {}, treasuryTransactions: {} },
       };
 
+      // Old delete requests may still exist in a local outbox. The restore marker
+      // is newer, so those obsolete operations must be acknowledged and not replayed.
+      enqueueOutboxChanges([
+        {
+          changeId: "chg-stale-voucher-delete",
+          deviceId: "offline-device",
+          entityType: "vouchers",
+          entityId: "voucher-restored-1",
+          operation: "delete",
+          payload: { deletedAt: oldDeleteAt },
+          timestamp: new Date(oldDeleteAt).toISOString(),
+        },
+        {
+          changeId: "chg-stale-transaction-delete",
+          deviceId: "offline-device",
+          entityType: "treasuryTransactions",
+          entityId: "transaction-restored-1",
+          operation: "delete",
+          payload: { deletedAt: oldDeleteAt },
+          timestamp: new Date(oldDeleteAt).toISOString(),
+        },
+      ]);
+
       // The local fingerprint baseline reflects the old cloud rows, while this
-      // device has only stale tombstones and no durable delete operation.
+      // device has only stale tombstones and no durable newer delete.
       markSnapshotBaselineSynced({
         ...snapshot,
         vouchers: [...snapshot.vouchers],
