@@ -3731,6 +3731,12 @@ async function performCloudSync(options?: { manual?: boolean }) {
               break;
             }
           } else {
+            const rejectedChanges = Array.isArray(pushRes.rejectedChanges) ? pushRes.rejectedChanges : [];
+            for (const rejected of rejectedChanges) {
+              if (String(rejected?.reason || "") !== "duplicate-voucher-reference") continue;
+              const changeId = String(rejected?.changeId || "");
+              if (changeId) deferredDuplicateVoucherChangeIds.add(changeId);
+            }
             if (pushRes.requiresBootstrap) {
               const reboot = await bootstrapViaCentralSyncGateway({
                 accessToken: session.access_token,
