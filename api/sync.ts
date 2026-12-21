@@ -1393,8 +1393,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
-  // Profile email changes use the same authenticated PostgREST/RLS request, but
-  // the browser sends it only to Vercel rather than contacting Supabase directly.
+  // Profile email mirrors are updated through a narrowly-scoped SECURITY DEFINER RPC.
+  // Direct UPDATE on public.profiles remains revoked for browser/authenticated roles.
   if (body.mode === "profile_email") {
     const userId = String(body.userId || "").trim();
     const email = String(body.email || "").trim().toLowerCase();
@@ -1405,33 +1405,33 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       sendJson(res, 400, { ok: false, error: "invalid-profile-email-update", serverTime });
       return;
     }
-    try {
-      const profileQuery = new URLSearchParams({
-        id: `eq.${userId}`,
-        select: "id,email,updated_at",
+
+    const emailRpc = await callSupabaseRpc(
+      supabaseUrl,
+      anonKey,
+      bearer,
+      "update_managed_user_profile_email",
+      { p_user_id: userId, p_email: email },
+    );
+    if (!emailRpc.ok) {
+      const status = emailRpc.status === 401 || emailRpc.status === 403 ? emailRpc.status : 502;
+      console.error("[SyncGateway] Profile email RPC failed:", emailRpc.error);
+      sendJson(res, status, {
+        ok: false,
+        error: emailRpc.error || "PROFILE_EMAIL_UPDATE_FAILED",
+        serverTime,
       });
-      const profileResp = await fetch(`${supabaseUrl}/rest/v1/profiles?${profileQuery.toString()}`, {
-        method: "PATCH",
-        headers: buildSupabaseHeaders(anonKey, bearer, { Prefer: "return=representation" }),
-        body: JSON.stringify({ email, updated_at: serverTime }),
-      });
-      const profileText = await profileResp.text().catch(() => "");
-      if (!profileResp.ok) {
-        console.error("[SyncGateway] Profile email update failed:", profileText.slice(0, 240));
-        sendJson(res, 502, { ok: false, error: `PROFILE_EMAIL_UPDATE_${profileResp.status}`, serverTime });
-        return;
-      }
-      const rows = profileText ? JSON.parse(profileText) : [];
-      const updatedProfile = Array.isArray(rows) ? rows[0] || null : null;
-      if (!updatedProfile?.id) {
-        sendJson(res, 409, { ok: false, error: "profile-email-update-not-confirmed", serverTime });
-        return;
-      }
-      sendJson(res, 200, { ok: true, data: updatedProfile, serverTime });
-    } catch (error: any) {
-      console.error("[SyncGateway] Profile email update exception:", error?.message || error);
-      sendJson(res, 502, { ok: false, error: "profile-email-update-failed", serverTime });
+      return;
     }
+
+    const updatedProfile = emailRpc.data && typeof emailRpc.data === "object"
+      ? emailRpc.data
+      : null;
+    if (!updatedProfile?.id || String(updatedProfile.id) !== userId) {
+      sendJson(res, 409, { ok: false, error: "profile-email-update-not-confirmed", serverTime });
+      return;
+    }
+    sendJson(res, 200, { ok: true, data: updatedProfile, serverTime });
     return;
   }
 
