@@ -99,6 +99,24 @@ describe("Bidirectional Multi-Device Sync & Deletion Tombstones", () => {
     expect(mergedAccounts).toHaveLength(0);
   });
 
+  it("backfills a missing tombstone for legacy soft-deleted treasury rows before returning active safes", () => {
+    const state = erpStore.getDefaultState() as any;
+    const legacyDeletedTreasury = {
+      ...state.treasuries[0],
+      id: "tr-legacy-soft-deleted",
+      deleted: true,
+      updated_at: new Date(Date.now() - 60_000).toISOString(),
+    };
+    state.treasuries = [legacyDeletedTreasury];
+    state.deletedEntities = { treasuries: {}, accounts: {} };
+    localStorage.setItem("erp_store_state", JSON.stringify(state));
+
+    erpStore.state = erpStore.loadState();
+    expect((erpStore.state as any).deletedEntities.treasuries[legacyDeletedTreasury.id]).toBeGreaterThan(0);
+    expect(erpStore.state.treasuries.some((treasury) => treasury.id === legacyDeletedTreasury.id)).toBe(true);
+    expect(erpStore.getTreasuries().some((treasury) => treasury.id === legacyDeletedTreasury.id)).toBe(false);
+  });
+
   it("keeps a deleted treasury deleted when pulling stale DB state, persists the deletion tombstone, survives reload, and deletes it on Device B", () => {
     const oldIso = new Date(Date.now() - 60_000).toISOString();
     const created = erpStore.addTreasury({
