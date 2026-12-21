@@ -4218,7 +4218,7 @@ export class ERPStore {
             ? linkedTreasuryCurrency
             : String(acc.currency || "USD").trim().toUpperCase();
       if (
-        !savedInitialCurrency &&
+        (!savedInitialCurrency || savedInitialCurrency === "MULTI") &&
         linkedTreasuryCurrency &&
         linkedTreasuryCurrency !== "MULTI"
       ) {
