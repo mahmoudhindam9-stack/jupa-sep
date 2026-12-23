@@ -844,9 +844,9 @@ describe("Centralized App-Only Updater & HMAC Manifest Security", () => {
       stop();
 
       expect(calls.some((c) => c === "POST /api/app-update/apply")).toBe(true);
-      expect(notifications).toHaveLength(1);
-      expect(notifications[0].status).toBe("updated");
-      expect(notifications[0].portableNote).toContain("Portable EXE");
+      expect(notifications.map((item) => item.status)).toEqual(["deferred", "updated"]);
+      expect(notifications[0].message).toContain("تأجيل تطبيقه حتى اكتمال مزامنة");
+      expect(notifications[1].portableNote).toContain("Portable EXE");
     } finally {
       Object.defineProperty(window, "location", {
         configurable: true,
