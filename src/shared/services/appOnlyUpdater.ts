@@ -859,6 +859,7 @@ export function startAppOnlyUpdateLifecycle(options: {
   let inFlight = false;
   let envInfo: UpdateRuntimeEnvironment | null = null;
   let lastNotifiedBuildId = "";
+  let lastDeferredNotifiedBuildId = "";
   let deferredCheckNeeded = false;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let initTimer: ReturnType<typeof setTimeout> | null = null;
@@ -943,14 +944,27 @@ export function startAppOnlyUpdateLifecycle(options: {
         const safe = isSafeToApplyUpdate(safetyContext);
         if (!safe.safe) {
           deferredCheckNeeded = true;
+          const deferredMessage = `${reason}:${safe.reason}`;
           emitUpdateStatus("deferred", {
             version: manifest.version,
             buildId: manifest.buildId,
-            message: `${reason}:${safe.reason}`,
+            message: deferredMessage,
           });
+          if (lastDeferredNotifiedBuildId !== manifest.buildId) {
+            lastDeferredNotifiedBuildId = manifest.buildId;
+            const waitingForSync = safe.reason === "pending-sync-outbox";
+            options.onNotify?.({
+              status: "deferred",
+              version: manifest.version,
+              message: waitingForSync
+                ? `التحديث v${manifest.version} جاهز، لكن تم تأجيل تطبيقه حتى اكتمال مزامنة التغييرات المحلية.`
+                : `التحديث v${manifest.version} جاهز، وتم تأجيل تطبيقه مؤقتًا لحماية عملية جارية أو مسودة غير محفوظة.`,
+            });
+          }
           return;
         }
         deferredCheckNeeded = false;
+        lastDeferredNotifiedBuildId = "";
         const applied = await stageAndApplyAppOnlyUpdate({
           manifest,
           currentRuntimeVersion: envInfo.currentRuntimeVersion,
