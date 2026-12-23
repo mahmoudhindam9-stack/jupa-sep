@@ -15,6 +15,11 @@ on:
       - "api/updates.ts"
       - ".github/workflows/publish-app-only-update.yml"
   workflow_dispatch:
+  workflow_run:
+    workflows:
+      - Manual Version & GitHub Release
+    types:
+      - completed
 
 permissions:
   contents: read
@@ -25,6 +30,7 @@ concurrency:
 
 jobs:
   publish-app-only:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
