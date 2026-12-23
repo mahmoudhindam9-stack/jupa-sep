@@ -1,15 +1,16 @@
 name: Build Standalone Windows EXE
 
 on:
+  # Build full desktop installers only for an explicit request, a version tag,
+  # or after the manual release workflow succeeds. Ordinary source commits use
+  # the signed app-only updater and do not build/publish a new EXE.
   workflow_dispatch:
   push:
-    branches:
-      - main
     tags:
       - "v*"
   workflow_run:
     workflows:
-      - Auto Version & GitHub Release on Push
+      - Manual Version & GitHub Release
     types:
       - completed
 
