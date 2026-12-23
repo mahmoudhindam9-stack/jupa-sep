@@ -707,6 +707,14 @@ function RootComponent() {
           });
           return;
         }
+        if (info.status === "deferred") {
+          toast.warning(info.message, {
+            description:
+              "سيُعاد فحص التحديث تلقائيًا بعد اكتمال المزامنة وحفظ العمليات الجارية. لم يتم حذف أي بيانات معلقة.",
+            duration: 15000,
+          });
+          return;
+        }
         if (info.status === "updated" || info.status === "available") {
           toast.info(info.message, {
             description: info.portableNote,
