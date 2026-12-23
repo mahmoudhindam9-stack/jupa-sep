@@ -462,6 +462,11 @@ export function TreasuryManagementView() {
     [erpState.treasuryTransactions],
   );
 
+  const usd2026Imported = useMemo(
+    () => erpStore.hasUsdTreasury2026Import(),
+    [erpState.treasuryTransactions],
+  );
+
   const handleImportSsp2026 = () => {
     try {
       const result = erpStore.importSspTreasury2026Movements();
@@ -475,6 +480,27 @@ export function TreasuryManagementView() {
     } catch (err: any) {
       toast({
         title: "تعذر دمج حركات السوداني 2026",
+        description: err?.message || "حدث خطأ غير متوقع.",
+        variant: "destructive",
+      });
+    }
+  };
+
+  const handleImportUsd2026 = () => {
+    try {
+      const result = erpStore.importUsdTreasury2026Movements();
+      setErpState({ ...erpStore.getState() });
+      const fmt = (n: number) =>
+        n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      toast({
+        title: result.applied
+          ? "تم دمج حركات خزينة الدولار 2026 بنجاح"
+          : "حركات الدولار 2026 مدمجة مسبقاً",
+        description: `العدد: ${result.insertedCount.toLocaleString()} حركة جديدة (وارد: ${fmt(result.totalIn)} USD | منصرف: ${fmt(result.totalOut)} USD | الصافي الفعلي للصفوف: ${fmt(result.netBalanceDelta)} USD — ملاحظة: خلية الترويسة L4 في الشيت تحمل 501.00 وتختلف عن مجموع الصفوف الفعلي) — بدون ربط بدليل الحسابات.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: "تعذر دمج حركات الدولار 2026",
         description: err?.message || "حدث خطأ غير متوقع.",
         variant: "destructive",
       });
@@ -509,6 +535,24 @@ export function TreasuryManagementView() {
                 >
                   <Layers size={14} />
                   <span>دمج حركات السوداني 2026 (غير مربوطة)</span>
+                </Button>
+              )}
+              {usd2026Imported ? (
+                <Badge
+                  variant="outline"
+                  className="border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 text-[11px] font-bold py-1.5 px-2.5"
+                >
+                  ✓ تم دمج حركات الدولار 2026 (26,461.97 USD)
+                </Badge>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleImportUsd2026}
+                  className="border-blue-400 text-blue-800 hover:bg-blue-50 dark:border-blue-700 dark:text-blue-300 dark:hover:bg-blue-950/50 font-bold text-xs rounded-xl gap-1.5 cursor-pointer"
+                >
+                  <Layers size={14} />
+                  <span>دمج حركات الدولار 2026 (غير مربوطة)</span>
                 </Button>
               )}
               <Button

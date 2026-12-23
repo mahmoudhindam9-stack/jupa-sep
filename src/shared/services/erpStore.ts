@@ -120,6 +120,11 @@ import {
   mergeSspTreasury2026IntoState,
   type SspTreasury2026ImportResult,
 } from "./sspTreasury2026Importer";
+import {
+  hasUsdTreasury2026Import,
+  mergeUsdTreasury2026IntoState,
+  type UsdTreasury2026ImportResult,
+} from "./usdTreasury2026Importer";
 
 export const PRODUCTION_GOLIVE_RESET_FLAG = "production_golive_reset_2026_12_06";
 export const PRODUCTION_GOLIVE_RESET_EPOCH = 1796572800000; // 2026-12-06T16:00:00.000Z
@@ -1408,6 +1413,23 @@ export class ERPStore {
         this.state.currentUser || "SYSTEM",
         "دمج حركات خزينة السوداني 2026 (غير مربوطة بالحسابات)",
         `تم دمج ${result.insertedCount} حركة (وارد: ${result.totalIn.toLocaleString()} SSP | منصرف: ${result.totalOut.toLocaleString()} SSP | صافي مطابق للإكسل: ${result.netBalanceDelta.toLocaleString()} SSP) في ${result.treasuryName} دون ربطها بدليل الحسابات.`,
+        "TREASURY_IMPORT",
+      );
+    }
+    return result;
+  }
+  hasUsdTreasury2026Import(): boolean {
+    return hasUsdTreasury2026Import(this.state);
+  }
+  importUsdTreasury2026Movements(): UsdTreasury2026ImportResult {
+    const result = mergeUsdTreasury2026IntoState(this.state);
+    if (result.applied) {
+      this.recalculateAccountBalances();
+      this.saveState();
+      this.logAction(
+        this.state.currentUser || "SYSTEM",
+        "دمج حركات خزينة الدولار 2026 (غير مربوطة بالحسابات)",
+        `تم دمج ${result.insertedCount} حركة (وارد: ${result.totalIn.toLocaleString("en-US", { maximumFractionDigits: 2 })} USD | منصرف: ${result.totalOut.toLocaleString("en-US", { maximumFractionDigits: 2 })} USD | الصافي الفعلي للصفوف: ${result.netBalanceDelta.toLocaleString("en-US", { maximumFractionDigits: 2 })} USD) في ${result.treasuryName} دون ربطها بدليل الحسابات.`,
         "TREASURY_IMPORT",
       );
     }

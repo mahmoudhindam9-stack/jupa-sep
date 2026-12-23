@@ -1034,7 +1034,12 @@ export function printRawHtml(
   htmlContent: string,
   titleOrOptions?:
     | string
-    | { title?: string; forceLang?: AppLanguage; disableLetterhead?: boolean },
+    | {
+        title?: string;
+        forceLang?: AppLanguage;
+        disableLetterhead?: boolean;
+        colorMode?: "bw" | "color";
+      },
 ): boolean {
   if (typeof window === "undefined" || typeof document === "undefined") return false;
 
@@ -1043,6 +1048,8 @@ export function printRawHtml(
     const forceLang = typeof titleOrOptions === "object" ? titleOrOptions?.forceLang : undefined;
     const disableLetterhead =
       typeof titleOrOptions === "object" ? Boolean(titleOrOptions?.disableLetterhead) : false;
+    const initialColorMode =
+      typeof titleOrOptions === "object" ? titleOrOptions?.colorMode : undefined;
     const effectiveLang: AppLanguage = forceLang || translator.getLanguage() || "ar";
     const isEn = effectiveLang === "en";
 
@@ -1052,10 +1059,14 @@ export function printRawHtml(
 
     const isContract = isContractDocumentHtml(localizedBaseHtml);
     let letterheadEnabled = isContract && !disableLetterhead;
-    const buildRenderedHtml = () =>
-      applyMonochromePrintStyleToHtml(
-        applyDefaultLetterheadToHtml(localizedBaseHtml, { enabled: letterheadEnabled }),
-      );
+    let colorModeEnabled = isContract && initialColorMode === "color";
+    const buildRenderedHtml = () => {
+      const withLetterhead = applyDefaultLetterheadToHtml(localizedBaseHtml, {
+        enabled: letterheadEnabled,
+        monochrome: !colorModeEnabled,
+      });
+      return colorModeEnabled ? withLetterhead : applyMonochromePrintStyleToHtml(withLetterhead);
+    };
 
     let renderedHtml = buildRenderedHtml();
 
@@ -1085,23 +1096,43 @@ export function printRawHtml(
     toolbar.style.cssText =
       "display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:12px 20px;background:#0f172a;color:#f8fafc;border-bottom:1px solid #334155;box-shadow:0 4px 12px rgba(0,0,0,0.25);";
 
+    const getSubtitleText = () => {
+      if (isContract) {
+        if (colorModeEnabled) {
+          return isEn
+            ? letterheadEnabled
+              ? "Live Contract Preview — Premium Color Edition with Official Letterhead"
+              : "Live Contract Preview — Premium Color Edition (No Letterhead)"
+            : letterheadEnabled
+              ? "معاينة حية للعقد — ألوان رسمية فاخرة بالورقة الرسمية للعقود"
+              : "معاينة حية للعقد — ألوان رسمية فاخرة (بدون ترويسة)";
+        }
+        return isEn
+          ? letterheadEnabled
+            ? "Live Contract Preview — B&W Official Letterhead Ready"
+            : "Live Contract Preview — B&W Plain Paper (No Letterhead)"
+          : letterheadEnabled
+            ? "معاينة حية للعقد — أبيض وأسود بالورقة الرسمية للعقود"
+            : "معاينة حية للعقد — أبيض وأسود (بدون ترويسة)";
+      }
+      return isEn
+        ? "Live B&W Print Preview — Clean Paper Without Header/Footer"
+        : "معاينة حية للطباعة أبيض وأسود — بدون هيدر أو فوتر";
+    };
+
     const titleWrap = document.createElement("div");
     titleWrap.style.cssText = "display:flex;align-items:center;gap:10px;";
     titleWrap.innerHTML = `
       <span style="display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;background:#10b981;color:#fff;font-size:18px;font-weight:900;">🖨️</span>
       <div>
         <div style="font-size:14px;font-weight:800;color:#fff;">${escapeHtml(docTitle)}</div>
-        <div style="font-size:11px;color:#94a3b8;">${
-          isContract
-            ? isEn
-              ? "Live Contract Preview — B&W Official Letterhead Ready"
-              : "معاينة حية للعقد — أبيض وأسود بالورقة الرسمية للعقود"
-            : isEn
-              ? "Live B&W Print Preview — Clean Paper Without Header/Footer"
-              : "معاينة حية للطباعة أبيض وأسود — بدون هيدر أو فوتر"
-        }</div>
+        <div id="erp-print-preview-subtitle" style="font-size:11px;color:#94a3b8;">${escapeHtml(getSubtitleText())}</div>
       </div>
     `;
+    const syncSubtitle = () => {
+      const sub = titleWrap.querySelector("#erp-print-preview-subtitle");
+      if (sub) sub.textContent = getSubtitleText();
+    };
 
     const actionsWrap = document.createElement("div");
     actionsWrap.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap;";
@@ -1125,6 +1156,23 @@ export function printRawHtml(
     };
     syncLetterheadBtn();
 
+    const colorModeBtn = document.createElement("button");
+    colorModeBtn.type = "button";
+    colorModeBtn.id = "erp-contract-color-toggle-btn";
+    const syncColorModeBtn = () => {
+      colorModeBtn.style.cssText = colorModeEnabled
+        ? `${btnStyleBase}background:#0e2744;color:#fef3c7;border:1.5px solid #c5a048;box-shadow:0 2px 10px rgba(197,160,72,0.35);`
+        : `${btnStyleBase}background:#1e293b;color:#cbd5e1;border:1px solid #475569;`;
+      colorModeBtn.innerHTML = colorModeEnabled
+        ? isEn
+          ? "🎨 Style: Premium Color"
+          : "🎨 الطباعة: ألوان رسمية فاخرة"
+        : isEn
+          ? "🎨 Style: Black & White"
+          : "🎨 الطباعة: أبيض وأسود";
+    };
+    syncColorModeBtn();
+
     const printBtn = document.createElement("button");
     printBtn.type = "button";
     printBtn.style.cssText = `${btnStyleBase}background:#10b981;color:#ffffff;box-shadow:0 2px 8px rgba(16,185,129,0.35);`;
@@ -1147,6 +1195,7 @@ export function printRawHtml(
 
     if (isContract) {
       actionsWrap.appendChild(letterheadBtn);
+      actionsWrap.appendChild(colorModeBtn);
     }
     actionsWrap.appendChild(printBtn);
     actionsWrap.appendChild(popupBtn);
@@ -1205,6 +1254,14 @@ export function printRawHtml(
     letterheadBtn.onclick = () => {
       letterheadEnabled = !letterheadEnabled;
       syncLetterheadBtn();
+      syncSubtitle();
+      writeIframeContent();
+    };
+
+    colorModeBtn.onclick = () => {
+      colorModeEnabled = !colorModeEnabled;
+      syncColorModeBtn();
+      syncSubtitle();
       writeIframeContent();
     };
 

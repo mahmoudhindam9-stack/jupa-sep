@@ -96,6 +96,8 @@ export function preloadDefaultLetterheadDataUrl(): Promise<string | null> {
 
 export interface ApplyLetterheadOptions {
   enabled?: boolean;
+  /** When false, preserves full colors (e.g. Premium Color contract printing). Defaults to true (B&W). */
+  monochrome?: boolean;
   letterheadUrl?: string;
   headerUrl?: string;
   footerUrl?: string;
@@ -238,40 +240,45 @@ export function applyDefaultLetterheadToHtml(
 
   const isContract = isContractDocumentHtml(rawHtml);
   const enabled = options.enabled !== undefined ? options.enabled : isContract;
+  const monochrome = options.monochrome !== undefined ? options.monochrome : true;
   const hasNativeLetterhead = /data-erp-letterhead-applied\s*=\s*["']true["']/i.test(rawHtml);
+
+  const setColorModeAttr = (html: string): string => {
+    const modeValue = monochrome ? "bw" : "color";
+    if (/data-erp-color-mode\s*=\s*["'][^"']*["']/i.test(html)) {
+      return html.replace(
+        /data-erp-color-mode\s*=\s*["'][^"']*["']/i,
+        `data-erp-color-mode="${modeValue}"`,
+      );
+    }
+    if (/<html([^>]*)>/i.test(html)) {
+      return html.replace(/<html([^>]*)>/i, `<html$1 data-erp-color-mode="${modeValue}">`);
+    }
+    return html;
+  };
+
+  const finalizeColorMode = (html: string): string => {
+    const withAttr = setColorModeAttr(html);
+    return monochrome ? applyMonochromePrintStyleToHtml(withAttr) : withAttr;
+  };
 
   if (!enabled) {
     let output = rawHtml;
     if (hasNativeLetterhead || /erp-lh-|erp-letterhead-/i.test(rawHtml)) {
       const disableCss = `<style id="erp-letterhead-disabled-override">
-.erp-letterhead-bg, .erp-letterhead-page-img, .erp-lh-print-header, .erp-lh-print-footer, .erp-lh-screen-header, .erp-lh-screen-footer { display: none !important; }
+.erp-letterhead-bg, .erp-letterhead-page-img, .erp-letterhead-footer-img, .erp-lh-print-header, .erp-lh-print-footer, .erp-lh-screen-header, .erp-lh-screen-footer { display: none !important; }
 .contract-page { background: #ffffff !important; background-image: none !important; }
 </style>`;
       output = /<\/head>/i.test(output)
         ? output.replace(/<\/head>/i, `${disableCss}\n</head>`)
         : `${disableCss}\n${output}`;
     }
-    return applyMonochromePrintStyleToHtml(output);
+    return finalizeColorMode(output);
   }
 
   const fullPageUrl = escapeAttr(
     options.letterheadUrl || resolveDefaultLetterheadUrl(DEFAULT_PRINT_LETTERHEAD_PATH),
   );
-
-  // If the document natively renders per-page letterhead (e.g. 4-page official Rent Agreement),
-  // refresh its relative src with the resolved (possibly data: URI) URL and return.
-  if (hasNativeLetterhead) {
-    return applyMonochromePrintStyleToHtml(
-      rawHtml.replace(
-        new RegExp(
-          `(${DEFAULT_PRINT_LETTERHEAD_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
-          "g",
-        ),
-        fullPageUrl,
-      ),
-    );
-  }
-
   const headerUrl = escapeAttr(
     options.headerUrl || resolveDefaultLetterheadUrl(DEFAULT_LETTERHEAD_HEADER_PATH),
   );
@@ -279,13 +286,41 @@ export function applyDefaultLetterheadToHtml(
     options.footerUrl || resolveDefaultLetterheadUrl(DEFAULT_LETTERHEAD_FOOTER_PATH),
   );
 
+  // If the document natively renders per-page letterhead (e.g. 4-page official Rent Agreement),
+  // refresh its relative src URLs with resolved (possibly data: URI) URLs and apply color mode.
+  if (hasNativeLetterhead) {
+    const refreshed = rawHtml
+      .replace(
+        new RegExp(
+          `(${DEFAULT_PRINT_LETTERHEAD_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
+          "g",
+        ),
+        fullPageUrl,
+      )
+      .replace(
+        new RegExp(
+          `(${DEFAULT_LETTERHEAD_HEADER_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
+          "g",
+        ),
+        headerUrl,
+      )
+      .replace(
+        new RegExp(
+          `(${DEFAULT_LETTERHEAD_FOOTER_PATH.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`,
+          "g",
+        ),
+        footerUrl,
+      );
+    return finalizeColorMode(refreshed);
+  }
+
   const isLandscape = /@page\s*\{[^}]*\blandscape\b/i.test(rawHtml);
   const pageWidthMm = isLandscape ? "297mm" : "210mm";
   const pageMinHeightMm = isLandscape ? "210mm" : "297mm";
   const printHeaderHeightMm = isLandscape ? "24mm" : "33mm";
-  const printFooterHeightMm = isLandscape ? "15mm" : "19.5mm";
+  const printFooterHeightMm = isLandscape ? "17mm" : "25mm";
   const printTopSpacerMm = isLandscape ? "26mm" : "35.5mm";
-  const printBottomSpacerMm = isLandscape ? "17mm" : "21.5mm";
+  const printBottomSpacerMm = isLandscape ? "19mm" : "27mm";
   const sidePadMm = isLandscape ? "10mm" : "11mm";
 
   const letterheadStyle = `<style id="erp-default-letterhead-style">
@@ -471,8 +506,8 @@ body table.erp-letterhead-frame > tbody > tr > td.erp-lh-body-cell {
   .erp-lh-print-footer img {
     width: 100% !important;
     height: 100% !important;
-    object-fit: cover !important;
-    object-position: bottom left !important;
+    object-fit: contain !important;
+    object-position: bottom center !important;
     display: block !important;
   }
   .erp-letterhead-sheet {
@@ -528,10 +563,10 @@ body table.erp-letterhead-frame > tbody > tr > td.erp-lh-body-cell {
     const beforeBody = output.slice(0, bodyStart);
     const innerBody = output.slice(bodyStart, bodyCloseIdx);
     const afterBody = output.slice(bodyCloseIdx);
-    return applyMonochromePrintStyleToHtml(
+    return finalizeColorMode(
       `${beforeBody}\n${fixedPrintMarkup}\n${sheetOpen}\n${innerBody}\n${sheetClose}\n${afterBody}`,
     );
   }
 
-  return applyMonochromePrintStyleToHtml(`${fixedPrintMarkup}\n${sheetOpen}\n${output}\n${sheetClose}`);
+  return finalizeColorMode(`${fixedPrintMarkup}\n${sheetOpen}\n${output}\n${sheetClose}`);
 }

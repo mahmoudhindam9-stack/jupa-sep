@@ -101,6 +101,7 @@ import {
 
 import { exportSheetsToXlsx } from "../../shared/utils/financialReportDates";
 import { getVoucherDisplayReferenceNumber } from "../../shared/utils/voucherIdentity";
+import { downloadVouchersRtlExcel } from "../../shared/utils/voucherExcelExport";
 
 function exportRowsToExcelCsv(filename: string, headers: string[], rows: string[][]) {
   const mappedRows = rows.map((r) => {
@@ -2758,46 +2759,11 @@ export function VouchersLedgerSection({
   };
 
   const handleExportAllFilteredExcel = () => {
-    const headers = [
-      "رقم السند",
-      "التاريخ",
-      "النوع",
-      "الجهة / القسم",
-      "البند",
-      "المورد / العميل / المستفيد",
-      "الخزينة",
-      "الحساب المحاسبي",
-      "إجمالي الفاتورة",
-      "المبلغ المدفوع / المقبوض",
-      "المتبقي آجل",
-      "العملة",
-      "معامل الصرف",
-      "رقم القيد",
-      "البيان",
-      "الحالة",
-    ];
-    const rows = filteredVouchers.map((v) => {
-      const dept = getVoucherDepartmentPreset(v);
-      return [
-        getDisplayVoucherReference(v) || v.id.substring(4, 10).toUpperCase(),
-        new Date(v.created_at).toLocaleDateString("ar-EG"),
-        v.type === "receipt" ? "سند قبض" : "سند صرف",
-        dept.entityTitle,
-        v.category,
-        v.supplier_name || v.customer_name || v.beneficiary || "—",
-        getTreasuryName(v.treasury_id),
-        getAccountName(v.account_code),
-        String(v.invoice_total ?? v.amount ?? 0),
-        String(v.amount ?? 0),
-        String(v.remaining_credit ?? 0),
-        v.currency,
-        String(v.exchange_rate || 1),
-        v.journal_reference || "—",
-        extractManualVoucherStatement(v.description),
-        v.deleted ? "محذوف" : v.reverted ? "معكوس" : "معتمد",
-      ];
-    });
-    exportRowsToExcelCsv(`سجل_السندات_المالية_${new Date().toISOString().slice(0, 10)}.csv`, headers, rows);
+    downloadVouchersRtlExcel(
+      filteredVouchers,
+      (desc) => extractManualVoucherStatement(desc ?? undefined),
+      `سجل_السندات_المالية_${new Date().toISOString().slice(0, 10)}`,
+    );
     toast.success("تم تصدير سجل السندات إلى ملف إكسيل بنجاح");
   };
 

@@ -1,5 +1,6 @@
 // Official South Sudan Commercial Shop Rent Agreement template & grace-period accrual engine
 import {
+  DEFAULT_LETTERHEAD_FOOTER_PATH,
   DEFAULT_PRINT_LETTERHEAD_PATH,
   resolveDefaultLetterheadUrl,
 } from "@/shared/utils/printLetterhead";
@@ -672,10 +673,13 @@ export function buildOfficialMallLeaseContractHtml(
     !extraTermsClean.startsWith("1. This contract is valid");
 
   const letterheadSrc = escapeHtml(resolveDefaultLetterheadUrl(DEFAULT_PRINT_LETTERHEAD_PATH));
-  const letterheadPageImg = `<img class="erp-letterhead-page-img" src="${letterheadSrc}" alt="" aria-hidden="true" />`;
+  const footerSrc = escapeHtml(resolveDefaultLetterheadUrl(DEFAULT_LETTERHEAD_FOOTER_PATH));
+  const letterheadPageImg =
+    `<img class="erp-letterhead-page-img" src="${letterheadSrc}" alt="" aria-hidden="true" />` +
+    `<img class="erp-letterhead-footer-img" src="${footerSrc}" alt="" aria-hidden="true" />`;
 
   return `<!DOCTYPE html>
-<html lang="en" dir="ltr" data-erp-contract="true" data-erp-letterhead-applied="true">
+<html lang="en" dir="ltr" data-erp-contract="true" data-erp-letterhead-applied="true" data-erp-color-mode="bw">
 <head>
   <meta charset="utf-8" />
   <title>RENT AGREEMENT OF SHOP - ${shopNumber}</title>
@@ -700,12 +704,16 @@ export function buildOfficialMallLeaseContractHtml(
     }
     .contract-page {
       width: 210mm;
-      min-height: 297mm;
+      height: 296mm;
+      min-height: 296mm;
+      max-height: 296mm;
       margin: 0 auto 8mm auto;
-      padding: 43mm 16mm 27mm 16mm;
+      padding: 41mm 16mm 33mm 16mm;
       background: #fffdf6;
       page-break-after: always;
       break-after: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
       position: relative;
       display: flex;
       flex-direction: column;
@@ -715,28 +723,43 @@ export function buildOfficialMallLeaseContractHtml(
     .contract-page::before {
       content: "";
       position: absolute;
-      top: 39.5mm;
+      top: 38mm;
       left: 11mm;
       right: 11mm;
-      bottom: 23.5mm;
+      bottom: 30mm;
       border: 4px double #111111;
       outline: 1px solid #111111;
       outline-offset: -5px;
       pointer-events: none;
-      z-index: 1;
+      z-index: 2;
     }
     .erp-letterhead-page-img {
       position: absolute;
-      inset: 0;
+      top: 0;
+      left: 0;
       width: 100%;
-      height: 100%;
-      object-fit: fill;
+      height: 268mm;
+      object-fit: cover;
+      object-position: top center;
       z-index: 0;
       pointer-events: none;
     }
-    .contract-page > *:not(.erp-letterhead-page-img) {
+    .erp-letterhead-footer-img {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 6mm;
+      width: 100%;
+      height: 22.5mm;
+      object-fit: contain;
+      object-position: center bottom;
+      background: #fffdf6;
+      z-index: 1;
+      pointer-events: none;
+    }
+    .contract-page > *:not(.erp-letterhead-page-img):not(.erp-letterhead-footer-img) {
       position: relative;
-      z-index: 2;
+      z-index: 3;
     }
     .contract-page:last-child {
       page-break-after: auto;
@@ -901,48 +924,173 @@ export function buildOfficialMallLeaseContractHtml(
       margin-bottom: 8.5px;
     }
     .contract-page-last {
-      font-size: 14.5px;
-      line-height: 1.52;
+      font-size: 13.8px;
+      line-height: 1.48;
     }
     .contract-page-last .section-block {
-      margin-bottom: 13px;
+      margin-bottom: 10px;
     }
     .contract-page-last .section-title {
-      font-size: 15px;
-      margin: 0 0 6px 0;
+      font-size: 14.5px;
+      margin: 0 0 5px 0;
     }
     .contract-page-last p {
-      margin: 0 0 10px 0;
+      margin: 0 0 8px 0;
     }
     .contract-page-last .sig-grid {
-      margin-top: 24px;
-      gap: 28px;
-      font-size: 14px;
+      margin-top: 18px;
+      gap: 24px;
+      font-size: 13.5px;
     }
     .contract-page-last .sig-col h4 {
-      font-size: 14.5px;
-      margin: 0 0 24px 0;
+      font-size: 14px;
+      margin: 0 0 18px 0;
     }
     .contract-page-last .sig-col p {
-      margin: 4px 0;
+      margin: 3.5px 0;
     }
     .contract-page-last .witnesses-title {
-      font-size: 16.5px;
-      margin: 26px 0 18px 0;
+      font-size: 15.5px;
+      margin: 18px 0 12px 0;
     }
     .contract-page-last .witness-grid {
-      font-size: 15.5px;
-      line-height: 2;
+      font-size: 14.5px;
+      line-height: 1.9;
+    }
+    /* ============ Premium Executive Color Theme (Royal Navy & Antique Gold) ============ */
+    html[data-erp-color-mode="color"],
+    html[data-erp-color-mode="color"] body {
+      filter: none !important;
+      color: #1e293b;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html[data-erp-color-mode="color"] .contract-page {
+      background: #fffdf8;
+      color: #1e293b;
+    }
+    html[data-erp-color-mode="color"] .contract-page::before {
+      border: 4px double #0e2744;
+      outline: 1.25px solid #b08d3c;
+      outline-offset: -5.5px;
+    }
+    html[data-erp-color-mode="color"] .erp-letterhead-footer-img {
+      background: #fffdf8;
+    }
+    html[data-erp-color-mode="color"] .header-block {
+      background: linear-gradient(180deg, rgba(14, 39, 68, 0.05) 0%, rgba(176, 141, 60, 0.08) 100%);
+      border-top: 2px solid #b08d3c;
+      border-bottom: 2px solid #0e2744;
+      padding: 8px 14px;
+      border-radius: 3px;
+    }
+    html[data-erp-color-mode="color"] .header-block h1 {
+      color: #0e2744;
+      text-decoration-color: #b08d3c;
+      letter-spacing: 0.7px;
+    }
+    html[data-erp-color-mode="color"] .header-block h2 {
+      color: #8c6d1f;
+      text-decoration-color: #0e2744;
+    }
+    html[data-erp-color-mode="color"] p strong,
+    html[data-erp-color-mode="color"] li strong {
+      color: #0a1f36;
+    }
+    html[data-erp-color-mode="color"] .party-tag {
+      color: #8c6d1f;
+      letter-spacing: 0.4px;
+    }
+    html[data-erp-color-mode="color"] .and-divider {
+      color: #0e2744;
+      letter-spacing: 2px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+    }
+    html[data-erp-color-mode="color"] .and-divider::before,
+    html[data-erp-color-mode="color"] .and-divider::after {
+      content: "";
+      flex: 0 1 65px;
+      height: 1px;
+      background: linear-gradient(90deg, transparent, #b08d3c, transparent);
+    }
+    html[data-erp-color-mode="color"] .section-title {
+      color: #0e2744;
+      border-bottom: 1px solid rgba(176, 141, 60, 0.45);
+      padding-bottom: 2px;
+    }
+    html[data-erp-color-mode="color"] .section-title span.underline {
+      text-decoration-color: #b08d3c;
+    }
+    html[data-erp-color-mode="color"] ol.legal-list li::marker,
+    html[data-erp-color-mode="color"] ol.alpha-list li::marker {
+      color: #0e2744;
+      font-weight: 800;
+    }
+    html[data-erp-color-mode="color"] .grace-note {
+      background: #fbf7ec;
+      border: 1px solid #e2d5b3;
+      border-left: 4px solid #b08d3c;
+      color: #0f2942;
+      border-radius: 3px;
+    }
+    html[data-erp-color-mode="color"] .sig-col {
+      background: #faf7ef;
+      border: 1px solid #dfd3b2;
+      border-top: 3px solid #0e2744;
+      border-radius: 4px;
+      padding: 12px 14px;
+    }
+    html[data-erp-color-mode="color"] .sig-col h4 {
+      color: #0e2744;
+      border-bottom: 1px solid #b08d3c;
+      padding-bottom: 5px;
+      margin-bottom: 14px;
+      letter-spacing: 0.5px;
+    }
+    html[data-erp-color-mode="color"] .sig-dots {
+      border-bottom: 1.5px dotted #b08d3c;
+    }
+    html[data-erp-color-mode="color"] .witnesses-title {
+      color: #0e2744;
+      text-decoration-color: #b08d3c;
+      letter-spacing: 0.8px;
+    }
+    html[data-erp-color-mode="color"] .witness-grid {
+      color: #1e293b;
+      background: #fcfaf3;
+      border: 1px solid #e6dcc0;
+      border-radius: 4px;
+      padding: 10px 16px;
+    }
+    html[data-erp-color-mode="color"] .witness-line {
+      border-bottom: 1px dotted #9a782c;
     }
     @media print {
       html, body {
-        margin: 0;
-        background: #ffffff;
+        margin: 0 !important;
+        padding: 0 !important;
+        background: #ffffff !important;
       }
       .contract-page {
-        margin: 0 auto;
-        min-height: 297mm;
-        box-shadow: none;
+        margin: 0 auto !important;
+        width: 210mm !important;
+        height: 296mm !important;
+        min-height: 296mm !important;
+        max-height: 296mm !important;
+        box-shadow: none !important;
+      }
+      .erp-letterhead-footer-img {
+        bottom: 6mm !important;
+      }
+      html[data-erp-color-mode="color"],
+      html[data-erp-color-mode="color"] body {
+        filter: none !important;
+        background: #ffffff !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
       }
     }
   </style>
