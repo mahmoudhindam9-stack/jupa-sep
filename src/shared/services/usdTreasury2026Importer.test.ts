@@ -33,12 +33,27 @@ describe("USD 2026 unlinked treasury import", () => {
     erpStore.recalculateAccountBalances();
   });
 
-  it("imports all 701 non-zero 2026 USD movements unlinked from GL with exact micro-unit totals", () => {
+  it("stores all 701 non-zero 2026 USD movements as read-only historical reference records without altering live balances", () => {
     const stateBefore = erpStore.getState();
     const journalsBefore = stateBefore.journalEntries.length;
     const usdAccBefore = Number(
       stateBefore.accounts.find((a) => a.code === "13010100")?.balance || 0,
     );
+
+    // Seed a live current-week movement to verify it stays intact and drives live balance
+    stateBefore.treasuryTransactions.push({
+      id: "tx-live-current-week-usd",
+      branch_id: "branch-1",
+      treasury_id: "tr-oracle-13010100",
+      type: "deposit",
+      amount: 501,
+      currency: "USD",
+      payment_method: "cash",
+      note: "رصيد أسبوع حالي حي",
+      date: "2026-12-23T12:00:00",
+      created_at: "2026-12-23T12:00:00",
+      unlinked_to_gl: true,
+    } as TreasuryTransaction);
 
     const res1 = erpStore.importUsdTreasury2026Movements();
     expect(res1.applied).toBe(true);
@@ -65,6 +80,8 @@ describe("USD 2026 unlinked treasury import", () => {
 
     for (const tx of imported) {
       expect(tx.unlinked_to_gl).toBe(true);
+      expect(tx.is_historical_reference).toBe(true);
+      expect(tx.affects_balance).toBe(false);
       expect(tx.currency).toBe("USD");
       expect((tx as any).account_code).toBeUndefined();
       expect(tx.date).toMatch(/^2026-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T/);
@@ -82,9 +99,10 @@ describe("USD 2026 unlinked treasury import", () => {
     // Sub-cent row preserved accurately
     expect(byId.get("tx-usd26-L640-in")?.amount).toBeCloseTo(4971.051951, 6);
 
+    // Live balance reflects ONLY the live current-week movement (501 USD), NOT inflated by 2026 sheet rows
     const usdTr = erpStore.getTreasuries().find((t) => t.id === "tr-oracle-13010100")!;
-    expect(usdTr.balance).toBeCloseTo(26461.97, 2);
-    expect(usdTr.available_balance).toBeCloseTo(26461.97, 2);
+    expect(usdTr.balance).toBeCloseTo(501, 2);
+    expect(usdTr.available_balance).toBeCloseTo(501, 2);
 
     const combined = combineTreasuryTransactionsWithJournals({
       baseTransactions: stateAfter.treasuryTransactions,
@@ -98,9 +116,9 @@ describe("USD 2026 unlinked treasury import", () => {
       startLimitMs: null,
       endLimitMs: null,
     });
-    expect(summary.totalInflow).toBeCloseTo(451808.311951, 2);
-    expect(summary.totalOutflow).toBeCloseTo(425346.34, 2);
-    expect(summary.closingBalance).toBeCloseTo(26461.97, 2);
+    expect(summary.totalInflow).toBeCloseTo(501, 2);
+    expect(summary.totalOutflow).toBe(0);
+    expect(summary.closingBalance).toBeCloseTo(501, 2);
     expect(Math.abs(summary.reconciliationDiff)).toBeLessThan(0.01);
     expect(summary.isReconciled).toBe(true);
 
@@ -110,6 +128,6 @@ describe("USD 2026 unlinked treasury import", () => {
     expect(res2.applied).toBe(false);
     expect(res2.insertedCount).toBe(0);
     expect(res2.skippedExistingCount).toBe(701);
-    expect(usdTr.balance).toBeCloseTo(26461.97, 2);
+    expect(usdTr.balance).toBeCloseTo(501, 2);
   });
 });

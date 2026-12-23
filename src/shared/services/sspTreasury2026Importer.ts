@@ -83,6 +83,8 @@ export function buildSspTreasury2026Transactions(
       date: timestamp,
       created_at: timestamp,
       unlinked_to_gl: true,
+      is_historical_reference: true,
+      affects_balance: false,
       source_category: sourceCategory || undefined,
       import_batch: SSP_TREASURY_2026_IMPORT_BATCH,
     };
@@ -90,7 +92,7 @@ export function buildSspTreasury2026Transactions(
 }
 
 /**
- * Returns true if the state already contains the complete 2026 SSP unlinked import batch.
+ * Returns true if the state already contains the complete 2026 SSP historical reference batch.
  */
 export function hasSspTreasury2026Import(state: {
   treasuryTransactions?: TreasuryTransaction[];
@@ -107,7 +109,9 @@ export function hasSspTreasury2026Import(state: {
 
 /**
  * Idempotently merges all 2026 SSP movements into `state.treasuryTransactions`
- * without creating any journal entries or linking to GL accounts.
+ * strictly as read-only historical reference entries (`is_historical_reference: true`,
+ * `affects_balance: false`) so they NEVER inflate live treasury balances or create GL entries.
+ * Pre-existing rows from this batch are neutralized in place without deleting current-week data.
  */
 export function mergeSspTreasury2026IntoState(state: {
   treasuries?: TreasuryAccount[];
@@ -121,7 +125,7 @@ export function mergeSspTreasury2026IntoState(state: {
   );
 
   if (!sspTreasury) {
-    throw new Error("لم يتم العثور على خزينة السوداني (SSP) النشطة لدمج الحركات.");
+    throw new Error("لم يتم العثور على خزينة السوداني (SSP) النشطة.");
   }
 
   const branchId = sspTreasury.branch_id || state.currentBranchId || "branch-1";
@@ -129,10 +133,14 @@ export function mergeSspTreasury2026IntoState(state: {
   const existingTxs = Array.isArray(state.treasuryTransactions)
     ? state.treasuryTransactions
     : [];
-  const existingIds = new Set(existingTxs.map((tx) => String(tx?.id || "")));
+  const existingById = new Map<string, TreasuryTransaction>();
+  for (const tx of existingTxs) {
+    if (tx?.id) existingById.set(String(tx.id), tx);
+  }
 
   const toInsert: TreasuryTransaction[] = [];
   let skippedExistingCount = 0;
+  let neutralizedExistingCount = 0;
   let totalIn = 0;
   let totalOut = 0;
 
@@ -140,11 +148,17 @@ export function mergeSspTreasury2026IntoState(state: {
     if (tx.type === "deposit") totalIn += Number(tx.amount || 0);
     else totalOut += Number(tx.amount || 0);
 
-    if (existingIds.has(tx.id)) {
+    const existing = existingById.get(tx.id);
+    if (existing) {
+      if (existing.is_historical_reference !== true || existing.affects_balance !== false) {
+        existing.is_historical_reference = true;
+        existing.affects_balance = false;
+        neutralizedExistingCount++;
+      }
       skippedExistingCount++;
     } else {
       toInsert.push(tx);
-      existingIds.add(tx.id);
+      existingById.set(tx.id, tx);
     }
   }
 
@@ -159,7 +173,7 @@ export function mergeSspTreasury2026IntoState(state: {
     netBalanceDelta === SSP_TREASURY_2026_EXPECTED_CLOSING;
 
   return {
-    applied: toInsert.length > 0,
+    applied: toInsert.length > 0 || neutralizedExistingCount > 0,
     batch: SSP_TREASURY_2026_IMPORT_BATCH,
     treasuryId: sspTreasury.id,
     treasuryName: sspTreasury.name_ar,

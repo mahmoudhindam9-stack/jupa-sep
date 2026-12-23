@@ -86,13 +86,15 @@ export function buildUsdTreasury2026Transactions(
       date: timestamp,
       created_at: timestamp,
       unlinked_to_gl: true,
+      is_historical_reference: true,
+      affects_balance: false,
       import_batch: USD_TREASURY_2026_IMPORT_BATCH,
     };
   });
 }
 
 /**
- * Returns true if the state already contains the complete 2026 USD unlinked import batch.
+ * Returns true if the state already contains the complete 2026 USD historical reference batch.
  */
 export function hasUsdTreasury2026Import(state: {
   treasuryTransactions?: TreasuryTransaction[];
@@ -109,7 +111,9 @@ export function hasUsdTreasury2026Import(state: {
 
 /**
  * Idempotently merges all 2026 USD movements into `state.treasuryTransactions`
- * without creating any journal entries or linking to GL accounts.
+ * strictly as read-only historical reference entries (`is_historical_reference: true`,
+ * `affects_balance: false`) so they NEVER inflate live treasury balances or create GL entries.
+ * Pre-existing rows from this batch are neutralized in place without deleting current-week data.
  */
 export function mergeUsdTreasury2026IntoState(state: {
   treasuries?: TreasuryAccount[];
@@ -123,7 +127,7 @@ export function mergeUsdTreasury2026IntoState(state: {
   );
 
   if (!usdTreasury) {
-    throw new Error("لم يتم العثور على خزينة الدولار (USD) النشطة لدمج الحركات.");
+    throw new Error("لم يتم العثور على خزينة الدولار (USD) النشطة.");
   }
 
   const branchId = usdTreasury.branch_id || state.currentBranchId || "branch-1";
@@ -131,10 +135,14 @@ export function mergeUsdTreasury2026IntoState(state: {
   const existingTxs = Array.isArray(state.treasuryTransactions)
     ? state.treasuryTransactions
     : [];
-  const existingIds = new Set(existingTxs.map((tx) => String(tx?.id || "")));
+  const existingById = new Map<string, TreasuryTransaction>();
+  for (const tx of existingTxs) {
+    if (tx?.id) existingById.set(String(tx.id), tx);
+  }
 
   const toInsert: TreasuryTransaction[] = [];
   let skippedExistingCount = 0;
+  let neutralizedExistingCount = 0;
   let totalInMicro = 0n;
   let totalOutMicro = 0n;
 
@@ -143,11 +151,17 @@ export function mergeUsdTreasury2026IntoState(state: {
     if (tx.type === "deposit") totalInMicro += micro;
     else totalOutMicro += micro;
 
-    if (existingIds.has(tx.id)) {
+    const existing = existingById.get(tx.id);
+    if (existing) {
+      if (existing.is_historical_reference !== true || existing.affects_balance !== false) {
+        existing.is_historical_reference = true;
+        existing.affects_balance = false;
+        neutralizedExistingCount++;
+      }
       skippedExistingCount++;
     } else {
       toInsert.push(tx);
-      existingIds.add(tx.id);
+      existingById.set(tx.id, tx);
     }
   }
 
@@ -164,7 +178,7 @@ export function mergeUsdTreasury2026IntoState(state: {
     Math.abs(netBalanceDelta - USD_TREASURY_2026_EXPECTED_CLOSING) < 0.0001;
 
   return {
-    applied: toInsert.length > 0,
+    applied: toInsert.length > 0 || neutralizedExistingCount > 0,
     batch: USD_TREASURY_2026_IMPORT_BATCH,
     treasuryId: usdTreasury.id,
     treasuryName: usdTreasury.name_ar,

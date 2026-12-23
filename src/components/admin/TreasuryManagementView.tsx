@@ -24,9 +24,10 @@ import {
   Link2,
   X,
   Banknote,
-  Layers,
+  History,
 } from "lucide-react";
 import { TreasuryReportModal, type TreasuryReportTabType } from "./TreasuryReportModal";
+import { TreasuryReference2026Modal } from "./TreasuryReference2026Modal";
 import { DenominationBreakdownGrid } from "./DenominationBreakdownGrid";
 import {
   DenominationCounts,
@@ -68,6 +69,7 @@ export function TreasuryManagementView() {
 
   // Modals state
   const [isTreasuryReportModalOpen, setIsTreasuryReportModalOpen] = useState(false);
+  const [isReference2026ModalOpen, setIsReference2026ModalOpen] = useState(false);
   const [reportInitialTreasuryId, setReportInitialTreasuryId] = useState("all");
   const [reportInitialType, setReportInitialType] = useState<TreasuryReportTabType>("document");
   const [treasuryToggleStatusDialog, setTreasuryToggleStatusDialog] = useState<Treasury | null>(
@@ -457,56 +459,6 @@ export function TreasuryManagementView() {
     [erpState.treasuries, (erpState as any).deletedEntities, currentBranch.id],
   );
 
-  const ssp2026Imported = useMemo(
-    () => erpStore.hasSspTreasury2026Import(),
-    [erpState.treasuryTransactions],
-  );
-
-  const usd2026Imported = useMemo(
-    () => erpStore.hasUsdTreasury2026Import(),
-    [erpState.treasuryTransactions],
-  );
-
-  const handleImportSsp2026 = () => {
-    try {
-      const result = erpStore.importSspTreasury2026Movements();
-      setErpState({ ...erpStore.getState() });
-      toast({
-        title: result.applied
-          ? "تم دمج حركات الخزينة السوداني 2026 بنجاح"
-          : "حركات السوداني 2026 مدمجة مسبقاً",
-        description: `العدد: ${result.insertedCount.toLocaleString()} حركة جديدة (وارد: ${result.totalIn.toLocaleString()} SSP | منصرف: ${result.totalOut.toLocaleString()} SSP | الرصيد الصافي المطابق: ${result.netBalanceDelta.toLocaleString()} SSP) — بدون ربط بدليل الحسابات.`,
-      });
-    } catch (err: any) {
-      toast({
-        title: "تعذر دمج حركات السوداني 2026",
-        description: err?.message || "حدث خطأ غير متوقع.",
-        variant: "destructive",
-      });
-    }
-  };
-
-  const handleImportUsd2026 = () => {
-    try {
-      const result = erpStore.importUsdTreasury2026Movements();
-      setErpState({ ...erpStore.getState() });
-      const fmt = (n: number) =>
-        n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      toast({
-        title: result.applied
-          ? "تم دمج حركات خزينة الدولار 2026 بنجاح"
-          : "حركات الدولار 2026 مدمجة مسبقاً",
-        description: `العدد: ${result.insertedCount.toLocaleString()} حركة جديدة (وارد: ${fmt(result.totalIn)} USD | منصرف: ${fmt(result.totalOut)} USD | الصافي الفعلي للصفوف: ${fmt(result.netBalanceDelta)} USD — ملاحظة: خلية الترويسة L4 في الشيت تحمل 501.00 وتختلف عن مجموع الصفوف الفعلي) — بدون ربط بدليل الحسابات.`,
-      });
-    } catch (err: any) {
-      toast({
-        title: "تعذر دمج حركات الدولار 2026",
-        description: err?.message || "حدث خطأ غير متوقع.",
-        variant: "destructive",
-      });
-    }
-  };
-
   return (
     <div className="space-y-6">
       <div className="space-y-6">
@@ -519,42 +471,15 @@ export function TreasuryManagementView() {
               </CardTitle>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              {ssp2026Imported ? (
-                <Badge
-                  variant="outline"
-                  className="border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 text-[11px] font-bold py-1.5 px-2.5"
-                >
-                  ✓ تم دمج حركات السوداني 2026 (20,000 SSP)
-                </Badge>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={handleImportSsp2026}
-                  className="border-amber-400 text-amber-800 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300 dark:hover:bg-amber-950/50 font-bold text-xs rounded-xl gap-1.5 cursor-pointer"
-                >
-                  <Layers size={14} />
-                  <span>دمج حركات السوداني 2026 (غير مربوطة)</span>
-                </Button>
-              )}
-              {usd2026Imported ? (
-                <Badge
-                  variant="outline"
-                  className="border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 text-[11px] font-bold py-1.5 px-2.5"
-                >
-                  ✓ تم دمج حركات الدولار 2026 (26,461.97 USD)
-                </Badge>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={handleImportUsd2026}
-                  className="border-blue-400 text-blue-800 hover:bg-blue-50 dark:border-blue-700 dark:text-blue-300 dark:hover:bg-blue-950/50 font-bold text-xs rounded-xl gap-1.5 cursor-pointer"
-                >
-                  <Layers size={14} />
-                  <span>دمج حركات الدولار 2026 (غير مربوطة)</span>
-                </Button>
-              )}
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setIsReference2026ModalOpen(true)}
+                className="border-indigo-300 text-indigo-800 hover:bg-indigo-50 dark:border-indigo-700 dark:text-indigo-300 dark:hover:bg-indigo-950/50 font-bold text-xs rounded-xl gap-1.5 cursor-pointer"
+              >
+                <History size={14} />
+                <span>السجل المرجعي 2026 (السوداني / الدولار)</span>
+              </Button>
               <Button
                 size="sm"
                 onClick={() => {
@@ -1006,6 +931,12 @@ export function TreasuryManagementView() {
         treasuries={branchTreasuries}
         transactions={erpState.treasuryTransactions}
         currentBranch={currentBranch}
+      />
+
+      {/* Read-only Historical Reference Log Modal (SSP/USD 2026) */}
+      <TreasuryReference2026Modal
+        open={isReference2026ModalOpen}
+        onOpenChange={setIsReference2026ModalOpen}
       />
 
       {/* Treasury Toggle Status Confirmation */}

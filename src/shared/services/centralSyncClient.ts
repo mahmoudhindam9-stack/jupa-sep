@@ -21,6 +21,7 @@ import {
   listRegisteredByKind,
   sanitizeRegisteredPayload,
 } from "./syncSchemaRegistry";
+import { isHistoricalReferenceTreasuryTx } from "../utils/treasuryReportReconciliation";
 
 export const CENTRAL_SYNC_DEVICE_ID_KEY = "restocash_sync_device_id_v1";
 export const CENTRAL_SYNC_PENDING_QUEUE_KEY = "restocash_sync_pending_queue_v1";
@@ -467,7 +468,12 @@ export function getOutboxChanges(): SyncDeltaChange[] {
             typeof item.changeId === "string" &&
             typeof item.entityType === "string" &&
             typeof item.entityId === "string" &&
-            (item.operation === "upsert" || item.operation === "delete" || item.operation === "set"),
+            (item.operation === "upsert" || item.operation === "delete" || item.operation === "set") &&
+            !(
+              item.entityType === "treasuryTransactions" &&
+              item.operation === "upsert" &&
+              isHistoricalReferenceTreasuryTx(item.payload)
+            ),
         )
       : [];
   } catch {
@@ -661,6 +667,7 @@ export function buildEntityHashMap(snapshot: Record<string, any>): EntityHashMap
     if (!Array.isArray(list)) continue;
     const colMap: Record<string, string> = {};
     for (const item of list) {
+      if (collection === "treasuryTransactions" && isHistoricalReferenceTreasuryTx(item)) continue;
       const id = getEntityRecordId(collection, item);
       if (!id) continue;
       colMap[id] = hashValue(sanitizeEntityPayload(collection, item));
@@ -778,6 +785,7 @@ export function computeIncrementalChanges(
     if (!Array.isArray(list)) continue;
     const prevHashes = baseline[collection] || {};
     for (const item of list) {
+      if (collection === "treasuryTransactions" && isHistoricalReferenceTreasuryTx(item)) continue;
       const id = getEntityRecordId(collection, item);
       if (!id) continue;
       const safePayload = sanitizeEntityPayload(collection, item);

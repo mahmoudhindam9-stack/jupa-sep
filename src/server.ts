@@ -395,7 +395,7 @@ async function authorizeGitHubAdminRequest(
           const fs = await import("node:fs");
           const path = await import("node:path");
 
-          const autoRelease = body?.autoRelease !== false;
+          const autoRelease = body?.autoRelease === true;
           const bumpPart: VersionBumpPart =
             body?.bumpPart === "major" || body?.bumpPart === "minor" ? body.bumpPart : "patch";
 
@@ -474,50 +474,19 @@ async function authorizeGitHubAdminRequest(
             releasedVersion = nextVersion;
             releasedTag = tagName;
 
-            const buildDate = new Date().toISOString().slice(0, 10);
-            if (fs.existsSync(rootPkgPath)) {
-              const pkg = JSON.parse(fs.readFileSync(rootPkgPath, "utf8"));
-              pkg.version = nextVersion;
-              fs.writeFileSync(rootPkgPath, `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
-            }
-            const desktopPkgPath = path.join(
-              process.cwd(),
-              "installer",
-              "desktop-shell",
-              "package.json",
-            );
-            if (fs.existsSync(desktopPkgPath)) {
-              const desktopPkg = JSON.parse(fs.readFileSync(desktopPkgPath, "utf8"));
-              desktopPkg.version = nextVersion;
-              fs.writeFileSync(desktopPkgPath, `${JSON.stringify(desktopPkg, null, 2)}\n`, "utf8");
-            }
-            const versionTsPath = path.join(process.cwd(), "src", "shared", "config", "version.ts");
-            if (fs.existsSync(versionTsPath)) {
-              let vContent = fs.readFileSync(versionTsPath, "utf8");
-              vContent = vContent
-                .replace(
-                  /export const CURRENT_VERSION = "[^"]+";/,
-                  `export const CURRENT_VERSION = "${nextVersion}";`,
-                )
-                .replace(
-                  /export const APP_RELEASE_NAME = "[^"]+";/,
-                  `export const APP_RELEASE_NAME = "Restocash ERP v${nextVersion}";`,
-                )
-                .replace(
-                  /export const BUILD_DATE = "[^"]+";/,
-                  `export const BUILD_DATE = "${buildDate}";`,
-                );
-              fs.writeFileSync(versionTsPath, vContent, "utf8");
-            }
-            const buildCompletePath = path.join(process.cwd(), "scripts", "build-complete.js");
-            if (fs.existsSync(buildCompletePath)) {
-              let bcContent = fs.readFileSync(buildCompletePath, "utf8");
-              bcContent = bcContent.replace(
-                /let pkgVersion = "[^"]+";/,
-                `let pkgVersion = "${nextVersion}";`,
-              );
-              fs.writeFileSync(buildCompletePath, bcContent, "utf8");
-            }
+            const { pathToFileURL } = await import("node:url");
+            const { applyVersionBumpToFiles } = (await import(
+              /* @vite-ignore */ pathToFileURL(
+                path.join(process.cwd(), "scripts", "bump-version.mjs"),
+              ).href
+            )) as {
+              applyVersionBumpToFiles: (
+                rootDir: string,
+                targetVersion: string,
+                buildDate?: string,
+              ) => { version: string; tagName: string; buildDate: string; updatedFiles: string[] };
+            };
+            applyVersionBumpToFiles(process.cwd(), nextVersion);
           }
 
           // Add any pending changes and commit

@@ -302,7 +302,7 @@ function SystemUpdatePage() {
     "Update Restocash: System sync & improvements",
   );
   const [isPushing, setIsPushing] = useState(false);
-  const [autoReleaseOnPush, setAutoReleaseOnPush] = useState(true);
+  const [autoReleaseOnPush, setAutoReleaseOnPush] = useState(false);
   const [pushResult, setPushResult] = useState<{
     success?: boolean;
     message?: string;
@@ -1329,10 +1329,10 @@ function SystemUpdatePage() {
                         <div className="flex items-center justify-between gap-3 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 rounded-xl px-3 py-2">
                           <div className="space-y-0.5">
                             <div className="text-xs font-black text-emerald-900 dark:text-emerald-200">
-                              إنشاء نسخة وإصدار رقم جديد أوتوماتيكياً عند الدفع
+                              إنشاء نسخة وإصدار رقم جديد يدوياً مع هذا الدفع (اختياري)
                             </div>
                             <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-medium">
-                              يرفع رقم الإصدار ويطلق Release رسمي لتشعر به النسخة المحلية فوراً
+                              الوضع الافتراضي: دفع نظيف ونهائي بدون تغيير رقم الإصدار أو إنشاء Commit تلقائي
                             </div>
                           </div>
                           <Switch

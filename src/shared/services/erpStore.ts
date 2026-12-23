@@ -24,6 +24,7 @@ import {
 export * from "./erpTypes";
 export * from "./erpDefaults";
 import { getOrCreateSyncDeviceId } from "./centralSyncClient";
+import { isHistoricalReferenceTreasuryTx } from "../utils/treasuryReportReconciliation";
 import {
   isLevel4Account,
   type Account,
@@ -4429,10 +4430,17 @@ export class ERPStore {
           });
         });
 
-        // Include standalone imported treasury movements intentionally unlinked from GL accounts
-        // so treasury balances match the imported cashbook without creating GL journal entries.
+        // Historical reference logs (SSP/USD 2026 spreadsheets) are strictly read-only history
+        // and MUST NEVER inflate or double live treasury balances. Neutralize any legacy rows
+        // from those batches in place without deleting any live/current-week transactions.
         (this.state.treasuryTransactions || []).forEach((tx) => {
-          if (!tx || tx.treasury_id !== tr.id || !(tx as any).unlinked_to_gl) return;
+          if (!tx) return;
+          if (isHistoricalReferenceTreasuryTx(tx)) {
+            if (tx.is_historical_reference !== true) tx.is_historical_reference = true;
+            if (tx.affects_balance !== false) tx.affects_balance = false;
+            return;
+          }
+          if (tx.treasury_id !== tr.id || !(tx as any).unlinked_to_gl) return;
           const isIncoming =
             tx.type === "deposit" || tx.type === "sales" || tx.type === "transfer_in";
           const rawAmt = Number(tx.amount || 0);

@@ -38,16 +38,47 @@ describe("SSP 2026 unlinked treasury import, active treasury count, and A5 vouch
     erpStore.recalculateAccountBalances();
   });
 
-  it("imports all 2026 SSP movements unlinked from GL with exact Excel closing balance of 20,000 SSP", () => {
+  it("stores all 2026 SSP movements as read-only historical reference records without altering live balances or syncing 3,289 rows", () => {
     const stateBefore = erpStore.getState();
     const journalsBefore = stateBefore.journalEntries.length;
     const sspAccBefore = Number(
       stateBefore.accounts.find((a) => a.code === "13010110")?.balance || 0,
     );
 
+    // Seed a live current-week unlinked movement to prove it is preserved and still affects live balance
+    stateBefore.treasuryTransactions.push({
+      id: "tx-live-current-week-ssp",
+      branch_id: "branch-1",
+      treasury_id: "tr-oracle-13010110",
+      type: "deposit",
+      amount: 15000,
+      currency: "SSP",
+      payment_method: "cash",
+      note: "حركة أسبوع حالي حية",
+      date: "2026-12-23T12:00:00",
+      created_at: "2026-12-23T12:00:00",
+      unlinked_to_gl: true,
+    } as TreasuryTransaction);
+
+    // Simulate a legacy already-merged SSP 2026 row missing the new reference-only flags
+    stateBefore.treasuryTransactions.push({
+      id: "tx-ssp26-L1042-out",
+      branch_id: "branch-1",
+      treasury_id: "tr-oracle-13010110",
+      type: "expense",
+      amount: 999999,
+      currency: "SSP",
+      payment_method: "cash",
+      note: "legacy pre-fix row",
+      date: "2026-05-07T00:00:00",
+      created_at: "2026-05-07T00:00:00",
+      unlinked_to_gl: true,
+      import_batch: SSP_TREASURY_2026_IMPORT_BATCH,
+    } as TreasuryTransaction);
+
     const res1 = erpStore.importSspTreasury2026Movements();
     expect(res1.applied).toBe(true);
-    expect(res1.insertedCount).toBe(SSP_TREASURY_2026_IMPORT_ROWS.length);
+    expect(res1.insertedCount).toBe(SSP_TREASURY_2026_IMPORT_ROWS.length - 1);
     expect(res1.totalIn).toBe(SSP_TREASURY_2026_EXPECTED_TOTAL_IN);
     expect(res1.totalOut).toBe(SSP_TREASURY_2026_EXPECTED_TOTAL_OUT);
     expect(res1.netBalanceDelta).toBe(SSP_TREASURY_2026_EXPECTED_CLOSING);
@@ -61,33 +92,29 @@ describe("SSP 2026 unlinked treasury import, active treasury count, and A5 vouch
     );
     expect(sspAccAfter).toBe(sspAccBefore);
 
-    // Every imported row is unlinked, SSP, valid 2026 date, no account_code
+    // Live current-week row is untouched
+    expect(
+      stateAfter.treasuryTransactions.some((tx) => tx.id === "tx-live-current-week-ssp"),
+    ).toBe(true);
+
+    // Every imported row is strictly reference-only (zero balance impact)
     const imported = stateAfter.treasuryTransactions.filter(
       (tx) => tx.import_batch === SSP_TREASURY_2026_IMPORT_BATCH,
     );
     expect(imported.length).toBe(SSP_TREASURY_2026_IMPORT_ROWS.length);
     for (const tx of imported) {
       expect(tx.unlinked_to_gl).toBe(true);
+      expect(tx.is_historical_reference).toBe(true);
+      expect(tx.affects_balance).toBe(false);
       expect(tx.currency).toBe("SSP");
       expect((tx as any).account_code).toBeUndefined();
       expect(tx.date).toMatch(/^2026-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T/);
     }
 
-    // Verify key inferred/corrected dates
-    const byId = new Map<string, TreasuryTransaction>(
-      imported.map((tx: TreasuryTransaction) => [tx.id, tx]),
-    );
-    expect(byId.get("tx-ssp26-L1042-out")?.date?.slice(0, 10)).toBe("2026-05-07");
-    expect(byId.get("tx-ssp26-L1143-out")?.date?.slice(0, 10)).toBe("2026-05-18");
-    expect(byId.get("tx-ssp26-L2383-out")?.date?.slice(0, 10)).toBe("2026-09-25");
-    expect(byId.get("tx-ssp26-L2707-out")?.date?.slice(0, 10)).toBe("2026-10-30");
-    expect(byId.get("tx-ssp26-L3242-out")?.date?.slice(0, 10)).toBe("2026-12-17");
-    expect(byId.get("tx-ssp26-L5087-out")?.date?.slice(0, 10)).toBe("2026-12-22");
-
-    // Treasury balance and report reconciliation both equal 20,000 SSP with zero diff
+    // Live balance reflects ONLY the live current-week movement (15,000 SSP), NOT doubled by the 2026 sheet
     const sspTr = erpStore.getTreasuries().find((t) => t.id === "tr-oracle-13010110")!;
-    expect(sspTr.balance).toBe(20000);
-    expect(sspTr.available_balance).toBe(20000);
+    expect(sspTr.balance).toBe(15000);
+    expect(sspTr.available_balance).toBe(15000);
 
     const combined = combineTreasuryTransactionsWithJournals({
       baseTransactions: stateAfter.treasuryTransactions,
@@ -101,9 +128,9 @@ describe("SSP 2026 unlinked treasury import, active treasury count, and A5 vouch
       startLimitMs: null,
       endLimitMs: null,
     });
-    expect(summary.totalInflow).toBe(698241148);
-    expect(summary.totalOutflow).toBe(698221148);
-    expect(summary.closingBalance).toBe(20000);
+    expect(summary.totalInflow).toBe(15000);
+    expect(summary.totalOutflow).toBe(0);
+    expect(summary.closingBalance).toBe(15000);
     expect(summary.reconciliationDiff).toBe(0);
     expect(summary.isReconciled).toBe(true);
 
@@ -113,7 +140,7 @@ describe("SSP 2026 unlinked treasury import, active treasury count, and A5 vouch
     expect(res2.applied).toBe(false);
     expect(res2.insertedCount).toBe(0);
     expect(res2.skippedExistingCount).toBe(SSP_TREASURY_2026_IMPORT_ROWS.length);
-    expect(sspTr.balance).toBe(20000);
+    expect(sspTr.balance).toBe(15000);
   });
 
   it("excludes soft-deleted and tombstoned treasuries from getTreasuries count", () => {
@@ -184,5 +211,75 @@ describe("SSP 2026 unlinked treasury import, active treasury count, and A5 vouch
     });
     expect(posReceipt).toContain("size: A5 landscape;");
     expect(posReceipt).toContain("font-size: 22px;");
+  });
+
+  it("excludes static 2026 historical reference rows from incremental sync diffs and outbox", async () => {
+    const {
+      CENTRAL_SYNC_OUTBOX_KEY,
+      computeIncrementalChanges,
+      getOutboxChanges,
+      markSnapshotBaselineSynced,
+    } = await import("./centralSyncClient");
+
+    const baseSnapshot = { treasuryTransactions: [] as TreasuryTransaction[] };
+    markSnapshotBaselineSynced(baseSnapshot);
+
+    const liveTx: TreasuryTransaction = {
+      id: "tx-live-sync-test",
+      branch_id: "branch-1",
+      treasury_id: "tr-oracle-13010110",
+      type: "deposit",
+      amount: 5000,
+      currency: "SSP",
+      payment_method: "cash",
+      note: "live tx",
+      created_at: "2026-12-23T12:00:00Z",
+    };
+    const historicalTx: TreasuryTransaction = {
+      id: "tx-ssp26-L1-in",
+      branch_id: "branch-1",
+      treasury_id: "tr-oracle-13010110",
+      type: "deposit",
+      amount: 100000,
+      currency: "SSP",
+      payment_method: "cash",
+      note: "historical sheet row",
+      created_at: "2026-01-01T00:00:00Z",
+      import_batch: SSP_TREASURY_2026_IMPORT_BATCH,
+      unlinked_to_gl: true,
+    };
+
+    const changes = computeIncrementalChanges(
+      { treasuryTransactions: [liveTx, historicalTx] },
+      "dev-test-1",
+    );
+    expect(changes.length).toBe(1);
+    expect(changes[0]?.entityId).toBe("tx-live-sync-test");
+
+    localStorage.setItem(
+      CENTRAL_SYNC_OUTBOX_KEY,
+      JSON.stringify([
+        {
+          changeId: "chg-live",
+          deviceId: "dev-test-1",
+          entityType: "treasuryTransactions",
+          entityId: liveTx.id,
+          operation: "upsert",
+          payload: liveTx,
+          timestamp: "2026-12-23T12:00:00Z",
+        },
+        {
+          changeId: "chg-hist",
+          deviceId: "dev-test-1",
+          entityType: "treasuryTransactions",
+          entityId: historicalTx.id,
+          operation: "upsert",
+          payload: historicalTx,
+          timestamp: "2026-12-23T12:00:00Z",
+        },
+      ]),
+    );
+    const outbox = getOutboxChanges();
+    expect(outbox.map((c) => c.changeId)).toEqual(["chg-live"]);
   });
 });

@@ -168,6 +168,10 @@ export interface TreasuryTransaction {
   source_category?: string;
   /** Optional deterministic batch identifier for idempotent historical imports. */
   import_batch?: string;
+  /** True for read-only historical reference entries that must NEVER alter live treasury balances. */
+  is_historical_reference?: boolean;
+  /** Explicitly false when a transaction is kept purely for history/search and excluded from balances. */
+  affects_balance?: boolean;
 }
 
 export interface VoucherPurchaseItem {

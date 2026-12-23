@@ -3,6 +3,23 @@ import type { JournalEntry, Treasury, TreasuryTransaction, Voucher } from "@/sha
 export const isTreasuryTxIncoming = (type?: string): boolean =>
   type === "deposit" || type === "sales" || type === "transfer_in";
 
+export const HISTORICAL_REFERENCE_IMPORT_BATCHES = new Set<string>([
+  "ssp-treasury-2026-hisham-v1",
+  "usd-treasury-2026-hisham-v1",
+]);
+
+/**
+ * Identifies read-only historical reference spreadsheet rows (SSP/USD 2026 logs)
+ * that exist solely for search/history and MUST NEVER affect live treasury balances
+ * or flood the incremental sync outbox.
+ */
+export function isHistoricalReferenceTreasuryTx(tx: any): boolean {
+  if (!tx || typeof tx !== "object") return false;
+  if (tx.is_historical_reference === true || tx.affects_balance === false) return true;
+  const batch = typeof tx.import_batch === "string" ? tx.import_batch.trim() : "";
+  return Boolean(batch && HISTORICAL_REFERENCE_IMPORT_BATCHES.has(batch));
+}
+
 export interface CombineTreasuryTransactionsOptions {
   baseTransactions: TreasuryTransaction[];
   journalEntries: JournalEntry[];
@@ -181,6 +198,7 @@ export function computeAnchoredTreasuryPeriodSummary(params: {
 
   for (const tx of allTransactions) {
     if (tx.treasury_id !== tr.id) continue;
+    if (isHistoricalReferenceTreasuryTx(tx)) continue;
     const rawDateStr = tx.date || tx.created_at || "";
     const parsedMs = rawDateStr ? new Date(rawDateStr).getTime() : 0;
     const txMs = Number.isFinite(parsedMs) ? parsedMs : 0;
