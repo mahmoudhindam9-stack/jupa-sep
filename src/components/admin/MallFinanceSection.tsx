@@ -86,7 +86,7 @@ export function MallFinanceSection() {
   const shops: MallShop[] = state.mallShops || [];
   const payments: MallRentalPayment[] = state.mallPayments || [];
   const gardenExpenses: MallGardenExpense[] = state.mallGardenExpenses || [];
-  const treasuries = state.treasuries || [];
+  const treasuries = erpStore.getTreasuries();
 
   const [selectedYear, setSelectedYear] = useState(2026);
   const [selectedMonth, setSelectedMonth] = useState(new Date().getMonth() + 1);

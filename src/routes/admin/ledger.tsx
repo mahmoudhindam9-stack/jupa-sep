@@ -1024,7 +1024,7 @@ function LedgerPage() {
   const [closedYearAlertMessage, setClosedYearAlertMessage] = useState("");
 
   const accounts = erpState?.accounts || [];
-  const treasuries = erpState?.treasuries || [];
+  const treasuries = erpStore.getTreasuries();
   const level4Accounts = useMemo(() => {
     return (accounts || []).filter(isLevel4Account);
   }, [accounts]);
@@ -3684,8 +3684,8 @@ function LedgerPage() {
                           required
                         >
                           <option value="">-- اختر الخزينة المحول منها --</option>
-                          {erpState.treasuries
-                            .filter((t) => !t.deleted && t.is_open)
+                          {treasuries
+                            .filter((t) => t.is_open)
                             .map((t) => (
                               <option key={t.id} value={t.id}>
                                 {t.name_ar} (الرصيد: {t.balance.toLocaleString()} {t.currency}) [حساب:{" "}
@@ -3706,8 +3706,8 @@ function LedgerPage() {
                           required
                         >
                           <option value="">-- اختر الخزينة المستلمة --</option>
-                          {erpState.treasuries
-                            .filter((t) => !t.deleted && t.id !== transferSourceId)
+                          {treasuries
+                            .filter((t) => t.id !== transferSourceId)
                             .map((t) => (
                               <option key={t.id} value={t.id}>
                                 {t.name_ar} (الرصيد: {t.balance.toLocaleString()} {t.currency}) [حساب:{" "}

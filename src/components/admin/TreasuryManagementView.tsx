@@ -457,6 +457,30 @@ export function TreasuryManagementView() {
     [erpState.treasuries, (erpState as any).deletedEntities, currentBranch.id],
   );
 
+  const ssp2026Imported = useMemo(
+    () => erpStore.hasSspTreasury2026Import(),
+    [erpState.treasuryTransactions],
+  );
+
+  const handleImportSsp2026 = () => {
+    try {
+      const result = erpStore.importSspTreasury2026Movements();
+      setErpState({ ...erpStore.getState() });
+      toast({
+        title: result.applied
+          ? "تم دمج حركات الخزينة السوداني 2026 بنجاح"
+          : "حركات السوداني 2026 مدمجة مسبقاً",
+        description: `العدد: ${result.insertedCount.toLocaleString()} حركة جديدة (وارد: ${result.totalIn.toLocaleString()} SSP | منصرف: ${result.totalOut.toLocaleString()} SSP | الرصيد الصافي المطابق: ${result.netBalanceDelta.toLocaleString()} SSP) — بدون ربط بدليل الحسابات.`,
+      });
+    } catch (err: any) {
+      toast({
+        title: "تعذر دمج حركات السوداني 2026",
+        description: err?.message || "حدث خطأ غير متوقع.",
+        variant: "destructive",
+      });
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="space-y-6">
@@ -468,18 +492,38 @@ export function TreasuryManagementView() {
                 الحسابات النقدية والبنكية النشطة للفرع ({branchTreasuries.length})
               </CardTitle>
             </div>
-            <Button
-              size="sm"
-              onClick={() => {
-                setReportInitialTreasuryId("all");
-                setReportInitialType("combined");
-                setIsTreasuryReportModalOpen(true);
-              }}
-              className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl gap-1.5 cursor-pointer"
-            >
-              <Printer size={14} />
-              <span>تقرير وحركات الخزائن</span>
-            </Button>
+            <div className="flex items-center gap-2 flex-wrap">
+              {ssp2026Imported ? (
+                <Badge
+                  variant="outline"
+                  className="border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300 text-[11px] font-bold py-1.5 px-2.5"
+                >
+                  ✓ تم دمج حركات السوداني 2026 (20,000 SSP)
+                </Badge>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={handleImportSsp2026}
+                  className="border-amber-400 text-amber-800 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300 dark:hover:bg-amber-950/50 font-bold text-xs rounded-xl gap-1.5 cursor-pointer"
+                >
+                  <Layers size={14} />
+                  <span>دمج حركات السوداني 2026 (غير مربوطة)</span>
+                </Button>
+              )}
+              <Button
+                size="sm"
+                onClick={() => {
+                  setReportInitialTreasuryId("all");
+                  setReportInitialType("combined");
+                  setIsTreasuryReportModalOpen(true);
+                }}
+                className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl gap-1.5 cursor-pointer"
+              >
+                <Printer size={14} />
+                <span>تقرير وحركات الخزائن</span>
+              </Button>
+            </div>
           </CardHeader>
           <CardContent className="p-4 space-y-4">
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

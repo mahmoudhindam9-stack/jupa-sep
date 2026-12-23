@@ -2509,9 +2509,7 @@ function AdminDashboard() {
         onClose={() => setIsTreasuryReportModalOpen(false)}
         initialTreasuryId={reportInitialTreasuryId}
         initialReportType={reportInitialType}
-        treasuries={erpState.treasuries.filter(
-          (t) => t.branch_id === currentBranch.id && !t.deleted,
-        )}
+        treasuries={branchTreasuries}
         transactions={erpState.treasuryTransactions}
         currentBranch={currentBranch}
       />

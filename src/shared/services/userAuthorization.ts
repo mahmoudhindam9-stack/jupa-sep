@@ -13,6 +13,7 @@ import {
   invalidateAuthSessionCache,
   setCachedSupabaseAuthValidation,
 } from "@/features/auth/services/authSessionCache";
+import type { TrainingRoleId } from "@/shared/data/trainingCatalog";
 
 export const PERMISSIONS_UPDATED_EVENT = "restocash:permissions-updated";
 
@@ -996,4 +997,126 @@ export async function signOutCurrentUser(): Promise<void> {
   }
   erpStore.setCurrentUser("");
   await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+}
+
+const ALL_TRAINING_COURSE_IDS: TrainingRoleId[] = [
+  "01_Manager",
+  "02_Cashier",
+  "03_Captain",
+  "04_Accountant",
+  "05_Kitchen",
+  "06_Inventory",
+];
+
+const TRAINING_COURSE_PERMISSION_KEYS: Record<TrainingRoleId, string> = {
+  "01_Manager": "training_exam_manager",
+  "02_Cashier": "training_exam_cashier",
+  "03_Captain": "training_exam_captain",
+  "04_Accountant": "training_exam_accountant",
+  "05_Kitchen": "training_exam_kitchen",
+  "06_Inventory": "training_exam_inventory",
+};
+
+export interface TrainingExamAccess {
+  canAccessExamsPage: boolean;
+  canTakeAllExams: boolean;
+  canViewAllResults: boolean;
+  isManagerLevel: boolean;
+  primaryCourseId: TrainingRoleId;
+  allowedCourseIds: TrainingRoleId[];
+}
+
+function mapRoleToPrimaryTrainingCourse(role: string): TrainingRoleId {
+  const normalized = String(role || "").trim().toLowerCase();
+  if (
+    normalized === "admin" ||
+    normalized === "super_admin" ||
+    normalized === "manager" ||
+    normalized === "owner" ||
+    normalized === "general_manager"
+  ) {
+    return "01_Manager";
+  }
+  if (normalized === "captain" || normalized === "waiter") return "03_Captain";
+  if (normalized === "accountant" || normalized === "finance" || normalized === "treasurer") {
+    return "04_Accountant";
+  }
+  if (
+    normalized === "kitchen" ||
+    normalized === "chef" ||
+    normalized === "oven" ||
+    normalized === "cook"
+  ) {
+    return "05_Kitchen";
+  }
+  if (
+    normalized === "inventory" ||
+    normalized === "storekeeper" ||
+    normalized === "warehouse" ||
+    normalized === "purchasing"
+  ) {
+    return "06_Inventory";
+  }
+  return "02_Cashier";
+}
+
+export function resolveTrainingExamAccess(
+  identity: Partial<Pick<ActiveUserIdentity, "role" | "username">> | null | undefined,
+  permissions: Record<string, any> | null | undefined,
+): TrainingExamAccess {
+  const perms = permissions && typeof permissions === "object" ? permissions : {};
+  const role = String(identity?.role || "").trim().toLowerCase();
+  const primaryCourseId = mapRoleToPrimaryTrainingCourse(role);
+
+  if (perms.page_training_exams === false) {
+    return {
+      canAccessExamsPage: false,
+      canTakeAllExams: false,
+      canViewAllResults: false,
+      isManagerLevel: false,
+      primaryCourseId,
+      allowedCourseIds: [],
+    };
+  }
+
+  const isManagerLevel =
+    role === "admin" ||
+    role === "super_admin" ||
+    role === "manager" ||
+    role === "owner" ||
+    role === "general_manager" ||
+    perms.super_admin_full_access === true;
+
+  const canTakeAllExams = isManagerLevel || perms.training_exam_all === true;
+  const canViewAllResults = isManagerLevel || perms.training_exam_view_all_results === true;
+
+  if (canTakeAllExams) {
+    const allowedCourseIds = ALL_TRAINING_COURSE_IDS.filter(
+      (courseId) => perms[TRAINING_COURSE_PERMISSION_KEYS[courseId]] !== false,
+    );
+    return {
+      canAccessExamsPage: true,
+      canTakeAllExams: true,
+      canViewAllResults,
+      isManagerLevel,
+      primaryCourseId,
+      allowedCourseIds,
+    };
+  }
+
+  const allowedCourseIds = ALL_TRAINING_COURSE_IDS.filter((courseId) => {
+    const explicit = perms[TRAINING_COURSE_PERMISSION_KEYS[courseId]];
+    if (explicit === false) return false;
+    if (explicit === true) return true;
+    return courseId === primaryCourseId;
+  });
+
+  return {
+    canAccessExamsPage: true,
+    canTakeAllExams: false,
+    canViewAllResults,
+    isManagerLevel: false,
+    primaryCourseId,
+    allowedCourseIds,
+  };
 }

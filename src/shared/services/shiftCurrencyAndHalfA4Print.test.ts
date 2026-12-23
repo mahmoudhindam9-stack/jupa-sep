@@ -201,7 +201,7 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
     expect(gardenRevenue?.amount).toBe(17);
   });
 
-  it("generates Full A4 page voucher print HTML for receipt and payment vouchers", () => {
+  it("generates A5 landscape voucher print HTML with enlarged fonts for receipt and payment vouchers", () => {
     const receiptHtml = buildHalfA4VoucherHtml({
       voucherType: "receipt",
       title: "سند قبض — مطعم جوبا #RV-101",
@@ -221,9 +221,10 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
       description: "توريد مبيعات الوردية الصباحية",
     });
 
-    expect(receiptHtml).toContain("size: A4 portrait;");
-    expect(receiptHtml).toContain("min-height: 281mm;");
-    expect(receiptHtml).toContain("margin: 8mm;");
+    expect(receiptHtml).toContain("size: A5 landscape;");
+    expect(receiptHtml).toContain("min-height: 136mm;");
+    expect(receiptHtml).toContain("margin: 5mm;");
+    expect(receiptHtml).toContain("font-size: 28px;");
     expect(receiptHtml).toContain("half-a4-top-slot");
     expect(receiptHtml).toContain("سند قبض");
     expect(receiptHtml).toContain("RV-101");
@@ -247,8 +248,8 @@ describe("Shift mandatory exchange rate, USD/SSP checkout switching, manager-onl
       description: "صيانة ألعاب الحديقة",
     });
 
-    expect(paymentHtml).toContain("size: A4 portrait;");
-    expect(paymentHtml).toContain("min-height: 281mm;");
+    expect(paymentHtml).toContain("size: A5 landscape;");
+    expect(paymentHtml).toContain("min-height: 136mm;");
     expect(paymentHtml).toContain("سند صرف");
     expect(paymentHtml).toContain("PV-202");
   });

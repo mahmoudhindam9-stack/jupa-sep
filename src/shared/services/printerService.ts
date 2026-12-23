@@ -270,22 +270,22 @@ class ThermalPrinterService {
   <title>${isEn ? "Receipt" : "إيصال مبيعات / تذاكر"} #${data.orderNumber || ""}</title>
   <style>
     @page {
-      size: A4 portrait;
-      margin: 0;
+      size: A5 landscape;
+      margin: 5mm;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0 !important;
       padding: 0 !important;
-      width: 210mm;
-      min-height: 148mm;
+      width: 100%;
+      min-height: 0;
       background: #ffffff;
       color: #000000;
       font-family: '${settings.fontFamily || "Tajawal"}', Tahoma, 'Segoe UI', Arial, sans-serif;
       direction: ${dir};
       text-align: ${alignStart};
-      font-size: 10px;
-      line-height: 1.35;
+      font-size: 13px;
+      line-height: 1.4;
       filter: grayscale(100%) contrast(1.08);
     }
     img, svg {
@@ -293,24 +293,19 @@ class ThermalPrinterService {
     }
     .half-a4-top-slot {
       position: relative;
-      top: 0;
-      left: 0;
-      width: 210mm;
-      height: 148mm;
-      max-height: 148mm;
-      padding: 4mm 5mm;
+      width: 100%;
+      min-height: 136mm;
+      padding: 0;
       margin: 0;
-      overflow: hidden;
       page-break-inside: avoid;
-      page-break-after: avoid;
+      break-inside: avoid;
     }
     .receipt-sheet {
       width: 100%;
-      height: 140mm;
-      max-height: 140mm;
-      border: 1.6px solid #000000;
-      border-radius: 6px;
-      padding: 7px 11px;
+      min-height: 136mm;
+      border: 2px solid #000000;
+      border-radius: 8px;
+      padding: 10px 15px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -320,64 +315,64 @@ class ThermalPrinterService {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 2px solid #000000;
-      padding-bottom: 5px;
-      margin-bottom: 5px;
-      gap: 8px;
+      border-bottom: 2.2px solid #000000;
+      padding-bottom: 7px;
+      margin-bottom: 8px;
+      gap: 10px;
     }
-    .store-title { font-size: 14px; font-weight: 900; color: #000000; margin: 0; }
-    .store-sub { font-size: 9px; color: #000000; font-weight: 600; }
+    .store-title { font-size: 20px; font-weight: 900; color: #000000; margin: 0; }
+    .store-sub { font-size: 12px; color: #000000; font-weight: 700; }
     .receipt-badge {
       display: inline-block;
       background: #ffffff;
       color: #000000;
-      border: 1.5px solid #000000;
-      border-radius: 6px;
-      padding: 2px 12px;
-      font-size: 12px;
+      border: 2px solid #000000;
+      border-radius: 8px;
+      padding: 4px 16px;
+      font-size: 17px;
       font-weight: 900;
       font-family: monospace;
     }
     .meta-grid {
       display: grid;
       grid-template-columns: repeat(${employeeNameClean ? 5 : 4}, 1fr);
-      gap: 4px;
+      gap: 7px;
       background: #f5f5f5;
-      border: 1px solid #000000;
-      border-radius: 5px;
-      padding: 5px 8px;
-      margin-bottom: 5px;
-      font-size: 9px;
+      border: 1.5px solid #000000;
+      border-radius: 6px;
+      padding: 7px 10px;
+      margin-bottom: 8px;
+      font-size: 12.5px;
     }
-    .meta-cell .lbl { display: block; color: #000000; font-size: 8px; }
-    .meta-cell .val { font-weight: bold; color: #000000; }
-    table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-bottom: 5px; }
+    .meta-cell .lbl { display: block; color: #000000; font-size: 11px; font-weight: bold; }
+    .meta-cell .val { font-weight: 900; color: #000000; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 8px; }
     th {
       background: #eeeeee;
       color: #000000;
-      font-weight: bold;
-      padding: 4px 5px;
-      border: 1px solid #000000;
+      font-weight: 900;
+      padding: 6px 8px;
+      border: 1.5px solid #000000;
       text-align: ${alignStart};
-      font-size: 9px;
+      font-size: 12px;
     }
-    td { border: 1px solid #000000; padding: 3.5px 5px; color: #000000; }
+    td { border: 1.5px solid #000000; padding: 6px 8px; color: #000000; }
     .totals-row {
       display: flex;
       justify-content: space-between;
       align-items: flex-end;
-      gap: 10px;
-      border-top: 1.5px solid #000000;
-      padding-top: 5px;
+      gap: 12px;
+      border-top: 2px solid #000000;
+      padding-top: 8px;
     }
-    .totals-breakdown { font-size: 9.5px; color: #000000; display: flex; flex-wrap: wrap; gap: 10px; }
+    .totals-breakdown { font-size: 12.5px; color: #000000; display: flex; flex-wrap: wrap; gap: 12px; font-weight: bold; }
     .total-box {
-      font-size: 14px;
+      font-size: 22px;
       font-weight: 900;
-      border: 1.8px solid #000000;
+      border: 2px solid #000000;
       color: #000000;
-      padding: 4px 12px;
-      border-radius: 6px;
+      padding: 6px 16px;
+      border-radius: 8px;
       background: #ffffff;
       font-family: monospace;
       white-space: nowrap;

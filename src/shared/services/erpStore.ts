@@ -115,6 +115,11 @@ import {
   SEED_AH_JOURNAL_ENTRIES,
   USD_SEED_TRANSACTIONS,
 } from "./erpDefaults";
+import {
+  hasSspTreasury2026Import,
+  mergeSspTreasury2026IntoState,
+  type SspTreasury2026ImportResult,
+} from "./sspTreasury2026Importer";
 
 export const PRODUCTION_GOLIVE_RESET_FLAG = "production_golive_reset_2026_12_06";
 export const PRODUCTION_GOLIVE_RESET_EPOCH = 1796572800000; // 2026-12-06T16:00:00.000Z
@@ -1390,6 +1395,23 @@ export class ERPStore {
     return (this.state.treasuries || []).filter(
       (t: any) => t && !t.deleted && !deletedTreasuryIds[String(t.id || "")],
     );
+  }
+  hasSspTreasury2026Import(): boolean {
+    return hasSspTreasury2026Import(this.state);
+  }
+  importSspTreasury2026Movements(): SspTreasury2026ImportResult {
+    const result = mergeSspTreasury2026IntoState(this.state);
+    if (result.applied) {
+      this.recalculateAccountBalances();
+      this.saveState();
+      this.logAction(
+        this.state.currentUser || "SYSTEM",
+        "دمج حركات خزينة السوداني 2026 (غير مربوطة بالحسابات)",
+        `تم دمج ${result.insertedCount} حركة (وارد: ${result.totalIn.toLocaleString()} SSP | منصرف: ${result.totalOut.toLocaleString()} SSP | صافي مطابق للإكسل: ${result.netBalanceDelta.toLocaleString()} SSP) في ${result.treasuryName} دون ربطها بدليل الحسابات.`,
+        "TREASURY_IMPORT",
+      );
+    }
+    return result;
   }
   getCurrentBranch() {
     return (
@@ -4383,6 +4405,35 @@ export class ERPStore {
               }
             }
           });
+        });
+
+        // Include standalone imported treasury movements intentionally unlinked from GL accounts
+        // so treasury balances match the imported cashbook without creating GL journal entries.
+        (this.state.treasuryTransactions || []).forEach((tx) => {
+          if (!tx || tx.treasury_id !== tr.id || !(tx as any).unlinked_to_gl) return;
+          const isIncoming =
+            tx.type === "deposit" || tx.type === "sales" || tx.type === "transfer_in";
+          const rawAmt = Number(tx.amount || 0);
+          if (!Number.isFinite(rawAmt) || Math.abs(rawAmt) < 0.000001) return;
+          const delta = isIncoming ? rawAmt : -rawAmt;
+          const txCurr = String(tx.currency || trCurr || "USD").toUpperCase().trim() || "USD";
+          const txRate =
+            (tx as any).exchange_rate && Number((tx as any).exchange_rate) > 0
+              ? Number((tx as any).exchange_rate)
+              : txCurr === "USD"
+                ? 1
+                : this.getExchangeRate(txCurr);
+          nativeByCurr[txCurr] = Number(nativeByCurr[txCurr] || 0) + delta;
+          const deltaUsd = txCurr === "USD" ? delta : delta / (txRate > 0 ? txRate : 1);
+          totalNetInUsd += deltaUsd;
+          if (trCurr !== "MULTI") {
+            if (txCurr === trCurr) {
+              totalNetInTrCurr += delta;
+            } else {
+              totalNetInTrCurr +=
+                trCurr === "USD" ? deltaUsd : deltaUsd * (trRate > 0 ? trRate : 1);
+            }
+          }
         });
 
         const cleanedNative: Record<string, number> = {};

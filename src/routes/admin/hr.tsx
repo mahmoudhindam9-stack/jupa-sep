@@ -342,27 +342,28 @@ function HRPage() {
   <meta charset="utf-8" />
   <title>${vData.title}</title>
   <style>
-    @page { size: A4 portrait; margin: 12mm; }
-    body { font-family: 'Segoe UI', Tahoma, Arial, sans-serif; direction: rtl; padding: 20px; color: #0f172a; background: #fff; text-align: right; }
-    .header { text-align: center; border-bottom: 2px solid #0284c7; padding-bottom: 12px; margin-bottom: 20px; }
-    .header h1 { margin: 0; font-size: 20px; color: #0f172a; font-weight: bold; }
-    .header p { margin: 4px 0 0; font-size: 13px; color: #475569; }
-    .doc-banner { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px; display: flex; justify-content: space-between; font-size: 13px; font-weight: bold; }
-    .doc-banner span { color: #0284c7; }
-    .section-title { font-size: 14px; font-weight: bold; color: #1e293b; border-right: 4px solid #0284c7; padding-right: 8px; margin: 16px 0 10px; }
-    .info-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; font-size: 12px; background: #fafafa; padding: 12px; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 20px; }
-    .info-item { display: flex; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid #f1f5f9; }
-    .info-label { color: #64748b; font-weight: bold; }
-    .info-val { font-weight: bold; color: #0f172a; }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; margin-bottom: 20px; }
-    th { background: #f1f5f9; color: #0f172a; font-weight: bold; padding: 10px; border: 1px solid #cbd5e1; text-align: right; }
-    td { border: 1px solid #cbd5e1; padding: 8px; text-align: right; vertical-align: top; }
-    .totals-box { margin-top: 16px; display: flex; justify-content: flex-end; gap: 20px; font-size: 14px; font-weight: bold; }
-    .total-badge { background: #f0fdf4; border: 1px solid #86efac; color: #166534; padding: 8px 16px; border-radius: 8px; }
-    .signatures { margin-top: 50px; display: flex; justify-content: space-between; text-align: center; font-size: 12px; color: #475569; }
-    .sig-box { flex: 1; margin: 0 15px; }
-    .sig-line { border-top: 1px dashed #94a3b8; margin-top: 45px; padding-top: 6px; font-weight: bold; }
-    .footer { margin-top: 40px; font-size: 11px; color: #94a3b8; text-align: center; border-top: 1px solid #e2e8f0; padding-top: 12px; }
+    @page { size: A5 landscape; margin: 5mm; }
+    * { box-sizing: border-box; }
+    body { font-family: Tahoma, 'Segoe UI', Arial, sans-serif; direction: rtl; margin: 0; padding: 10px 14px; color: #000000; background: #fff; text-align: right; }
+    .header { text-align: center; border-bottom: 2.5px solid #000000; padding-bottom: 6px; margin-bottom: 10px; }
+    .header h1 { margin: 0; font-size: 21px; color: #000000; font-weight: 900; }
+    .header p { margin: 2px 0 0; font-size: 12.5px; font-weight: bold; color: #000000; }
+    .doc-banner { background: #f5f5f5; border: 1.5px solid #000000; border-radius: 6px; padding: 8px 14px; margin-bottom: 10px; display: flex; justify-content: space-between; font-size: 13.5px; font-weight: 900; }
+    .doc-banner span { color: #000000; }
+    .section-title { font-size: 14.5px; font-weight: 900; color: #000000; border-right: 4px solid #000000; padding-right: 8px; margin: 10px 0 6px; }
+    .info-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 14px; font-size: 13.5px; background: #fafafa; padding: 8px 12px; border: 1.5px solid #000000; border-radius: 6px; margin-bottom: 10px; }
+    .info-item { display: flex; justify-content: space-between; padding: 4px 6px; border-bottom: 1px solid #cbd5e1; }
+    .info-label { color: #000000; font-weight: bold; }
+    .info-val { font-weight: 900; color: #000000; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; margin-bottom: 10px; }
+    th { background: #eeeeee; color: #000000; font-weight: 900; padding: 6px 8px; border: 1.5px solid #000000; text-align: right; }
+    td { border: 1.5px solid #000000; padding: 6px 8px; text-align: right; vertical-align: top; }
+    .totals-box { margin-top: 10px; display: flex; justify-content: flex-end; gap: 16px; font-size: 18px; font-weight: 900; }
+    .total-badge { background: #ffffff; border: 2px solid #000000; color: #000000; padding: 8px 18px; border-radius: 8px; }
+    .signatures { margin-top: 18px; display: flex; justify-content: space-between; text-align: center; font-size: 13px; color: #000000; }
+    .sig-box { flex: 1; margin: 0 12px; }
+    .sig-line { border-top: 1.5px dashed #000000; margin-top: 26px; padding-top: 5px; font-weight: 900; }
+    .footer { margin-top: 12px; font-size: 10.5px; color: #000000; text-align: center; border-top: 1px solid #000000; padding-top: 6px; }
     @media print { body { print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
   </style>
 </head>

@@ -201,7 +201,7 @@ export function AdvancedFinancialReportsSuite({
   const state = erpStore.getState();
   const accounts = state.accounts || [];
   const journalEntries = state.journalEntries || [];
-  const treasuries = state.treasuries || [];
+  const treasuries = erpStore.getTreasuries();
   const exchangeRates = useMemo(() => {
     try {
       const ssp =

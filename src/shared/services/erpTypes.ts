@@ -162,6 +162,12 @@ export interface TreasuryTransaction {
   created_at: string;
   /** Legacy ERP snapshots may still expose the transaction date separately. */
   date?: string;
+  /** True for standalone imported treasury movements intentionally unlinked from GL accounts. */
+  unlinked_to_gl?: boolean;
+  /** Optional spreadsheet category/label kept purely for reference without GL account posting. */
+  source_category?: string;
+  /** Optional deterministic batch identifier for idempotent historical imports. */
+  import_batch?: string;
 }
 
 export interface VoucherPurchaseItem {

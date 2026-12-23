@@ -108,8 +108,8 @@ describe("Financial Reservations, Shift Settlement (No Double Treasury Deposit),
       description: edited.statement,
       lang: "ar",
     });
-    expect(arReceipt).toContain("size: A4 portrait;");
-    expect(arReceipt).toContain("height: 148mm;");
+    expect(arReceipt).toContain("size: A5 landscape;");
+    expect(arReceipt).toContain("min-height: 136mm;");
     expect(arReceipt).toContain('dir="rtl"');
     expect(arReceipt).toContain("إيصال استلام حجز");
 
@@ -128,8 +128,8 @@ describe("Financial Reservations, Shift Settlement (No Double Treasury Deposit),
       description: edited.statement,
       lang: "en",
     });
-    expect(enReceipt).toContain("size: A4 portrait;");
-    expect(enReceipt).toContain("height: 148mm;");
+    expect(enReceipt).toContain("size: A5 landscape;");
+    expect(enReceipt).toContain("min-height: 136mm;");
     expect(enReceipt).toContain('dir="ltr"');
     expect(enReceipt).toContain("Reservation Receipt");
   });
@@ -256,8 +256,8 @@ describe("Financial Reservations, Shift Settlement (No Double Treasury Deposit),
       total: 30,
       currency: "USD",
     });
-    expect(receiptHtml).toContain("size: A4 portrait;");
-    expect(receiptHtml).toContain("height: 148mm;");
+    expect(receiptHtml).toContain("size: A5 landscape;");
+    expect(receiptHtml).toContain("min-height: 136mm;");
     expect(receiptHtml).toContain("half-a4-top-slot");
     expect(receiptHtml).toContain('dir="ltr"');
     expect(receiptHtml).toContain("Grand Total");

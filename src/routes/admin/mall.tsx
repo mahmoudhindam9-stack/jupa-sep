@@ -177,7 +177,7 @@ function MallManagementPage() {
   const payments: MallRentalPayment[] = state.mallPayments || [];
   const gardenRevenues: MallGardenRevenue[] = state.mallGardenRevenues || [];
   const gardenExpenses: MallGardenExpense[] = state.mallGardenExpenses || [];
-  const treasuries = state.treasuries || [];
+  const treasuries = erpStore.getTreasuries();
 
   useEffect(() => {
     if (shops.length === 0) {
@@ -1445,38 +1445,111 @@ function MallManagementPage() {
     if (!printingPaymentReceipt) return;
     const p = printingPaymentReceipt.payment;
     const s = printingPaymentReceipt.shop;
-    const html = `
-      <div class="print-container">
-        <div class="border-b" style="text-align: center;">
-          <h2>${p.amount_paid < 0 ? "سند صرف (رد دفعة / مقدم)" : "سند قبض إيجار ومستحقات"}</h2>
-          <p style="font-size: 11px; color: #64748b;">مركز التسوق التجاري والحديقة الترفيهية - قسم الإدارة المالية</p>
-        </div>
-        <div class="grid" style="font-size: 12px; margin-top: 16px;">
-          <div><strong>رقم السند:</strong> ${p.receipt_number}</div>
-          <div><strong>التاريخ:</strong> ${p.payment_date}</div>
-          <div><strong>اسم المستأجر:</strong> ${s.tenant_name || "غير محدد"}</div>
-          <div><strong>المحل / الوحدة:</strong> #${s.shop_number} (${s.name_ar})</div>
-          <div><strong>عن شهر:</strong> ${MONTHS_AR[p.month - 1]} ${p.year}</div>
-          <div><strong>طريقة الدفع:</strong> ${p.payment_method === "cash" ? "نقدي بالخزينة" : p.payment_method === "bank_transfer" ? "تحويل بنكي" : "شيك بنكي"}</div>
-        </div>
-        <div style="background: #f1f5f9; padding: 16px; border-radius: 8px; text-align: center; margin: 20px 0; border: 1px solid #e2e8f0;">
-          <p style="font-size: 12px; margin-bottom: 4px;">${p.amount_paid < 0 ? "مبلغ وقدره (مرتجع):" : "مبلغ وقدره المحصل:"}</p>
-          <h3 style="color: ${p.amount_paid < 0 ? "#dc2626" : "#059669"}; font-size: 24px; margin: 0;">$${Math.abs(p.amount_paid).toLocaleString()} USD</h3>
-        </div>
-        ${p.notes ? `<p><strong>ملاحظات:</strong> ${p.notes}</p>` : ""}
-        <div class="signatures">
-          <div>
-            <p>توقيع المحصل / المسؤول</p>
-            <div class="sig-line"></div>
+    const htmlDoc = `
+      <!DOCTYPE html>
+      <html lang="ar" dir="rtl">
+        <head>
+          <meta charset="utf-8" />
+          <title>${p.amount_paid < 0 ? "سند صرف" : "سند قبض"}</title>
+          <style>
+            @page { size: A5 landscape; margin: 5mm; }
+            * { box-sizing: border-box; }
+            html, body {
+              margin: 0;
+              padding: 0;
+              font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
+              direction: rtl;
+              text-align: right;
+              color: #000000;
+              background: #ffffff;
+            }
+            .voucher-box {
+              width: 100%;
+              min-height: 136mm;
+              border: 2.2px solid #000000;
+              border-radius: 8px;
+              padding: 14px 20px;
+              display: flex;
+              flex-direction: column;
+              justify-content: space-between;
+            }
+            .v-header {
+              text-align: center;
+              border-bottom: 2.5px solid #000000;
+              padding-bottom: 8px;
+              margin-bottom: 10px;
+            }
+            .v-header h2 { margin: 0; font-size: 22px; font-weight: 900; color: #000000; }
+            .v-header p { margin: 4px 0 0; font-size: 13px; font-weight: bold; color: #000000; }
+            .v-grid {
+              display: grid;
+              grid-template-columns: repeat(2, minmax(0, 1fr));
+              gap: 10px 18px;
+              font-size: 14.5px;
+              background: #f5f5f5;
+              border: 1.5px solid #000000;
+              border-radius: 6px;
+              padding: 10px 14px;
+              margin-bottom: 10px;
+            }
+            .v-amount {
+              background: #ffffff;
+              padding: 12px 16px;
+              border-radius: 8px;
+              text-align: center;
+              margin: 10px 0;
+              border: 2px solid #000000;
+            }
+            .v-amount p { font-size: 14px; font-weight: bold; margin: 0 0 4px; }
+            .v-amount h3 { font-size: 30px; font-weight: 900; font-family: monospace; margin: 0; color: #000000; }
+            .v-notes { font-size: 13.5px; margin: 6px 0; }
+            .v-sigs {
+              display: grid;
+              grid-template-columns: repeat(2, minmax(0, 1fr));
+              gap: 32px;
+              margin-top: 14px;
+              text-align: center;
+              font-size: 14px;
+              font-weight: 900;
+            }
+            .v-sig-line {
+              border-top: 1.5px dashed #000000;
+              margin-top: 28px;
+              padding-top: 5px;
+            }
+            @media print { body { print-color-adjust: exact; -webkit-print-color-adjust: exact; } }
+          </style>
+        </head>
+        <body>
+          <div class="voucher-box">
+            <div>
+              <div class="v-header">
+                <h2>${p.amount_paid < 0 ? "سند صرف (رد دفعة / مقدم)" : "سند قبض إيجار ومستحقات"}</h2>
+                <p>مركز التسوق التجاري والحديقة الترفيهية — قسم الإدارة المالية</p>
+              </div>
+              <div class="v-grid">
+                <div><strong>رقم السند:</strong> ${p.receipt_number}</div>
+                <div><strong>التاريخ:</strong> ${p.payment_date}</div>
+                <div><strong>اسم المستأجر:</strong> ${s.tenant_name || "غير محدد"}</div>
+                <div><strong>المحل / الوحدة:</strong> #${s.shop_number} (${s.name_ar})</div>
+                <div><strong>عن شهر:</strong> ${MONTHS_AR[p.month - 1]} ${p.year}</div>
+                <div><strong>طريقة الدفع:</strong> ${p.payment_method === "cash" ? "نقدي بالخزينة" : p.payment_method === "bank_transfer" ? "تحويل بنكي" : "شيك بنكي"}</div>
+              </div>
+              <div class="v-amount">
+                <p>${p.amount_paid < 0 ? "مبلغ وقدره (مرتجع):" : "مبلغ وقدره المحصل:"}</p>
+                <h3>$${Math.abs(p.amount_paid).toLocaleString()} USD</h3>
+              </div>
+              ${p.notes ? `<p class="v-notes"><strong>ملاحظات:</strong> ${p.notes}</p>` : ""}
+            </div>
+            <div class="v-sigs">
+              <div><div class="v-sig-line">توقيع المحصل / المسؤول</div></div>
+              <div><div class="v-sig-line">توقيع المستلم / المستأجر</div></div>
+            </div>
           </div>
-          <div>
-            <p>توقيع المستلم / المستأجر</p>
-            <div class="sig-line"></div>
-          </div>
-        </div>
-      </div>
+        </body>
+      </html>
     `;
-    handlePrintHTML(p.amount_paid < 0 ? "سند صرف" : "سند قبض", html);
+    printRawHtml(htmlDoc);
   };
 
   const printContractContent = (form: any, shopNum: string) => {

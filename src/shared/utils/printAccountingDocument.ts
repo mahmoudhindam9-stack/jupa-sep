@@ -250,8 +250,8 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
   <title>${escapeHtml(options.title)}</title>
   <style>
     @page {
-      size: A4 portrait;
-      margin: 8mm;
+      size: A5 landscape;
+      margin: 5mm;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -269,7 +269,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     .half-a4-top-slot {
       position: relative;
       width: 100%;
-      min-height: 281mm;
+      min-height: 136mm;
       padding: 0;
       margin: 0;
       break-inside: avoid;
@@ -277,10 +277,10 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
     }
     .voucher-sheet {
       width: 100%;
-      min-height: 281mm;
-      border: 2px solid #000000;
+      min-height: 136mm;
+      border: 2.2px solid #000000;
       border-radius: 8px;
-      padding: 16px 20px;
+      padding: 12px 18px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -291,21 +291,22 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 2px solid #000000;
-      padding-bottom: 6px;
-      margin-bottom: 7px;
-      gap: 8px;
+      border-bottom: 2.5px solid #000000;
+      padding-bottom: 8px;
+      margin-bottom: 10px;
+      gap: 10px;
     }
     .brand-title {
-      font-size: 14px;
+      font-size: 20px;
       font-weight: 900;
       color: #000000;
-      line-height: 1.2;
+      line-height: 1.25;
     }
     .brand-sub {
-      font-size: 9px;
+      font-size: 12px;
       color: #000000;
       margin-top: 2px;
+      font-weight: bold;
     }
     .type-center {
       text-align: center;
@@ -314,22 +315,22 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       display: inline-block;
       background: ${accentBg};
       color: ${accentColor};
-      border: 1.5px solid ${accentBorder};
-      border-radius: 6px;
-      padding: 3px 14px;
-      font-size: 14px;
+      border: 2px solid ${accentBorder};
+      border-radius: 8px;
+      padding: 5px 22px;
+      font-size: 22px;
       font-weight: 900;
     }
     .status-sub {
-      font-size: 9px;
+      font-size: 12px;
       color: #000000;
-      margin-top: 2px;
+      margin-top: 3px;
       font-weight: bold;
     }
     .doc-meta {
       text-align: left;
-      font-size: 9.5px;
-      line-height: 1.45;
+      font-size: 13px;
+      line-height: 1.55;
       color: #000000;
     }
     .amount-banner {
@@ -337,83 +338,86 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
       justify-content: space-between;
       align-items: center;
       background: ${accentBg};
-      border: 1px solid ${accentBorder};
-      border-radius: 6px;
-      padding: 6px 10px;
-      margin-bottom: 7px;
-      gap: 8px;
+      border: 2px solid ${accentBorder};
+      border-radius: 8px;
+      padding: 9px 14px;
+      margin-bottom: 10px;
+      gap: 10px;
     }
     .amount-main {
-      font-size: 16px;
+      font-size: 28px;
       font-weight: 900;
       font-family: monospace;
       color: ${accentColor};
+      line-height: 1.15;
     }
     .amount-meta {
-      font-size: 9.5px;
+      font-size: 12.5px;
       color: #000000;
       font-weight: bold;
       display: flex;
-      gap: 10px;
+      gap: 12px;
       flex-wrap: wrap;
     }
     .info-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      gap: 5px;
+      gap: 8px;
       background: #f5f5f5;
-      border: 1px solid #000000;
-      border-radius: 5px;
-      padding: 6px 8px;
-      margin-bottom: 7px;
-      font-size: 9.5px;
+      border: 1.5px solid #000000;
+      border-radius: 6px;
+      padding: 8px 12px;
+      margin-bottom: 10px;
+      font-size: 13.5px;
     }
     .info-cell .lbl {
       display: block;
-      font-size: 8.5px;
+      font-size: 11.5px;
       color: #000000;
-      margin-bottom: 1px;
+      margin-bottom: 2px;
+      font-weight: bold;
     }
     .info-cell .val {
-      font-weight: bold;
+      font-weight: 900;
       color: #000000;
       word-break: break-word;
     }
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 10px;
-      margin-bottom: 6px;
+      font-size: 14px;
+      margin-bottom: 8px;
     }
     th {
       background: #eeeeee;
       color: #000000;
-      font-weight: bold;
-      padding: 5px 6px;
-      border: 1px solid #000000;
+      font-weight: 900;
+      padding: 7px 9px;
+      border: 1.5px solid #000000;
       text-align: right;
-      font-size: 9.5px;
+      font-size: 13px;
     }
     td {
-      border: 1px solid #000000;
-      padding: 5px 6px;
+      border: 1.5px solid #000000;
+      padding: 8px 10px;
       vertical-align: top;
       color: #000000;
+      line-height: 1.45;
     }
     .signatures {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 14px;
+      gap: 18px;
       text-align: center;
-      font-size: 10px;
+      font-size: 13.5px;
       color: #000000;
-      margin-top: 8px;
+      margin-top: 10px;
     }
     .sig-line {
-      border-top: 1px dashed #000000;
-      margin-top: 22px;
-      padding-top: 4px;
-      font-weight: bold;
+      border-top: 1.5px dashed #000000;
+      margin-top: 26px;
+      padding-top: 5px;
+      font-weight: 900;
     }
     @media print {
       body {
@@ -444,7 +448,7 @@ export function buildHalfA4VoucherHtml(options: HalfA4VoucherPrintOptions): stri
 
       <div class="amount-banner">
         <div>
-          <div style="font-size:9px;color:#000000;font-weight:bold">${isReceipt ? "المبلغ المقبوض:" : "المبلغ المصروف:"}</div>
+          <div style="font-size:12.5px;color:#000000;font-weight:bold">${isReceipt ? "المبلغ المقبوض:" : "المبلغ المصروف:"}</div>
           <div class="amount-main">${amountFormatted} ${escapeHtml(options.currency)}</div>
         </div>
         <div class="amount-meta">
@@ -576,15 +580,15 @@ export function buildHalfA4ReservationReceiptHtml(
   <title>${escapeHtml(title)}</title>
   <style>
     @page {
-      size: A4 portrait;
-      margin: 0;
+      size: A5 landscape;
+      margin: 5mm;
     }
     * { box-sizing: border-box; }
     html, body {
       margin: 0 !important;
       padding: 0 !important;
-      width: 210mm;
-      min-height: 148mm;
+      width: 100%;
+      min-height: 0;
       background: #ffffff;
       color: #000000;
       font-family: Tahoma, 'Segoe UI', Arial, sans-serif;
@@ -594,24 +598,19 @@ export function buildHalfA4ReservationReceiptHtml(
     }
     .half-a4-top-slot {
       position: relative;
-      top: 0;
-      left: 0;
-      width: 210mm;
-      height: 148mm;
-      max-height: 148mm;
-      padding: 4mm 5mm;
+      width: 100%;
+      min-height: 136mm;
+      padding: 0;
       margin: 0;
-      overflow: hidden;
       page-break-inside: avoid;
-      page-break-after: avoid;
+      break-inside: avoid;
     }
     .receipt-sheet {
       width: 100%;
-      height: 140mm;
-      max-height: 140mm;
-      border: 1.8px solid #000000;
-      border-radius: 6px;
-      padding: 8px 12px;
+      min-height: 136mm;
+      border: 2.2px solid #000000;
+      border-radius: 8px;
+      padding: 12px 16px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -621,74 +620,74 @@ export function buildHalfA4ReservationReceiptHtml(
       display: flex;
       justify-content: space-between;
       align-items: center;
-      border-bottom: 2px solid #000000;
-      padding-bottom: 6px;
-      margin-bottom: 6px;
-      gap: 8px;
+      border-bottom: 2.5px solid #000000;
+      padding-bottom: 8px;
+      margin-bottom: 9px;
+      gap: 10px;
     }
-    .brand { font-size: 14px; font-weight: 900; color: #000000; }
-    .brand-sub { font-size: 9px; color: #000000; margin-top: 2px; }
+    .brand { font-size: 20px; font-weight: 900; color: #000000; }
+    .brand-sub { font-size: 12px; color: #000000; margin-top: 2px; font-weight: bold; }
     .badge {
       display: inline-block;
       background: #ffffff;
       color: #000000;
-      border: 1.5px solid #000000;
-      border-radius: 6px;
-      padding: 3px 14px;
-      font-size: 13px;
+      border: 2px solid #000000;
+      border-radius: 8px;
+      padding: 5px 18px;
+      font-size: 19px;
       font-weight: 900;
     }
-    .status-line { font-size: 9px; color: #000000; margin-top: 2px; font-weight: bold; }
-    .doc-meta { text-align: ${alignEnd}; font-size: 9.5px; line-height: 1.45; color: #000000; }
+    .status-line { font-size: 12px; color: #000000; margin-top: 3px; font-weight: bold; }
+    .doc-meta { text-align: ${alignEnd}; font-size: 12.5px; line-height: 1.5; color: #000000; }
     .amount-bar {
       display: flex;
       justify-content: space-between;
       align-items: center;
       background: #ffffff;
-      border: 1px solid #000000;
-      border-radius: 6px;
-      padding: 6px 10px;
-      margin-bottom: 6px;
+      border: 2px solid #000000;
+      border-radius: 8px;
+      padding: 8px 14px;
+      margin-bottom: 9px;
     }
-    .amount-big { font-size: 16px; font-weight: 900; font-family: monospace; color: #000000; }
+    .amount-big { font-size: 26px; font-weight: 900; font-family: monospace; color: #000000; }
     .info-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
-      gap: 5px;
+      gap: 8px;
       background: #f5f5f5;
-      border: 1px solid #000000;
-      border-radius: 5px;
-      padding: 6px 8px;
-      margin-bottom: 6px;
-      font-size: 9.5px;
+      border: 1.5px solid #000000;
+      border-radius: 6px;
+      padding: 8px 11px;
+      margin-bottom: 9px;
+      font-size: 13px;
     }
-    .info-cell .lbl { display: block; font-size: 8.5px; color: #000000; margin-bottom: 1px; }
-    .info-cell .val { font-weight: bold; color: #000000; }
-    table { width: 100%; border-collapse: collapse; font-size: 10px; margin-bottom: 6px; }
+    .info-cell .lbl { display: block; font-size: 11px; color: #000000; margin-bottom: 2px; font-weight: bold; }
+    .info-cell .val { font-weight: 900; color: #000000; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin-bottom: 8px; }
     th {
       background: #eeeeee;
       color: #000000;
-      font-weight: bold;
-      padding: 5px 6px;
-      border: 1px solid #000000;
+      font-weight: 900;
+      padding: 7px 9px;
+      border: 1.5px solid #000000;
       text-align: ${alignStart};
-      font-size: 9.5px;
+      font-size: 12.5px;
     }
-    td { border: 1px solid #000000; padding: 5px 6px; color: #000000; }
+    td { border: 1.5px solid #000000; padding: 7px 9px; color: #000000; line-height: 1.4; }
     .signatures {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      gap: 14px;
+      gap: 16px;
       text-align: center;
-      font-size: 10px;
+      font-size: 13px;
       color: #000000;
-      margin-top: 6px;
+      margin-top: 8px;
     }
     .sig-line {
-      border-top: 1px dashed #000000;
-      margin-top: 20px;
-      padding-top: 4px;
-      font-weight: bold;
+      border-top: 1.5px dashed #000000;
+      margin-top: 24px;
+      padding-top: 5px;
+      font-weight: 900;
     }
     @media print {
       body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
@@ -716,10 +715,10 @@ export function buildHalfA4ReservationReceiptHtml(
 
         <div class="amount-bar">
           <div>
-            <div style="font-size:9px;color:#000000;font-weight:bold">${isEn ? "Total Reservation Deposit Received:" : "إجمالي مبلغ الحجز المستلم:"}</div>
+            <div style="font-size:12px;color:#000000;font-weight:bold">${isEn ? "Total Reservation Deposit Received:" : "إجمالي مبلغ الحجز المستلم:"}</div>
             <div class="amount-big">${fmtAmt(options.totalAmount)} ${escapeHtml(options.currency)}</div>
           </div>
-          <div style="font-size:9.5px;color:#000000;font-weight:bold;text-align:${alignEnd}">
+          <div style="font-size:12px;color:#000000;font-weight:bold;text-align:${alignEnd}">
             <div>${isEn ? "Treasury:" : "الخزينة:"} ${escapeHtml(options.treasuryName)}</div>
             <div>${isEn ? `Remaining: ${fmtAmt(remaining)} ${escapeHtml(options.currency)}` : `المتبقي للتصفية: ${fmtAmt(remaining)} ${escapeHtml(options.currency)}`}</div>
             ${
