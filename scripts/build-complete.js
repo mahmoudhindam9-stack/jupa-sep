@@ -119,9 +119,19 @@ try {
 } catch {
   // ignore
 }
+// Use the source commit as the stable build identity so the EXE bundle,
+ // app-only manifest, and Vercel deployment built from the same commit agree.
+const sourceCommitSha = String(
+  process.env.GITHUB_SHA ||
+    process.env.VERCEL_GIT_COMMIT_SHA ||
+    process.env.COMMIT_SHA ||
+    "",
+)
+  .trim()
+  .slice(0, 12);
 const buildMeta = {
   version: pkgVersion,
-  buildId: `${pkgVersion}-${Date.now()}`,
+  buildId: `${pkgVersion}-${sourceCommitSha || Date.now()}`,
   builtAt: new Date().toISOString(),
 };
 fs.writeFileSync(path.join(distDir, "build-meta.json"), JSON.stringify(buildMeta, null, 2), "utf8");
