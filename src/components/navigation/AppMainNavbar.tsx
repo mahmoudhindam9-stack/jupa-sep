@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import {
   Bell,
+  Calculator,
   ChevronDown,
   Grid3X3,
   LogOut,
@@ -9,6 +10,8 @@ import {
   WifiOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { CurrencyConverterApp } from "@/features/currency-converter/CurrencyConverterApp";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -78,6 +81,7 @@ export function AppMainNavbar({
 
   const [syncStatus, setSyncStatus] = useState<AppSyncStatus>(() => getAppSyncStatus());
   const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [isCurrencyConverterOpen, setIsCurrencyConverterOpen] = useState(false);
 
   useEffect(() => {
     const onStatus = (e: Event) => {
@@ -304,6 +308,17 @@ export function AppMainNavbar({
 
         <LanguageSwitcher compact />
         <CurrencySwitcher compact allowedCurrencies={allowedCurrencies} />
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          className="h-8 w-8 rounded-lg shrink-0 border-border/80 bg-background/70 hover:bg-muted/80"
+          onClick={() => setIsCurrencyConverterOpen(true)}
+          title={isAr ? "محول العملات" : "Currency converter"}
+          aria-label={isAr ? "فتح محول العملات" : "Open currency converter"}
+        >
+          <Calculator className="w-4 h-4 text-primary" />
+        </Button>
         <ThemeToggle />
 
         {showSystemVersionLink && (
@@ -361,6 +376,14 @@ export function AppMainNavbar({
           </div>
         )}
       </div>
+      <Dialog open={isCurrencyConverterOpen} onOpenChange={setIsCurrencyConverterOpen}>
+        <DialogContent className="w-[calc(100vw-1rem)] max-w-5xl h-[88dvh] max-h-[88dvh] overflow-hidden p-0 gap-0 border-0 bg-transparent shadow-none rounded-2xl [&>button]:hidden">
+          <DialogTitle className="sr-only">
+            {isAr ? "محول العملات" : "Currency converter"}
+          </DialogTitle>
+          <CurrencyConverterApp onClose={() => setIsCurrencyConverterOpen(false)} />
+        </DialogContent>
+      </Dialog>
     </header>
   );
 }

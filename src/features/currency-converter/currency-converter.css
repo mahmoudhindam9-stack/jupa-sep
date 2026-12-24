@@ -1,0 +1,90 @@
+/* Scoped styles adapted from currency-converter-net. No global body/root overrides. */
+.currency-converter-shell {
+  color-scheme: light;
+  --font-ui: "IBM Plex Sans", system-ui, -apple-system, sans-serif;
+  --font-num: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --bg-canvas: #f1f4f1;
+  --bg-header: #0b4f3f;
+  --bg-header-field: rgba(255, 255, 255, 0.1);
+  --bg-header-field-focus: rgba(255, 255, 255, 0.16);
+  --border-header-field: rgba(255, 255, 255, 0.18);
+  --bg-status: #e7ede8;
+  --border-status: #d5dfd7;
+  --bg-card: #ffffff;
+  --bg-card-active: #fafcfa;
+  --border-card: #dbe3dc;
+  --border-card-active: #0b4f3f;
+  --text-primary: #10241e;
+  --text-secondary: #4e635c;
+  --text-muted: #6c7f78;
+  --text-header: #f7faf8;
+  --text-header-muted: #cfe0d9;
+  --accent-emerald: #0b4f3f;
+  --accent-emerald-soft: rgba(11, 79, 63, 0.08);
+  --accent-gold: #c89b3c;
+  --accent-gold-soft: rgba(200, 155, 60, 0.16);
+  --accent-gold-text: #8c6619;
+  --btn-surface: #f1f5f2;
+  --btn-surface-hover: #e4ebe6;
+  --btn-text: #1c3a30;
+  --shadow-card: 0 1px 2px rgba(11, 36, 29, 0.04);
+  --shadow-card-active: 0 0 0 1.5px #0b4f3f, 0 8px 24px -16px rgba(11, 79, 63, 0.28);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  -webkit-font-smoothing: antialiased;
+}
+.dark .currency-converter-shell,
+.currency-converter-shell.dark {
+  color-scheme: dark;
+  --bg-canvas: #091310;
+  --bg-header: #082d24;
+  --bg-header-field: rgba(255, 255, 255, 0.07);
+  --bg-header-field-focus: rgba(255, 255, 255, 0.12);
+  --border-header-field: rgba(200, 155, 60, 0.22);
+  --bg-status: #0e1e19;
+  --border-status: #1b312a;
+  --bg-card: #101f1b;
+  --bg-card-active: #132620;
+  --border-card: #1d332c;
+  --border-card-active: #c89b3c;
+  --text-primary: #edf4f1;
+  --text-secondary: #a1b8b0;
+  --text-muted: #7b948b;
+  --text-header: #f2f7f4;
+  --text-header-muted: #b0c9c0;
+  --accent-emerald: #4cb596;
+  --accent-emerald-soft: rgba(76, 181, 150, 0.14);
+  --accent-gold: #d4aa4f;
+  --accent-gold-soft: rgba(212, 170, 79, 0.16);
+  --accent-gold-text: #e2be6e;
+  --btn-surface: #182b25;
+  --btn-surface-hover: #213831;
+  --btn-text: #dcebe5;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --shadow-card-active: 0 0 0 1.5px #d4aa4f, 0 10px 26px -16px rgba(0, 0, 0, 0.55);
+}
+.currency-converter-shell .font-num {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+.currency-converter-shell .focus-ring:focus-visible {
+  outline: 2px solid var(--accent-gold);
+  outline-offset: 2px;
+}
+.currency-converter-shell .no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.currency-converter-shell .no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .currency-converter-shell *,
+  .currency-converter-shell *::before,
+  .currency-converter-shell *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
